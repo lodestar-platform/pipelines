@@ -1,4 +1,4 @@
-<!-- lodestar-naming 2.0.1 sha256=e824c5f7d18166fea96c222c763eee7a32ddca7669ed8b5bb4600bb45ed0ad43 -->
+<!-- lodestar-naming 2.1.0 sha256=5a15fd179cb83df1c6089f7d6d7c5a7ea237af9477d9948988912dfff9afe62f -->
 # NAMING.md
 
 The Lodestar naming convention as pipelines applies it: this repository's own section first, then the shared part (its version and checksum are on line 1).
@@ -180,7 +180,7 @@ Exit codes are the shell standard's table, which this file does not copy.
 
 | # | Rule | Example |
 |---|---|---|
-| N10.1 | Runbooks live under `docs/operations/`, one file per category: `setup`, `deploy`, `operate`, `debug`, `teardown`, `troubleshooting`. These six names are fixed; the glossary's "Not" words do not apply to them | `docs/operations/operate.md` |
+| N10.1 | Runbooks live under `docs/operations/`, in six categories: `setup`, `deploy`, `operate`, `debug`, `teardown`, `troubleshooting`. These six names are fixed; the glossary's "Not" words do not apply to them.<br>• A category is one file, `<category>.md`, while it stays under about 800 lines.<br>• Past that it is a folder `<category>/` with a `README.md`, the index in reading order, and one `<topic>.md` per subject.<br>• Topic file names are kebab-case (N2.4) and follow the glossary; the index's first heading is the category name (N10.3 is about the repository README) | `docs/operations/operate.md`, `docs/operations/setup/gke-cluster.md` |
 | N10.2 | Headings are sentence case; numbered only in procedures read in order | `## Restore a snapshot` |
 | N10.3 | A README's first heading is the repository's name | `# deploy` |
 | N10.4 | `.md`, or `.mdx` when the page imports components | |
