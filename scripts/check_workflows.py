@@ -4,13 +4,15 @@
 Usage: check_workflows.py [--root DIR]
 
 Rules (docs/README.md says them in plain words):
-  a  a step's `uses:` is a full commit with a `# vX.Y.Z` comment, or starts with `$/`
+  a  a step's `uses:` is a full commit with a `# vX.Y.Z` comment, or `$/.github/actions/<name>`
+     for an action that is in this repository
   b  a job's `uses:` is `./.github/workflows/<file>`, and the file exists
   c  no `uses:`, `repository:` or shell text names this repository
-  d  `continue-on-error` is only `${{ !inputs.required }}`, and only in a workflow; its input
-     `required` is a boolean that states `default: true` or `required: true`
+  d  `continue-on-error` is only `${{ !inputs.required }}`, and only in a workflow whose every event
+     is workflow_call or workflow_dispatch and declares `required`: a boolean that states
+     `default: true` or `required: true`
   e  top-level `permissions: {}`; every job that runs has `permissions` and `timeout-minutes`
-  f  values from a caller or a pull request reach a `run:` script through `env:` only
+  f  an expression in `run:` names only fixed values (ALLOWED); all else goes through `env:`
 
 Exit codes: 0 no problem, 1 problems, 2 no file to read or a file that cannot be read.
 """
@@ -30,13 +32,58 @@ PINNED_IMAGE = re.compile(r"docker://[^@\s]+@sha256:[0-9a-f]{64}")
 VERSION_COMMENT = re.compile(r"\s+#\s+v\d+\.\d+\.\d+(\s.*)?$")
 LOCAL_WORKFLOW = re.compile(r"\./\.github/workflows/[\w.-]+\.ya?ml")
 BY_REQUIRED = re.compile(r"\$\{\{\s*!\s*inputs\.required\s*\}\}")
-EXPRESSION = re.compile(r"\$\{\{((?:'(?:[^']|'')*'|[^'])*?)\}\}")
-# What a caller or a pull request controls, and the ways to reach it through the whole context.
-UNSAFE = re.compile(
-    r"\binputs\b|\btojson\s*\(\s*github\s*\)|\bgithub\s*(\[|\.\s*"
-    r"(event|head_ref|base_ref|ref|ref_name|actor|triggering_actor)(?![\w-]))",
-    re.IGNORECASE,
+SELF_ACTION = re.compile(r"\$/(\.github/actions(?:/[\w.-]+)+)")
+# The only contexts a `run:` script may name, besides runner.<name>. No caller chooses their text.
+ALLOWED = frozenset(
+    "github." + name
+    for name in (
+        "sha run_id run_number run_attempt repository repository_id workspace action_path "
+        "event_name server_url api_url ref_type ref_protected"
+    ).split()
 )
+LITERALS = frozenset(["true", "false", "null", "nan", "infinity"])
+TOKEN = re.compile(
+    r"(?P<skip>\s+|'(?:[^']|'')*'|-?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?))"
+    r"|(?P<end>\}\})"
+    # A name with its properties, and the `(` that makes it a function.
+    r"|(?P<name>[A-Za-z_][\w-]*(?:\s*\.\s*(?:[A-Za-z_][\w-]*|\*))*)(?P<call>\s*\()?"
+    r"|(?P<open>\()|(?P<close>\))"
+    r"|(?P<operator>&&|\|\||==|!=|<=|>=|[!<>,])"
+)
+
+
+def refused_in(script: str) -> list[str]:
+    """Why the expressions of a `run:` script are refused; nothing when all are fine."""
+    found = []
+    position = script.find("${{")
+    while position >= 0:
+        start, position, depth = position, position + 3, 0
+        while True:
+            token = TOKEN.match(script, position)
+            if token is None:
+                shown = " ".join(script[start : start + 60].split())
+                return [*found, f"cannot read the expression `{shown}`"]
+            position = token.end()
+            if token["end"]:
+                break
+            depth += bool(token["open"] or token["call"]) - bool(token["close"])
+            if depth < 0:
+                break
+            name = "".join((token["name"] or "").split())
+            if name and not (token["call"] and "." not in name) and not is_allowed(name):
+                found.append(f'pass `{name}` through `env:` and write "$NAME" in the script')
+        if depth:
+            shown = " ".join(script[start:position].split())
+            return [*found, f"cannot read the expression `{shown}`"]
+        position = script.find("${{", position)
+    return found
+
+
+def is_allowed(name: str) -> bool:
+    lower = name.lower()
+    if lower in LITERALS or lower in ALLOWED:
+        return True
+    return re.fullmatch(r"runner\.[\w-]+", lower) is not None
 
 
 class UnreadableError(Exception):
@@ -123,14 +170,17 @@ class File:
         return sorted(self.problems)
 
     def check_inputs(self, top: dict[str, yaml.Node]) -> bool:
-        """Rule d for the input `required`; true when the workflow declares it."""
+        """Rule d for the input `required`; true when every event of the workflow declares it."""
         if not self.is_workflow:
             return False
         events = pairs(top.get("on"))
-        declared = False
-        for event in ("workflow_call", "workflow_dispatch"):
-            node = pairs(pairs(events.get(event)).get("inputs")).get("required")
+        declared = bool(events)
+        for event, settings in events.items():
+            node = None
+            if event in ("workflow_call", "workflow_dispatch"):
+                node = pairs(pairs(settings).get("inputs")).get("required")
             if node is None:
+                declared = False
                 continue
             spec = pairs(node)
             default = spec.get("default")
@@ -141,7 +191,6 @@ class File:
             elif default is None and not is_true(spec.get("required")):
                 message = "the input `required` needs `default: true` or `required: true`"
                 self.add(node, "d", message)
-            declared = declared or event == "workflow_call"
         return declared
 
     def check_continue(self, node: dict[str, yaml.Node], has_required: bool) -> None:
@@ -153,7 +202,10 @@ class File:
         elif not BY_REQUIRED.fullmatch(text_of(value)):
             self.add(value, "d", "`continue-on-error` may only be `${{ !inputs.required }}`")
         elif not has_required:
-            self.add(value, "d", "the workflow declares no input `required`, so this is never red")
+            message = (
+                "an event of this workflow has no input `required`, so this is never red there"
+            )
+            self.add(value, "d", message)
 
     def check_job(
         self, name: str, node: yaml.Node, job: dict[str, yaml.Node], has_required: bool
@@ -179,19 +231,32 @@ class File:
             self.check_pin(uses)
         run = step.get("run")
         if run is not None:
-            for expression in EXPRESSION.findall(text_of(run)):
-                if UNSAFE.search(expression):
-                    shown = " ".join(expression.split())
-                    self.add(run, "f", f"pass `{shown}` through `env:`, not into `run:`")
+            for message in refused_in(text_of(run)):
+                self.add(run, "f", message)
 
     def check_pin(self, uses: yaml.Node) -> None:
         target = text_of(uses)
-        if target.startswith("$/") or PINNED_IMAGE.fullmatch(target):
+        if target.startswith("$/"):
+            if not self.is_action_here(target):
+                message = f"`{target}` is not an action under `.github/actions` of this repository"
+                self.add(uses, "a", message)
+            return
+        if PINNED_IMAGE.fullmatch(target):
             return
         rest = self.source[uses.end_mark.index :].split("\n", 1)[0]
         if not (PINNED_USES.fullmatch(target) and VERSION_COMMENT.match(rest)):
             message = f"pin `{target}` to a full commit with a `# vX.Y.Z` comment, or use `$/`"
             self.add(uses, "a", message)
+
+    def is_action_here(self, target: str) -> bool:
+        match = SELF_ACTION.fullmatch(target)
+        if match is None or {".", ".."} & set(match[1].split("/")):
+            return False
+        folder = self.root / match[1]
+        # A link could lead to a folder that is not checked.
+        return folder.resolve() == folder and any(
+            (folder / name).is_file() for name in ("action.yml", "action.yaml")
+        )
 
     def check_own_repository(self) -> None:
         for mapping in self.all:

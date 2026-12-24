@@ -4,6 +4,8 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / ".github" / "actionlint.yaml"
 WORKFLOW = """\
@@ -14,6 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: $/.github/actions/x
+      - uses: $/.github/actions/a/b
       - env:
           A: ${{ job.workflow_repository }} ${{ job.workflow_sha }}
           B: ${{ job.workflow_ref }} ${{ job.workflow_file_path }}
@@ -61,3 +64,8 @@ def test_every_tool_is_locked_for_both_platforms():
         assert entry["version"] == version
         for platform in ("linux-x64", "macos-arm64"):
             assert entry[f"platforms.{platform}"]["checksum"].startswith("sha256:")
+
+
+def test_ci_ok_needs_every_other_job():
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
+    assert sorted(jobs["ci-ok"]["needs"]) == sorted(set(jobs) - {"ci-ok"})

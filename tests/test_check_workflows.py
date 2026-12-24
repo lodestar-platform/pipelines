@@ -85,7 +85,9 @@ def check(root: Path, files: dict[str, str]) -> subprocess.CompletedProcess[str]
 
 
 def one(root: Path, text: str) -> subprocess.CompletedProcess[str]:
-    return check(root, {"workflows/t.yml": text, "workflows/other.yml": OTHER})
+    files = {"workflows/t.yml": text, "workflows/other.yml": OTHER}
+    files["actions/x/action.yml"] = "name: x\nruns:\n  using: composite\n  steps: []\n"
+    return check(root, files)
 
 
 def refused(result: subprocess.CompletedProcess[str], rule: str) -> None:
@@ -391,6 +393,7 @@ def test_d_a_composite_action_without_continue_on_error_passes(tmp_path):
         "GitHub . Ref",
         "format('{0}', github.ref)",
         "github['event'].issue.title",
+        "github.actor_id",
     ],
 )
 def test_f_a_ref_or_actor_in_run_is_refused(tmp_path, expression):
@@ -399,7 +402,157 @@ def test_f_a_ref_or_actor_in_run_is_refused(tmp_path, expression):
 
 @pytest.mark.parametrize(
     "expression",
-    ["github.ref_type", "github.ref_protected", "github.sha", "github.actor_id"],
+    ["github.ref_type", "github.ref_protected", "github.sha"],
 )
 def test_f_a_fixed_value_in_run_passes(tmp_path, expression):
     passed(one(tmp_path, step(f"- run: echo ${{{{ {expression} }}}}")))
+
+
+# rule d: under any other event the input is empty, and `!` makes the job advisory
+ADVISORY = "- run: echo\n  continue-on-error: ${{ !inputs.required }}"
+SPEC = "    inputs:\n      required:\n        type: boolean\n        default: true\n"
+
+
+def with_on(on: str) -> str:
+    """A workflow with `continue-on-error` and the given `on:` block."""
+    text = step(ADVISORY, SPEC)
+    start, end = text.index("on:"), text.index("permissions:")
+    return text[:start] + on + text[end:]
+
+
+@pytest.mark.parametrize(
+    "on",
+    [
+        f"on:\n  push:\n  workflow_call:\n{SPEC}",
+        f"on:\n  workflow_call:\n{SPEC}  workflow_dispatch:\n",
+        f"on:\n  schedule:\n    - cron: '1 1 * * 1'\n  workflow_call:\n{SPEC}",
+        "on: [push, workflow_call]\n",
+        "on: workflow_call\n",
+    ],
+)
+def test_d_continue_on_error_under_another_event_is_refused(tmp_path, on):
+    refused(one(tmp_path, with_on(on)), "d")
+
+
+def test_d_continue_on_error_under_call_and_dispatch_passes(tmp_path):
+    passed(one(tmp_path, with_on(f"on:\n  workflow_call:\n{SPEC}  workflow_dispatch:\n{SPEC}")))
+
+
+def test_d_another_event_without_continue_on_error_passes(tmp_path):
+    passed(one(tmp_path, step("- run: echo", SPEC).replace("on:\n", "on:\n  push:\n")))
+
+
+# rule a: `$/` is an action of this repository, under .github/actions
+@pytest.mark.parametrize(
+    "uses",
+    [
+        "$/tools/y",
+        "$/.github/actions/../../tools/y",
+        "$/.github/actions/./x",
+        "$/.github/actions/missing",
+        "$/.github/actions/x/",
+        "$/.github/actions",
+        "$/.github/workflows/other.yml",
+        "$/.github/actions/x@main",
+    ],
+)
+def test_a_self_reference_that_is_not_an_action_here_is_refused(tmp_path, uses):
+    (tmp_path / "tools" / "y").mkdir(parents=True)
+    (tmp_path / "tools" / "y" / "action.yml").write_text("name: y\n")
+    refused(one(tmp_path, step(f"- uses: {uses}")), "a")
+
+
+def test_a_self_reference_through_a_link_is_refused(tmp_path):
+    (tmp_path / "tools" / "y").mkdir(parents=True)
+    (tmp_path / "tools" / "y" / "action.yml").write_text("name: y\n")
+    (tmp_path / ".github" / "actions").mkdir(parents=True)
+    (tmp_path / ".github" / "actions" / "y").symlink_to(tmp_path / "tools" / "y")
+    refused(one(tmp_path, step("- uses: $/.github/actions/y")), "a")
+
+
+@pytest.mark.parametrize("file", ["action.yml", "action.yaml"])
+def test_a_nested_action_here_is_accepted(tmp_path, file):
+    nested = tmp_path / ".github" / "actions" / "a" / "b" / file
+    nested.parent.mkdir(parents=True)
+    nested.write_text("name: b\nruns:\n  using: composite\n  steps: []\n")
+    passed(one(tmp_path, step("- uses: $/.github/actions/a/b")))
+
+
+# rule f: an allow-list
+def run_of(script: str) -> str:
+    body = "".join(f"    {line}\n" for line in script.splitlines())
+    return step(f"- run: |\n{body}")
+
+
+def test_f_a_value_copied_through_env_context_is_refused(tmp_path):
+    body = "- env:\n    T: ${{ github.event.pull_request.title }}\n  run: echo ${{ env.T }}"
+    result = one(tmp_path, step(body))
+    refused(result, "f")
+    assert "env.T" in result.stdout
+    assert '"$NAME"' in result.stdout
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "env.T",
+        "vars.NAME",
+        "secrets.TOKEN",
+        "matrix.os",
+        "needs.a.outputs.b",
+        "steps.a.outputs.b",
+        "job.workflow_sha",
+        "strategy.job-index",
+        "github",
+        "github.token",
+        "github.repository_owner",
+        "github.sha.x",
+        "github.*",
+        "runner",
+        "runner.os.x",
+        "runner['os']",
+        "github.sha || env.T",
+        "format('{0}', vars.NAME)",
+        "toJSON(github)",
+        "'a' == 'a' && env.T",
+        "format('it''s', env.T)",
+        "fromJSON('{}').x",
+        "github.sha; rm",
+        "'open",
+        "(github.sha",
+        "github.sha)",
+    ],
+)
+def test_f_everything_off_the_list_is_refused(tmp_path, expression):
+    refused(one(tmp_path, run_of(f"echo ${{{{ {expression} }}}}")), "f")
+
+
+@pytest.mark.parametrize("script", ["echo ${{ github.sha", "echo ${{", "echo ${{ '}}'"])
+def test_f_an_unclosed_expression_is_refused(tmp_path, script):
+    refused(one(tmp_path, run_of(script)), "f")
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "github.sha",
+        "github.run_id",
+        "github.run_number",
+        "github.run_attempt",
+        "github.repository",
+        "github.repository_id",
+        "github.workspace",
+        "github.action_path",
+        "github.event_name",
+        "github.server_url",
+        "github.api_url",
+        "GitHub . SHA",
+        "runner.temp",
+        "github.event_name == 'push' && github.sha || ''",
+        "format('{0}/env.T inputs.x }} it''s', runner.os)",
+        "!(github.ref_protected != true) && 1.5 > -2",
+        "'vars.NAME'",
+    ],
+)
+def test_f_the_allowed_values_pass(tmp_path, expression):
+    passed(one(tmp_path, run_of(f"echo ${{{{ {expression} }}}} ${{{{ github.sha }}}}")))

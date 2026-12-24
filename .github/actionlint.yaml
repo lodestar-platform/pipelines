@@ -3,5 +3,5 @@
 paths:
   .github/**/*.{yml,yaml}:
     ignore:
-      - 'specifying action "\$/\.github/actions/[A-Za-z0-9_.-]+" in invalid format because ref is missing'
+      - 'specifying action "\$/\.github/actions(/[A-Za-z0-9_.-]+)+" in invalid format because ref is missing'
       - 'property "workflow_(repository|sha|ref|file_path)" is not defined in object type \{check_run_id: '
