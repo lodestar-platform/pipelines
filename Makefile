@@ -21,9 +21,9 @@ workflows-check: ## actionlint, zizmor (offline) and scripts/check_workflows.py
 	@$(PYTHON) scripts/check_workflows.py
 
 scripts-check: ## shellcheck, shfmt -d and bats
-	@shellcheck -x scripts/*.sh scripts/lib/*.sh tests/*.bats
-	@shfmt -d -i 2 -ci scripts/*.sh scripts/lib/*.sh
-	@bats tests/
+	@shellcheck -x scripts/*.sh scripts/ci/*.sh scripts/lib/*.sh tests/*.bats tests/scripts/*.bats tests/scripts/lib/*.bash
+	@shfmt -d -i 2 -ci scripts/*.sh scripts/ci/*.sh scripts/lib/*.sh
+	@bats tests/ tests/scripts/
 
 python-check: ## ruff and pytest
 	@$(PYTHON) -m ruff check .
