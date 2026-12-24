@@ -26,6 +26,8 @@ setup() {
   # `info --format F` answers the daemon-mode probes: STUB_INFO_FAIL fails it, STUB_ROOTLESS is the Podman
   # field (empty: the field is missing, as on Docker), STUB_SECOPTS the SecurityOptions JSON.
   stub docker '
+prev=""; id=cid-app; for a in "$@"; do [ "$a" != --rm ] || id=cid-zap; done
+for a in "$@"; do [ "$prev" != --cidfile ] || echo "$id" >"$a"; prev="$a"; done
 case "$1" in
   info)
     [ "$#" -eq 1 ] && exit 0
@@ -76,7 +78,7 @@ _mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 @test "the target app is published on 127.0.0.1 only" {
   PROJECT_ROOT="${BATS_TEST_TMPDIR}" run bash "${SCRIPT}" "${OUT}"
   [ "${status}" -eq 0 ]
-  stub_called "docker run -d --name dast-target -p 127.0.0.1:8000:8000 demo:1"
+  stub_called " --name dast-target -p 127.0.0.1:8000:8000 demo:1"
 }
 
 @test "DAST_PORT only changes the host side of the published port" {
@@ -101,7 +103,8 @@ _marked_copy() {
   sec="$(dirname "${SCRIPT}")/.."
   ln -s "${sec}/_helpers.sh" "${c}/_helpers.sh"
   ln -s "${sec}/config.yaml" "${c}/config.yaml"
-  ln -s "${sec}/local/scan_common.sh" "${c}/local/scan_common.sh"
+  # scan_common.sh finds scripts/lib from its own folder
+  printf 'source "%s"\n' "${sec}/local/scan_common.sh" >"${c}/local/scan_common.sh"
   MARK="${BATS_TEST_TMPDIR}/marker"
   : >"${MARK}"
   sed "s#^trap 'trap_err' ERR\$#&\nlib_cleanup_register \"${MARK}\"#" "${SCRIPT}" >"${c}/local/scan-dast.sh"
@@ -114,11 +117,13 @@ _marked_copy() {
   PROJECT_ROOT="${BATS_TEST_TMPDIR}" run bash "${COPY}" "${OUT}"
   [ "${status}" -eq 0 ]
   [ ! -e "${MARK}" ]
-  stub_called "docker rm -f dast-target"
+  stub_called "docker rm -f cid-app"
 }
 
 @test "ZAP tool error: exit 1, the app container is removed once, the registry is cleaned" {
   stub docker '
+prev=""; id=cid-app; for a in "$@"; do [ "$a" != --rm ] || id=cid-zap; done
+for a in "$@"; do [ "$prev" != --cidfile ] || echo "$id" >"$a"; prev="$a"; done
 case "$1" in
   info) exit 0 ;;
   run) for a in "$@"; do [ "$a" = --rm ] && exit 3; done; exit 0 ;;
@@ -126,12 +131,14 @@ esac'
   _marked_copy
   PROJECT_ROOT="${BATS_TEST_TMPDIR}" run bash "${COPY}" "${OUT}"
   [ "${status}" -eq 1 ]
-  [ "$(grep -cF 'docker rm -f dast-target' "${STUB_LOG}")" -eq 1 ]
+  [ "$(grep -cF 'docker rm -f cid-app' "${STUB_LOG}")" -eq 1 ]
   [ ! -e "${MARK}" ]
 }
 
 @test "TERM: exit 143, the app container is removed once, the registry is cleaned" {
   stub docker '
+prev=""; id=cid-app; for a in "$@"; do [ "$a" != --rm ] || id=cid-zap; done
+for a in "$@"; do [ "$prev" != --cidfile ] || echo "$id" >"$a"; prev="$a"; done
 case "$1" in
   info) exit 0 ;;
   run) for a in "$@"; do [ "$a" = --rm ] && kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d " ")"; done; exit 0 ;;
@@ -139,7 +146,7 @@ esac'
   _marked_copy
   PROJECT_ROOT="${BATS_TEST_TMPDIR}" run bash "${COPY}" "${OUT}"
   [ "${status}" -eq 143 ]
-  [ "$(grep -cF 'docker rm -f dast-target' "${STUB_LOG}")" -eq 1 ]
+  [ "$(grep -cF 'docker rm -f cid-app' "${STUB_LOG}")" -eq 1 ]
   [ ! -e "${MARK}" ]
 }
 
@@ -149,7 +156,7 @@ esac'
   sed -i '2i for a in "$@"; do [ "$a" != --rm ] || { rm "'"${OUT}"'/dast/report.json"; mkdir "'"${OUT}"'/dast/report.json"; }; done' "${STUB_BIN}/docker"
   PROJECT_ROOT="${BATS_TEST_TMPDIR}" run bash "${COPY}" "${OUT}"
   [ "${status}" -ne 0 ]
-  [ "$(grep -cF 'docker rm -f dast-target' "${STUB_LOG}")" -eq 1 ]
+  [ "$(grep -cF 'docker rm -f cid-app' "${STUB_LOG}")" -eq 1 ]
   [ ! -e "${MARK}" ]
 }
 
@@ -222,6 +229,8 @@ _zap_line() { grep -F -- 'zap-baseline.py' "${STUB_LOG}" | head -1; }
   printf STALE >"${OUT}/dast/zap.json"
   printf STALE >"${OUT}/dast/zap.yaml"
   stub docker '
+prev=""; id=cid-app; for a in "$@"; do [ "$a" != --rm ] || id=cid-zap; done
+for a in "$@"; do [ "$prev" != --cidfile ] || echo "$id" >"$a"; prev="$a"; done
 case "$1" in
   info) exit 0 ;;
   run)

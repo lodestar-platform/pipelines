@@ -19,7 +19,8 @@
 #   - a .kubescapeignore at its root (gitignore syntax): the files it names are not scanned; the log counts and names
 #     the patterns. A link is refused.
 #   - a kubescape.io/skip-controls annotation: nothing (--honor-inline-exceptions=false).
-#   - a kustomization that names a remote resource: refused, Kubescape would fetch it.
+#   - a kustomization that names a remote resource, or one outside the project: refused, Kubescape would fetch or read it.
+#   - a link out of its chart, or a manifest that is a link out of the project: refused, Kubescape would read it.
 #
 # Usage: scan-k8s.sh [SEC_OUTPUT_DIR]   (through ../run.sh)
 # -----------------------------------------------------------------------------
@@ -42,8 +43,9 @@ KUBESCAPE_VERBOSE=1 shows the failed controls of each resource.
 Status in report.json: GREEN; RED findings; ERROR no readable result; INCOMPLETE no finding, but files or controls were
 left out; SKIPPED nothing to scan.
 
-Exit codes: 0 GREEN; 1 RED (0 with SCAN_ADVISORY=1) or ERROR; 2 misuse, a remote resource in a kustomization, or a
-.kubescapeignore that is a link; 3 INCOMPLETE or SKIPPED; 127 no kubescape, jq or yq.
+Exit codes: 0 GREEN; 1 RED (with SCAN_ADVISORY=1: 0, or 3 when something was left out) or ERROR; 2 misuse, a resource
+outside the project in a kustomization, a link out of a chart or the project, or a .kubescapeignore that is a link; 3
+INCOMPLETE or SKIPPED; 127 no kubescape, jq or yq.
 
   SEC_OUTPUT_DIR  security output dir  (default: config.yaml output.base)
 USAGE
@@ -122,20 +124,32 @@ if [[ "${has_k8s}" -eq 0 ]]; then
   _skipped_scan "${OUT_DIR}" "Kubescape" "no K8s/Helm manifests found under ${REPO_ROOT}"
   scan_exit SKIPPED
 fi
+# Kubescape reads what a link leads to.
+while IFS= read -r -d '' _l; do
+  _real="$(realpath -- "${_l}" 2>/dev/null)" || _real=""
+  [[ -z "${_real}" || "${_real}" == "${REPO_ROOT%/}"/* ]] ||
+    die "$(clean_log <<<"${_l#"${REPO_ROOT}"/}") is a link out of the project: Kubescape would read what it leads to"
+done < <(find "${REPO_ROOT}" -type l \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) \
+  -not -path '*/node_modules/*' -not -path '*/.git/*' -print0)
+while IFS= read -r -d '' _c; do refuse_chart_links "${_c%/*}"; done < <(find "${REPO_ROOT}" -name Chart.yaml \
+  -not -path '*/node_modules/*' -not -path '*/.git/*' -print0)
 # A resource, base or component is a path; one that is not there is an address, which Kubescape fetches without a word
-# when that fails. Every other field takes a URL only with its scheme.
+# when that fails. Kustomize trims a line end before it runs git fetch, so a block scalar is an address too. Every
+# other field takes a URL only with its scheme.
 while IFS= read -r -d '' _k; do
   if ! _remote="$(yq -o=json -I=0 '.' "${_k}" 2>/dev/null | jq -r '
       ([.resources, .bases, .components, .generators, .transformers, .validators, .crds, .configurations] | .[] | arrays | .[] | strings
-        | select(contains("\n") | not) | "path\t" + .),
+        | "path\t" + gsub("[\n\t]"; "\u0001")),
       (del(.commonAnnotations, .commonLabels, .labels, .patches[]?.patch, .configMapGenerator[]?.literals, .secretGenerator[]?.literals)
-        | .. | strings | select(contains("://") and (contains("\n") | not)) | "url\t")' 2>/dev/null)"; then
+        | .. | strings | sub("^\\s+"; "") | sub("\\s+$"; "") | select(contains("://") and (contains("\n") | not)) | "url\t")' 2>/dev/null)"; then
     die "a kustomization cannot be read: $(clean_log <<<"${_k#"${REPO_ROOT}"/}")"
   fi
   while IFS=$'\t' read -r _kind _path; do
     [[ -n "${_kind}" ]] || continue
-    [[ "${_kind}" == path && -e "${_k%/*}/${_path}" ]] ||
-      die "$(clean_log <<<"${_k#"${REPO_ROOT}"/}") names a resource that is not a file of the project: Kubescape would fetch it. Vendor it"
+    _real=""
+    [[ "${_kind}" != path || ! -e "${_k%/*}/${_path}" ]] || _real="$(realpath -- "${_k%/*}/${_path}")"
+    [[ "${_real}/" == "${REPO_ROOT%/}"/* ]] ||
+      die "$(clean_log <<<"${_k#"${REPO_ROOT}"/}") names a resource that is not a file of the project: Kubescape would fetch or read it. Vendor it"
   done <<<"${_remote}"
 done < <(find "${REPO_ROOT}" \( -name kustomization.yaml -o -name kustomization.yml -o -name Kustomization \) \
   -not -path '*/node_modules/*' -not -path '*/.git/*' -print0)
@@ -163,7 +177,8 @@ ignore_patterns=null
 [[ ! -L "${REPO_ROOT%/}/.kubescapeignore" ]] || die ".kubescapeignore is a link: it must be a file of the project"
 if [ -f "${REPO_ROOT%/}/.kubescapeignore" ]; then
   ignore_patterns="$(grep -cvE '^[[:space:]]*(#|$)' "${REPO_ROOT%/}/.kubescapeignore" || true)"
-  warn "kubescape: .kubescapeignore at the repository root, ${ignore_patterns} pattern(s): the files they name are not scanned: $(grep -vE '^[[:space:]]*(#|$)' "${REPO_ROOT%/}/.kubescapeignore" | clean_log | paste -sd, - | cut -c1-500)"
+  warn "kubescape: .kubescapeignore at the repository root, ${ignore_patterns} pattern(s): the files they name are not scanned:"
+  while IFS= read -r _p; do warn "kubescape: not scanned: ${_p}"; done < <(grep -vE '^[[:space:]]*(#|$)' "${REPO_ROOT%/}/.kubescapeignore" | clean_log)
 fi
 # shellcheck disable=SC2054 # sarif,json is one word
 scan=(kubescape scan framework "${KUBESCAPE_FRAMEWORKS}" "${REPO_ROOT}" "${ks_verbose[@]}" "${KUBESCAPE_EXCLUDE[@]}"
@@ -175,7 +190,9 @@ if [[ "${DRY_RUN}" == "true" ]]; then
   exit 0
 fi
 ks_rc=0
-run "${scan[@]}" 2>&1 | clean_log || ks_rc=$?
+ks_log="$(mktemp)"
+lib_cleanup_register "${ks_log}"
+run "${scan[@]}" 2>&1 | tee "${ks_log}" | clean_log || ks_rc=$?
 
 # ---------- Errors: a tool error is never a verdict ---------------------------
 [ "${ks_rc}" -eq 0 ] || ks_error "${ks_rc}" "kubescape exited ${ks_rc}: its own error is above. Fix what it names. A file that is not a Kubernetes manifest can be left out with a .kubescapeignore file at the repository root (gitignore syntax; Kubescape reads it by itself)."
@@ -226,6 +243,16 @@ if [ "$(jq '.exceptions_bad' <<<"${facts}")" = "true" ]; then
 elif [ "$(jq '.bad | length' <<<"${facts}")" -gt 0 ]; then
   ks_error "${ks_rc}" "kubescape reported a policy degradation of a kind this script does not know ($(jq -r '.bad[0]' <<<"${facts}")). Look at scanCoverage in ${base}.json."
 fi
+# A chart or a nested kustomization that does not render is left out with exit 0. Kubescape's report names the raw
+# templates of such a chart, but nothing when it has none (its packaged subchart failed), and never a kustomization: only
+# its log does.
+not_rendered="$(jq -Rnc --arg root "${REPO_ROOT%/}/" "${jq_clean}"'
+  [inputs | select(test("Skipping .*that failed to render"))
+   | (fromjson? // {msg: .}) as $l
+   | {path: ($l.path // (($l.error // "") | capture(" at \"(?<p>[^\"]+)\"")? | .p) // "(a chart or kustomization, see the log)" | ltrimstr($root) | clean),
+      reason: "it does not render, so Kubescape left it out"}] | unique' "${ks_log}")"
+vendored="$(vendored_files)" # on its own: a git that fails ends the run
+facts="$(jq -c --argjson n "${not_rendered}" --argjson v "${vendored}" '.skipped += $n + $v' <<<"${facts}")"
 results="$(jq '.failed | length' <<<"${facts}")"
 excepted="$(jq '.excepted' <<<"${facts}")"
 unscanned_count="$(jq '.skipped | length' <<<"${facts}")"
@@ -288,9 +315,9 @@ else
   status="GREEN"
   success "k8s-scan clean"
 fi
-# Something not scanned and no result in the SARIF: write it without runs, so nothing is uploaded and
-# open alerts stay open (an upload with an empty run would close them all).
-if [ "${incomplete}" -eq 1 ] && [ "${sarif_results}" -eq 0 ]; then
+# Something not scanned: write the SARIF without runs, so nothing is uploaded and open alerts stay open. The findings are
+# in the JSON report and the log.
+if [ "${incomplete}" -eq 1 ]; then
   echo '{"version":"2.1.0","runs":[]}' >"${merged_tmp}"
 fi
 jq -n --arg tool "Kubescape" --arg frameworks "${KUBESCAPE_FRAMEWORKS}" \
@@ -309,4 +336,4 @@ mv "${report}.tmp" "${report}"
 mv "${merged_tmp}" "${merged_sarif}"
 success "k8s reports written: ${report}, ${merged_sarif}"
 
-scan_exit "${status}"
+scan_exit "${status}" "${incomplete}"

@@ -50,7 +50,13 @@ case "${1:-}" in
     for a in "$@"; do
       case "$a" in -d) is_start=1 ;; --rm) is_zap=1 ;; esac
     done
+    # Docker creates the container, writes its id to the --cidfile, then starts it.
+    for a in "$@"; do
+      [ "${prev:-}" != --cidfile ] || [ "$is_start:${STUB_APP:-}" = 1:name-taken ] || { [ "$is_start" = 1 ] && echo container123 || echo zap456; } >"$a"
+      prev="$a"
+    done
     if [ "$is_start" = 1 ]; then
+      [ -z "${STUB_APP:-}" ] || exit 125
       echo "container123"   # the container id a real `run -d` prints
       exit 0
     fi
@@ -468,18 +474,34 @@ JSON
   [ "${status}" -eq 0 ]
   grep -qF 'http://127.0.0.1:41234/api/v1/healthz' "${CURL_ARGV}"
   grep -qF -- '-t http://127.0.0.1:41234' "${DOCKER_ARGV}"
-  grep -qE -- '^run -d|^rm -f' "${DOCKER_ARGV}" && return 1 || true
+  grep -qE -- '^run -d|^rm -f container123' "${DOCKER_ARGV}" && return 1 || true
   [ "$(yq -r '.status' "${SEC_OUTPUT_DIR}/dast/report.json")" = "RED" ]
 }
 
-@test "DAST_ZAP_CONTAINER names the ZAP container and removes it by that name, also on a tool error" {
+@test "an app that does not start ends the run at once as SKIPPED; only a container that Docker created is removed, by its id" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stubs 0 0
+  root="$(_repo)"
+  : >"${CURL_ARGV}"
+  STUB_APP=name-taken PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -r .status "${SEC_OUTPUT_DIR}/dast/report.json")" = SKIPPED ]
+  [ ! -s "${CURL_ARGV}" ]
+  run ! grep -qE '^rm|zap-baseline' "${DOCKER_ARGV}"
+  STUB_APP=port-taken PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 3 ]
+  [ ! -s "${CURL_ARGV}" ]
+  [ "$(grep '^rm' "${DOCKER_ARGV}")" = "rm -f container123" ]
+}
+
+@test "DAST_ZAP_CONTAINER names the ZAP container; it is removed by its id, also on a tool error" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   _stubs 0 3
   root="$(_repo)"
   DAST_ZAP_CONTAINER=fst-zap-bats DAST_TARGET_RUNNING=true PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "${status}" -eq 1 ]
-  grep -qF -- 'run --rm --name fst-zap-bats --user' "${DOCKER_ARGV}"
-  [ "$(tail -n 1 "${DOCKER_ARGV}")" = "rm -f fst-zap-bats" ]
+  grep -qE -- '^run --rm --cidfile [^ ]+ --name fst-zap-bats --user' "${DOCKER_ARGV}"
+  [ "$(tail -n 1 "${DOCKER_ARGV}")" = "rm -f zap456" ]
 }
 
 @test "without DAST_ZAP_CONTAINER the ZAP container stays unnamed (the dast workflow's run)" {
@@ -488,7 +510,7 @@ JSON
   root="$(_repo)"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "${status}" -eq 0 ]
-  grep -qF -- 'run --rm --user' "${DOCKER_ARGV}"
+  grep -qE -- '^run --rm --cidfile [^ ]+ --user' "${DOCKER_ARGV}"
 }
 
 @test "without SCAN_ADVISORY a finding exits 1" {

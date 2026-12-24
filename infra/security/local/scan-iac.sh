@@ -12,8 +12,10 @@
 #     reason; ../run.sh checks and names them.
 #   - an inline skip (a checkov:skip comment, a checkov.io/skip annotation): it holds for its one resource, and the log
 #     counts and names them.
-#   - a chart's ci/scan-iac.yaml: the values for its render; the log says so.
-#   - a hidden folder, which Checkov does not read: a file in it that it would check is listed as not scanned.
+#   - a chart's ci/scan-iac.yaml: the values for its render; the log names the file and the keys it sets.
+#   - a chart with a link that leaves it: refused, Helm would read what it leads to.
+#   - a hidden folder, which Checkov does not read: a file in it with apiVersion and kind, a template or a Terraform file is
+#     listed as not scanned. So are .tofu and .tf.json files, and tracked files in node_modules.
 #
 # Usage: scan-iac.sh [SEC_OUTPUT_DIR]   (through ../run.sh)
 # -----------------------------------------------------------------------------
@@ -35,8 +37,8 @@ Helm charts are rendered first (helm template, default values, or the chart's ci
 Status in report.json: GREEN; RED findings; ERROR no readable result, or a chart that does not render; INCOMPLETE no
 finding, but files that were not scanned (unscanned, unscanned_count); SKIPPED nothing to scan, or no Helm for a chart.
 
-Exit codes: 0 GREEN; 1 RED (0 with SCAN_ADVISORY=1) or ERROR; 2 misuse, a .checkov.yaml in the project, or a comma in
-the output dir path; 3 INCOMPLETE or SKIPPED; 127 no checkov, jq or python3.
+Exit codes: 0 GREEN; 1 RED (with SCAN_ADVISORY=1: 0, or 3 when a file was not scanned) or ERROR; 2 misuse, a .checkov.yaml
+in the project, a chart with a link out of it, or a comma in the output dir path; 3 INCOMPLETE or SKIPPED; 127 no checkov, jq or python3.
 
   SEC_OUTPUT_DIR  security output dir  (default: config.yaml output.base)
 USAGE
@@ -195,16 +197,20 @@ if mode == "prep":
                 continue
             c.write(d + "\0" + "^\\./" + re.escape(d).replace("\\]", r"\x5d") + SUBCHARTS + "templates$\0")
     tpls = [re.compile(re.escape(d) + SUBCHARTS + "templates/") for d in dirs]
-    iac, k8s, cand, cfn, unseen = "0", "", [], [], []
+    iac, k8s, cand, cfn, unseen, tf = "0", "", [], [], [], []
     for f in known:
         if skipped(f):
             continue
         body = None
         if hidden(f):
             body = read(f)
-            if f.endswith((".tf", ".tf.json")) or (f.endswith((".yaml", ".yml", ".json", ".template")) and (template(body) or (
-                    jsonworkload(body) if f.endswith(".json") else re.search(WORKLOAD, body) and re.search(rb"(?m)^apiVersion:", body)))):
-                unseen.append(f)
+            if f.endswith((".tf", ".tf.json", ".tofu", ".tofu.json")) or (f.endswith((".yaml", ".yml", ".json", ".template")) and (
+                    template(body) or all(re.search(rb"[\"\x27]?\b" + k + rb"[\"\x27]?\s*:", body) for k in (b"apiVersion", b"kind")))):
+                unseen.append((f, "in a hidden folder, which Checkov does not read"))
+        elif f.endswith((".tf.json", ".tofu", ".tofu.json")):
+            unseen.append((f, "Checkov does not read this kind of Terraform file"))
+        elif f.endswith(".tf") and re.search(rb"(?m)^\s*\"?resource\"?\s+[^\s=]", read(f)):
+            tf.append(f)
         if f.endswith((".tf", ".tf.json")) or f.split("/")[-1] == "Chart.yaml":
             iac = "1"
         elif iac == "0":
@@ -224,7 +230,8 @@ if mode == "prep":
                 cand.append(f)
                 if not any(f.startswith(d) for d in dirs):
                     k8s = k8s or f
-    open(os.path.join(tmp, "unseen"), "w").write("".join(f + "\0" for f in unseen))
+    open(os.path.join(tmp, "unseen"), "w").write("".join(f + "\0" + why + "\0" for f, why in unseen))
+    open(os.path.join(tmp, "tf"), "w").write("".join(f + "\0" for f in tf))
     open(os.path.join(tmp, "cfn"), "w").write("".join(f + "\0" for f in cfn))
     open(os.path.join(tmp, "candidates"), "w").write("".join(f + "\0" for f in cand))
     out("iac=" + ("1" if cand or cfn or unseen else iac), "k8s=" + k8s)
@@ -322,7 +329,9 @@ done
 # leaves out a manifest it cannot read (a parse error, a `{{`, a custom tag) and says nothing: a
 # workload file that shows in none of its records was not read. yq only gives a better reason.
 : >"${tmp}/unscanned"
-while IFS= read -r -d '' _f; do printf '%s\0%s\0' "${_f}" "in a hidden folder, which Checkov does not read" >>"${tmp}/unscanned"; done <"${tmp}/unseen"
+cat "${tmp}/unseen" >>"${tmp}/unscanned"
+vendored_files | jq -j '$ARGS.positional as $e | .[] | select(.path | IN($e[]) | not) | "\(.path)\u0000\(.reason)\u0000"' \
+  --args -- ${CK_SKIP_PATHS[@]+"${CK_SKIP_PATHS[@]}"} >>"${tmp}/unscanned"
 yq_ok=0
 if command -v "${YQ_BIN}" >/dev/null 2>&1 && printf 'a: 1\n' | "${YQ_BIN}" e true - >/dev/null 2>&1; then yq_ok=1; fi
 jq_clean='def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f]"; "") | gsub("::"; " ") | gsub("##\\["; " ");'
@@ -403,6 +412,7 @@ if [ -n "${helm_bin}" ]; then
   helm_state="scanned"
   for _i in "${!charts[@]}"; do
     _c="${charts[${_i}]}"
+    refuse_chart_links "${REPO_ROOT}/${_c%/}"
     mkdir -p "${tmp}/render/${_i}"
     # The chart's own scan values (ci/scan-iac.yaml), when it has them: a deploy renders by
     # digest and the default values have none. A symbolic link is never followed.
@@ -412,9 +422,13 @@ if [ -n "${helm_bin}" ]; then
       warn "checkov: $(_cl "${_sv#"${REPO_ROOT}"/} is a symbolic link: not used to render ${_c%/}")"
     elif [[ -f "${_sv}" ]]; then
       _vals=(-f "${_sv}")
-      log "checkov: $(_cl "${_c%/}") is rendered with its ci/scan-iac.yaml"
+      # The file can switch a template off for this scan only: the log names what it sets.
+      _set="$("${YQ_BIN}" -o=json 'explode(.)' "${_sv}" 2>/dev/null | jq -r '[paths((type | IN("object", "array") | not) or length == 0)
+        | map(select(type == "string")) | join(".")] | unique | join(", ")')" || _set=""
+      warn "checkov: $(_cl "${_c%/} is rendered with its ci/scan-iac.yaml, which sets: ${_set:-(its keys cannot be read)}")"
     fi
-    if "${helm_bin}" template "${REPO_ROOT}/${_c%/}" --output-dir "${tmp}/render/${_i}" ${_vals[@]+"${_vals[@]}"} 2>&1 >/dev/null | clean_log >&2; then
+    # Nothing of the caller's environment (a token) is there for a chart to reach.
+    if env -i PATH="${PATH}" HOME="${tmp}/home" TMPDIR="${TMPDIR:-/tmp}" "${helm_bin}" template "${REPO_ROOT}/${_c%/}" --output-dir "${tmp}/render/${_i}" ${_vals[@]+"${_vals[@]}"} 2>&1 >/dev/null | clean_log >&2; then
       tpl_skips+=(--skip-path "${tpl_res[${_i}]}")
     else
       helm_state="render-failed"
@@ -508,6 +522,10 @@ if [ -n "${raw_k8s}" ] && ! jq -e '[if type == "array" then .[] else . end | sel
   tool_error=1
   error "checkov tool error: no kubernetes result, although $(_cl "${raw_k8s}") is a Kubernetes workload"
 fi
+# No terraform result: the worker died, or Checkov has no check for any of the resources. It says neither.
+if ! jq -e '[if type == "array" then .[] else . end | select(.check_type? == "terraform")] | length > 0' "${out_abs}/checkov.json" >/dev/null 2>&1; then
+  while IFS= read -r -d '' _f; do printf '%s\0%s\0' "${_f}" "it holds a resource, and Checkov wrote no terraform result" >>"${tmp}/unscanned"; done <"${tmp}/tf"
+fi
 # A raw workload file that shows in none of Checkov's records was not read.
 [ "${tool_error}" -ne 0 ] || _unread "${out_abs}/checkov.json" "${tmp}/candidates" "${REPO_ROOT}" "Checkov read no resource in it" 1
 # A CloudFormation template that yq cannot parse and Checkov has no record of was dropped too.
@@ -566,7 +584,7 @@ inline_skips="$(jq -n --slurpfile r "${out_abs}/checkov.json" --slurpfile c "${c
 # In this order: ERROR for any tool error above and for a chart that did not render;
 # SKIPPED when Helm is not available; RED for failed checks; INCOMPLETE for no finding but
 # something not scanned; SKIPPED for nothing to scan; GREEN. The SARIF is merged below only for
-# RED and GREEN: code scanning closes alerts that a run no longer lists, so an upload from a
+# RED and GREEN, and written only when everything was scanned: code scanning closes alerts that a run no longer lists, so an upload from a
 # partial or empty result would close them all.
 if [ "${helm_state}" = "render-failed" ]; then
   tool_error=1
@@ -653,9 +671,8 @@ if [ "${status}" = "RED" ] || [ "${status}" = "GREEN" ]; then
       status="ERROR"
       error "checkov tool error: results that name no repository file: $(tr '\0' ' ' <"${tmp}/missing")"
     else
-      jq '.sarif' "${tmp}/merged.json" >"${merged_sarif}"
-      # Something not scanned and no result to upload: no run, so open alerts stay open.
-      [ "${unscanned_count}" -eq 0 ] || [ "${kept}" -gt 0 ] || echo '{"version":"2.1.0","runs":[]}' >"${merged_sarif}"
+      # Something not scanned: the empty SARIF stays, so open alerts stay open. The findings are in the JSON reports.
+      [ "${unscanned_count}" -gt 0 ] || jq '.sarif' "${tmp}/merged.json" >"${merged_sarif}"
       [ "${untracked}" -eq 0 ] || warn "checkov: dropped ${untracked} result(s) in files git does not track"
       [ "${deps}" -eq 0 ] || warn "checkov: dropped ${deps} result(s) in a dependency chart, not scanned here"
       [ "${status}" != "RED" ] || [ "${kept}" -gt 0 ] || [ "${unscanned_count}" -gt 0 ] || warn "checkov: nothing kept (all ${total} result(s) dropped): the upload carries an empty run"
@@ -691,4 +708,4 @@ jq -n \
   >"${report}"
 success "iac reports written: ${report}, ${merged_sarif}"
 
-scan_exit "${status}"
+scan_exit "${status}" "${unscanned_count}"

@@ -138,3 +138,58 @@ assert [(e["id"], e["reason"]) for e in d["IgnoredVulns"]] == [("GHSA-a-1", "a \
   PROJECT_ROOT="${REPO_ROOT}" run -127 bash "${SCRIPT}" "${OUT}"
   [[ "${output}" == *"osv-scanner is not installed"* ]]
 }
+
+@test "a link with the name of a lockfile is INCOMPLETE and named, with and without other lockfiles" {
+  mkdir "${REPO_ROOT}/real"
+  : >"${REPO_ROOT}/real/uv.lock"
+  : >"${REPO_ROOT}/real/readme"
+  ln -s real/readme "${REPO_ROOT}/readme.lnk"
+  PROJECT_ROOT="${REPO_ROOT}" run bash "${SCRIPT}" "${OUT}"
+  [ "${status}" -eq 0 ]
+  local n=0
+  for name in pnpm-lock.yaml package-lock.json npm-shrinkwrap.json uv.lock poetry.lock requirements.txt dev-requirements.txt pylock.dev.toml \
+    go.mod Cargo.lock pom.xml gradle.lockfile packages.config packages.lock.json app.deps.json gems.locked cabal.project.freeze \
+    Package.resolved verification-metadata.xml bom.json x.cdx.json x.spdx; do
+    n=$((n + 1))
+    ln -s real/uv.lock "${REPO_ROOT}/${name}"
+  done
+  PROJECT_ROOT="${REPO_ROOT}" run bash "${SCRIPT}" "${OUT}"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -r .status "${OUT}/osv/report.json")" = INCOMPLETE ]
+  [ "$(jq '.unscanned | length' "${OUT}/osv/report.json")" -eq "${n}" ]
+  [[ "${output}" == *"a link, which is not followed"* ]]
+  OSV_SARIF_RC=128 OSV_JSON_RC=128 OSV_NO_REPORT=1 PROJECT_ROOT="${REPO_ROOT}" run bash "${SCRIPT}" "${OUT}"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -r .status "${OUT}/osv/report.json")" = INCOMPLETE ]
+  [ "$(jq '.unscanned | length' "${OUT}/osv/report.json")" -eq "${n}" ]
+}
+
+@test "findings with something not read are exit 3 for an advisory caller, exit 1 for another, and no run is uploaded" {
+  : >"${REPO_ROOT}/x"
+  ln -s x "${REPO_ROOT}/uv.lock"
+  export OSV_SARIF_RC=1 OSV_JSON_RC=1
+  PROJECT_ROOT="${REPO_ROOT}" run bash "${SCRIPT}" "${OUT}"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -r .status "${OUT}/osv/report.json")" = RED ]
+  [ "$(jq '.runs | length' "${OUT}/osv/osv.sarif")" -eq 0 ]
+  SCAN_ADVISORY="" PROJECT_ROOT="${REPO_ROOT}" run bash "${SCRIPT}" "${OUT}"
+  [ "${status}" -eq 1 ]
+}
+
+@test "a tracked file in node_modules is named as not scanned; an untracked one is not" {
+  mkdir -p "${REPO_ROOT}/web/node_modules"
+  : >"${REPO_ROOT}/web/node_modules/package-lock.json"
+  command -p git -C "${REPO_ROOT}" init -q
+  PROJECT_ROOT="${REPO_ROOT}" run bash "${SCRIPT}" "${OUT}"
+  [ "${status}" -eq 0 ]
+  command -p git -C "${REPO_ROOT}" add web
+  mv "${REPO_ROOT}/.git" "${REPO_ROOT}/git"
+  echo "gitdir: /nowhere" >"${REPO_ROOT}/.git"
+  PROJECT_ROOT="${REPO_ROOT}" run bash "${SCRIPT}" "${OUT}"
+  [ "${status}" -eq 1 ] # git cannot say what it tracks
+  rm "${REPO_ROOT}/.git"
+  mv "${REPO_ROOT}/git" "${REPO_ROOT}/.git"
+  PROJECT_ROOT="${REPO_ROOT}" run bash "${SCRIPT}" "${OUT}"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -r '.unscanned[0]' "${OUT}/osv/report.json")" = "web/node_modules: 1 tracked file(s) in node_modules, which is not scanned: web/node_modules/package-lock.json" ]
+}

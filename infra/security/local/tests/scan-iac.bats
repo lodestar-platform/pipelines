@@ -30,18 +30,20 @@ setup() {
 
 # _stub_helm [DIR] — a helm (in DIR, default a directory first on PATH) that logs its call
 # and renders `template <chart> --output-dir <out>` as the real one does: one file per
-# template under <out>/<chart name>/. A chart name in STUB_HELM_FAIL does not render; STUB_HELM_WARN
-# makes it write to stderr and succeed.
+# template under <out>/<chart name>/. It gets no environment, so its knobs are files beside it: helm.fail holds the name
+# of a chart that does not render; helm.warn makes it write to stderr and succeed. helm.env gets the environment it sees.
 _stub_helm() {
   local bindir="${1:-${BATS_TEST_TMPDIR}/bin}"
   mkdir -p "${bindir}"
   cat >"${bindir}/helm" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$0 $*" >> "$HELM_ARGV"
+here="${0%/*}"
+env >"$here/helm.env"
+printf '%s\n' "$0 $*" >> "$here/../HELM_ARGV"
 [ "$1 $3" = "template --output-dir" ] || { echo "unexpected call: $*" >&2; exit 64; }
 name="$(sed -n 's/^name: *//p' "$2/Chart.yaml")"
-case " ${STUB_HELM_FAIL:-} " in *" $name "*) echo "Error: execution error at ($name/templates/a.yaml:1:4): boom" >&2; exit 1 ;; esac
-[ -z "${STUB_HELM_WARN:-}" ] || echo "walk.go:75: found symbolic link" >&2
+case " $(cat "$here/helm.fail" 2>/dev/null) " in *" $name "*) echo "Error: execution error at ($name/templates/a.yaml:1:4): boom" >&2; exit 1 ;; esac
+[ ! -e "$here/helm.warn" ] || echo "walk.go:75: found symbolic link" >&2
 mkdir -p "$4/$name"
 [ ! -d "$2/templates" ] || cp -r "$2/templates" "$4/$name/"
 echo "wrote $4/$name/templates"
@@ -634,14 +636,14 @@ _results() { jq '[.runs[].results[]] | length' "${SEC_OUTPUT_DIR}/iac/iac.sarif"
   grep -qE -- " --output-dir [^ ]+ -f $(cd "${root}" && pwd -P)/charts/my-app/ci/scan-iac.yaml\$" "${HELM_ARGV}"
 }
 
-@test "Helm: a symlinked ci/scan-iac.yaml (or ci folder) is ignored with a warning, never passed to helm" {
+@test "Helm: a symlinked ci/scan-iac.yaml (or ci folder) inside the chart is ignored with a warning, never passed to helm" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   _stub_checkov 0
   root="$(_repo)"
   _stub_helm "${BATS_TEST_TMPDIR}/bin"
-  printf '%s\n' "images: {}" >"${BATS_TEST_TMPDIR}/elsewhere.yaml"
+  printf '%s\n' "images: {}" >"${root}/charts/my-app/elsewhere.yaml"
   mkdir -p "${root}/charts/my-app/ci"
-  ln -s "${BATS_TEST_TMPDIR}/elsewhere.yaml" "${root}/charts/my-app/ci/scan-iac.yaml"
+  ln -s "${root}/charts/my-app/elsewhere.yaml" "${root}/charts/my-app/ci/scan-iac.yaml"
   cd "${root}"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "${status}" -eq 0 ]
@@ -649,9 +651,9 @@ _results() { jq '[.runs[].results[]] | length' "${SEC_OUTPUT_DIR}/iac/iac.sarif"
   [[ "${output}" == *"scan-iac.yaml is a symbolic link"* ]]
   _nomatch ' -f ' <"${HELM_ARGV}"
   rm -rf "${root}/charts/my-app/ci"
-  mkdir -p "${BATS_TEST_TMPDIR}/elsewhere-ci"
-  cp "${BATS_TEST_TMPDIR}/elsewhere.yaml" "${BATS_TEST_TMPDIR}/elsewhere-ci/scan-iac.yaml"
-  ln -s "${BATS_TEST_TMPDIR}/elsewhere-ci" "${root}/charts/my-app/ci"
+  mkdir -p "${root}/charts/my-app/elsewhere-ci"
+  cp "${root}/charts/my-app/elsewhere.yaml" "${root}/charts/my-app/elsewhere-ci/scan-iac.yaml"
+  ln -s "${root}/charts/my-app/elsewhere-ci" "${root}/charts/my-app/ci"
   : >"${HELM_ARGV}"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "${status}" -eq 0 ]
@@ -693,7 +695,8 @@ _results() { jq '[.runs[].results[]] | length' "${SEC_OUTPUT_DIR}/iac/iac.sarif"
   _stub_checkov 1
   root="$(_repo)"
   _chart "${root}" "infra/b oot" boot
-  export STUB_HELM_FAIL="app" CHECKOV_URIS="deploy/x.yaml"
+  echo app >"${BATS_TEST_TMPDIR}/bin/helm.fail"
+  export CHECKOV_URIS="deploy/x.yaml"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "${status}" -eq 1 ]
   [ "$(_status)" = "ERROR" ]
@@ -706,7 +709,7 @@ _results() { jq '[.runs[].results[]] | length' "${SEC_OUTPUT_DIR}/iac/iac.sarif"
 @test "Helm's exit code decides, not its stderr: a chart that renders with a warning is scanned" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   _stub_checkov 0
-  export STUB_HELM_WARN=1
+  : >"${BATS_TEST_TMPDIR}/bin/helm.warn"
   root="$(_repo)"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "${status}" -eq 0 ]
@@ -720,7 +723,8 @@ _results() { jq '[.runs[].results[]] | length' "${SEC_OUTPUT_DIR}/iac/iac.sarif"
   root="$(_repo)"
   mkdir "${BATS_TEST_TMPDIR}/tmp"
   for fail in "" app; do
-    STUB_HELM_FAIL="${fail}" TMPDIR="${BATS_TEST_TMPDIR}/tmp" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+    echo "${fail}" >"${BATS_TEST_TMPDIR}/bin/helm.fail"
+    TMPDIR="${BATS_TEST_TMPDIR}/tmp" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
     [ -z "$(ls -A "${BATS_TEST_TMPDIR}/tmp")" ]
   done
   grep -qF -- "--output-dir ${BATS_TEST_TMPDIR}/tmp/" "${HELM_ARGV}"
@@ -947,7 +951,7 @@ _exceptions() {
     touch "${root}/${f}"
   done
   _stub_checkov 0
-  export STUB_HELM_FAIL=ab2
+  echo ab2 >"${BATS_TEST_TMPDIR}/bin/helm.fail"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   grep -qF -- '--skip-path ^\./charts/a\.b\ \(1\)/(charts/((?!/).)+/)*templates$ ' "${CHECKOV_ARGV}"
   _nomatch '/(my-app|a\.b \(1\)|sub)/templates/' <"${CHECKOV_SEEN}"
@@ -1167,17 +1171,19 @@ spec: [unclosed"
   [[ "$(jq -r '.unscanned[0].reason' "${SEC_OUTPUT_DIR}/iac/report.json")" == *exceptions.checkov_paths* ]]
 }
 
-@test "RED with a file not scanned stays RED, lists it and warns; the findings are uploaded" {
+@test "RED with a file not scanned stays RED, lists it and warns; no run is uploaded, and an advisory caller gets exit 3" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   root="$(_repo_raw)"
   _broken "${root}" deploy/broken.yaml
   _stub_checkov 1
   export CHECKOV_URIS="deploy/x.yaml"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
-  [ "${status}" -eq 0 ]
+  [ "${status}" -eq 3 ]
   [ "$(_status)" = "RED" ]
   [ "$(_unscanned)" -eq 1 ]
-  [ "$(_results)" -eq 1 ]
+  [ "$(_runs)" -eq 0 ]
+  SCAN_ADVISORY="" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 1 ]
   [[ "${output}" == *"did not scan everything"*"deploy/broken.yaml"* ]]
 }
 
@@ -1188,7 +1194,7 @@ spec: [unclosed"
   _stub_checkov 0
   export CHART_URIS="0/app/charts/redis/templates/a.yaml"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
-  [ "${status}" -eq 0 ]
+  [ "${status}" -eq 3 ]
   [ "$(_status)" = "RED" ]
   [ "$(_runs)" -eq 0 ]
 }
@@ -1227,7 +1233,7 @@ spec: [unclosed"
   root="$(_repo)"
   _broken "${root}" deploy/broken.yaml
   _stub_checkov 0
-  export STUB_HELM_FAIL=app
+  echo app >"${BATS_TEST_TMPDIR}/bin/helm.fail"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "${status}" -eq 1 ]
   [ "$(_status)" = "ERROR" ]
@@ -1769,14 +1775,14 @@ _only() {
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
 }
 
-# _beside FILE TEXT — scan this file beside a manifest with a finding.
+# _beside FILE TEXT [STATUS] — scan this file beside a manifest with a finding; the exit code is 3, or STATUS.
 _beside() {
   root="$(_repo_raw)"
   printf '%s\n' "$2" >"${root}/$1"
   _stub_checkov 1
   export CHECKOV_URIS="deploy/x.yaml"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
-  [ "${status}" -eq 0 ]
+  [ "${status}" -eq "${3:-3}" ]
   [ "$(_status)" = "RED" ]
 }
 
@@ -1820,7 +1826,7 @@ _beside() {
   _beside types.json '{
   // a field
   "Type": "std::string"
-}'
+}' 0
   [ "$(_unscanned)" -eq 0 ]
 }
 
@@ -1942,4 +1948,109 @@ EOF
   echo 'a: 1' >"${root}/charts/my-app/ci/scan-iac.yaml"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
   [[ "${output}" == *"charts/my-app is rendered with its ci/scan-iac.yaml"* ]]
+}
+
+@test "the log names what a chart's ci/scan-iac.yaml sets, cleaned" {
+  root="$(_repo)"
+  _stub_checkov 0
+  mkdir "${root}/charts/my-app/ci"
+  printf '%s\n' 'x: &x {on: false}' 'job: {<<: *x, list: [], "a::error::b": 1}' >"${root}/charts/my-app/ci/scan-iac.yaml"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [[ "${output}" == *"charts/my-app is rendered with its ci/scan-iac.yaml, which sets: job.a error b, job.list, job.on, x.on"* ]]
+}
+
+@test "a chart with a link that leaves it stops the scan before Helm; a link inside it does not" {
+  root="$(_repo)"
+  _stub_checkov 0
+  ln -s templates/a.yaml "${root}/charts/my-app/inside"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  : >"${HELM_ARGV}"
+  for to in /proc/self/environ ../../deploy/x.yaml ../my-app-2; do
+    mkdir -p "${root}/charts/my-app-2"
+    ln -s "${to}" "${root}/charts/my-app/leak"
+    PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"charts/my-app/leak is a link out of its chart"* ]]
+    [ ! -s "${HELM_ARGV}" ]
+    rm "${root}/charts/my-app/leak"
+  done
+}
+
+@test "Helm sees nothing of the caller's environment" {
+  root="$(_repo)"
+  _stub_checkov 0
+  A_TOKEN=x HELM_PLUGINS=/x PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  [ "$(sed 's/=.*//' "${BATS_TEST_TMPDIR}/bin/helm.env" | grep -vxE '_|PWD|SHLVL|OLDPWD' | sort | xargs)" = "HOME PATH TMPDIR" ]
+  run ! grep -qx "HOME=${HOME}" "${BATS_TEST_TMPDIR}/bin/helm.env"
+}
+
+@test "a .tofu and a .tf.json file are listed as not scanned, alone and beside a scanned file" {
+  root="$(_repo_raw)"
+  _stub_checkov 0
+  : >"${root}/a.tofu"
+  : >"${root}/b.tf.json"
+  : >"${root}/c.tofu.json"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -c '[.unscanned[].path]' "${BATS_TEST_TMPDIR}/out/iac/report.json")" = '["a.tofu","b.tf.json","c.tofu.json"]' ]
+  rm -r "${root}/deploy" "${root}/b.tf.json" "${root}/c.tofu.json"
+  CHECKOV_MODE=flat PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -r .status "${BATS_TEST_TMPDIR}/out/iac/report.json")" = INCOMPLETE ]
+}
+
+@test "a .tf file with a resource needs a terraform result; one without a resource does not" {
+  root="$(_repo_raw)"
+  _stub_checkov 0
+  # the stub's list has a terraform and a kubernetes entry; object has only one
+  sed -i '$d' "${BATS_TEST_TMPDIR}/bin/checkov"
+  cat >>"${BATS_TEST_TMPDIR}/bin/checkov" <<'STUB'
+for p in "${paths[@]}"; do
+  [ -z "${DROP_TF:-}" ] || case "$p" in *sarif*) ;; *.json) jq 'map(select(.check_type != "terraform"))' "$p" >"$p.t" && mv "$p.t" "$p" ;; esac
+done
+exit "$rc"
+STUB
+  printf 'locals {\n  resource = 1\n}\n' >"${root}/locals.tf"
+  DROP_TF=1 PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  printf 'resource "aws_s3_bucket" "b" {\n}\n' >"${root}/main.tf"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  DROP_TF=1 PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -c '[.unscanned[].path]' "${BATS_TEST_TMPDIR}/out/iac/report.json")" = '["main.tf"]' ]
+}
+
+@test "every hidden file with apiVersion and kind is listed, whatever the kind and the quotes" {
+  root="$(_repo)"
+  _stub_checkov 0
+  mkdir "${root}/.h"
+  printf '%s\n' '"apiVersion": v1' '"kind": Pod' >"${root}/.h/quoted.yaml"
+  printf '%s\n' "- 'apiVersion' : v1" "  'kind' : Pod" >"${root}/.h/single.yml"
+  printf '%s\n' 'apiVersion: rbac.authorization.k8s.io/v1' 'kind: ClusterRole' >"${root}/.h/role.yaml"
+  printf '%s\n' '{"apiVersion": "v1", "kind": "List", "items": []}' >"${root}/.h/list.json"
+  printf '%s\n' '{apiVersion: v1, kind: Pod}' >"${root}/deploy/.flow.yaml"
+  printf '%s\n' 'apiVersion: 1' 'mankind: x' >"${root}/.h/no.yaml"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -r '[.unscanned[].path] | sort | join(" ")' "${BATS_TEST_TMPDIR}/out/iac/report.json")" = ".h/list.json .h/quoted.yaml .h/role.yaml .h/single.yml deploy/.flow.yaml" ]
+}
+
+@test "a tracked file in node_modules is listed as not scanned; an exception for its folder leaves it out" {
+  root="$(_repo)"
+  _stub_checkov 0
+  mkdir -p "${root}/web/node_modules/a/node_modules/b" "${root}/node_modules/untracked"
+  : >"${root}/web/node_modules/a/node_modules/b/x.yaml"
+  : >"${root}/web/node_modules/a/y::z.yaml"
+  git -C "${root}" init -q
+  git -C "${root}" add charts deploy web
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -c '[.unscanned[].path]' "${BATS_TEST_TMPDIR}/out/iac/report.json")" = '["web/node_modules"]' ]
+  [[ "${output}" == *"web/node_modules (2 tracked file(s) in node_modules"* && "${output}" != *"y::z"* ]]
+  _exceptions '[]' '[web/node_modules]'
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
 }

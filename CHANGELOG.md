@@ -18,7 +18,7 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 - The retry helper and the chart gate (`scripts/ci/`): render floor, rule tests, kubeconform and its schema
   generator, and the pnpm version check, with helm, kubeconform, promtool, Node and the Kubernetes OpenAPI spec pinned.
 - Settings of the chart gate (manifest folders, Kubernetes version, chart flags, release, namespace, bootstrap
-  environment); it refuses an input without a resource, and the pinned pnpm never switches to another version.
+  environment); it refuses an input without a resource and a chart with a link that leaves it, and the pinned pnpm never switches to another version.
 - The eight frozen security scripts (`infra/security/`, byte for byte, `frozen.sha256`) with default policy files,
   and `infra/security/run.sh`, which runs them for the project in `PROJECT_ROOT` with its settings over the defaults.
   It refuses project input that could run commands or switch a scan off (sourced env files, service names, Grype
@@ -30,5 +30,6 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 - `run.sh` refuses committed scan results, results outside the project and a run with every SBOM switched off.
 - Five more scanners through `run.sh`: OSV-Scanner, Checkov, Kubescape, GuardDog and the OWASP ZAP baseline. Findings
   fail unless the caller sets `SCAN_ADVISORY`; a scan that did not run, or not completely, never passes. A project takes
-  something out only with an id or path and a reason under `exceptions`, and the output names it. Checkov and GuardDog
+  something out only with an id or path and a reason under `exceptions`, and the output names it. What a scanner leaves
+  out by itself is listed, and then `SCAN_ADVISORY` does not pass and no SARIF run is written. Checkov and GuardDog
   are installed from lock files with hashes (`scripts/tools.sh checkov`, `guarddog`).

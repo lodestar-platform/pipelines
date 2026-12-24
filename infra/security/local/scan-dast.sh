@@ -73,7 +73,7 @@ DAST_CONTAINER="${DAST_CONTAINER:-dast-target}"
 # A target that is already running (the kind job's release behind a port-forward): no app container is
 # started, only DAST_TARGET_URL is health-checked and scanned. Default false: start DAST_TARGET_IMAGE.
 DAST_TARGET_RUNNING="${DAST_TARGET_RUNNING:-false}"
-# A name for the ZAP container, removed by that name on every exit path; empty: an unnamed --rm container.
+# A name for the ZAP container; empty: an unnamed one. Either way it is removed on every exit path.
 DAST_ZAP_CONTAINER="${DAST_ZAP_CONTAINER:-}"
 zap_name=()
 [[ -z "${DAST_ZAP_CONTAINER}" ]] || zap_name=(--name "${DAST_ZAP_CONTAINER}")
@@ -89,21 +89,22 @@ need_scanner jq
 [[ -n "${DAST_ZAP_IMAGE}" ]] || die "no ZAP image: set dast.zap_image in infra/security/config.yaml or DAST_ZAP_IMAGE"
 
 # ---------- Always tear the app container down (EXIT trap) -------------------
-# Registered before the app starts, so EVERY exit path — clean, finding, skip, or
-# a mid-scan failure — removes the container. Guarded on DAST_STARTED so a run
-# that never got as far as starting the app has nothing to remove.
-DAST_STARTED=0
+# Registered before the app starts, so EVERY exit path — clean, finding, skip, or a mid-scan failure — removes the
+# containers. Docker writes the id of a container it created to a --cidfile; removal goes by that id, never by name, so a
+# container of the same name that was there before is not touched.
+cids="$(mktemp -d)"
+lib_cleanup_register "${cids}"
 # shellcheck disable=SC2329  # invoked indirectly via the EXIT trap below
 cleanup() {
   # shellcheck disable=SC2317  # reachable via the EXIT trap below (the older shellcheck in CI can't see the trap)
-  if [[ "${DAST_STARTED}" == "1" ]]; then
+  if [[ -s "${cids}/app" ]]; then
     # shellcheck disable=SC2317  # reachable via the EXIT trap below (the teardown command)
-    run "${SECURITY_DOCKER_BIN}" rm -f "${DAST_CONTAINER}" >/dev/null 2>&1 || warn "failed to remove container ${DAST_CONTAINER}"
+    run "${SECURITY_DOCKER_BIN}" rm -f "$(<"${cids}/app")" >/dev/null 2>&1 || warn "failed to remove container ${DAST_CONTAINER}"
   fi
   # shellcheck disable=SC2317  # reachable via the EXIT trap below
-  if [[ -n "${DAST_ZAP_CONTAINER}" ]]; then
+  if [[ -s "${cids}/zap" ]]; then
     # shellcheck disable=SC2317  # reachable via the EXIT trap below (the teardown command)
-    run "${SECURITY_DOCKER_BIN}" rm -f "${DAST_ZAP_CONTAINER}" >/dev/null 2>&1 || true
+    run "${SECURITY_DOCKER_BIN}" rm -f "$(<"${cids}/zap")" >/dev/null 2>&1 || true
   fi
 }
 # One EXIT trap runs the teardown, then the library's cleanup registry (_helpers.sh installs its own
@@ -131,12 +132,13 @@ fi
 if [[ "${DAST_TARGET_RUNNING}" == "true" ]]; then
   log "DAST_TARGET_RUNNING=true: scanning the running ${DAST_TARGET_URL}; no app container is started"
 else
-  DAST_STARTED=1
-  _show_run "${SECURITY_DOCKER_BIN}" run -d --name "${DAST_CONTAINER}" \
-    -p "127.0.0.1:${DAST_PORT}:${DAST_CONTAINER_PORT}" "${DAST_TARGET_IMAGE}"
-  if ! run "${SECURITY_DOCKER_BIN}" run -d --name "${DAST_CONTAINER}" \
-    -p "127.0.0.1:${DAST_PORT}:${DAST_CONTAINER_PORT}" "${DAST_TARGET_IMAGE}" >/dev/null; then
-    warn "target app failed to start (container ${DAST_CONTAINER}) — the scan degrades to SKIPPED"
+  app=("${SECURITY_DOCKER_BIN}" run -d --cidfile "${cids}/app" --name "${DAST_CONTAINER}"
+    -p "127.0.0.1:${DAST_PORT}:${DAST_CONTAINER_PORT}" "${DAST_TARGET_IMAGE}")
+  _show_run "${app[@]}"
+  # Ends here: whatever answers on that port is not the app.
+  if ! run "${app[@]}" >/dev/null; then
+    _skipped_scan "${OUT_DIR}" "OWASP ZAP" "the target app did not start (container ${DAST_CONTAINER}); Docker's message is above"
+    scan_exit SKIPPED
   fi
 fi
 
@@ -199,7 +201,7 @@ zap_user_args() {
   return 0
 }
 zap_user_args
-zap=("${SECURITY_DOCKER_BIN}" run --rm "${zap_name[@]}" "${zap_user[@]}" -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp
+zap=("${SECURITY_DOCKER_BIN}" run --rm --cidfile "${cids}/zap" "${zap_name[@]}" "${zap_user[@]}" -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp
   --network host -v "${OUT_DIR}":/zap/wrk:rw "${DAST_ZAP_IMAGE}" zap-baseline.py -t "${DAST_TARGET_URL}" -J "$(basename "${zap_json}")")
 _show_run "${zap[@]}"
 if [[ "${DRY_RUN}" == "true" ]]; then

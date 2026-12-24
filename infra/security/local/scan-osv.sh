@@ -25,8 +25,9 @@ Usage: scan-osv.sh [SEC_OUTPUT_DIR]
 
 Known vulnerabilities and malicious packages in the lockfiles of PROJECT_ROOT (OSV-Scanner).
 
-Exit codes: 0 clean; 1 findings (0 with SCAN_ADVISORY=1) or a tool error; 2 misuse or an osv-scanner.toml in the
-project; 3 no lockfile, or no finding but a file that could not be read; 127 no osv-scanner or jq.
+Exit codes: 0 clean; 1 findings (with SCAN_ADVISORY=1: 0, or 3 when a file was not read) or a tool error; 2 misuse or an
+osv-scanner.toml in the project; 3 no lockfile, or no finding but a file that was not read (a link, node_modules); 127
+no osv-scanner or jq.
 
   SEC_OUTPUT_DIR  security output dir  (default: config.yaml output.base)
 USAGE
@@ -56,6 +57,10 @@ found="$(find "${REPO_ROOT}" -name osv-scanner.toml -not -path '*/node_modules/*
   die "the project has an osv-scanner.toml, which could switch the scan off: list its ids and reasons in exceptions.osv of infra/security/config.yaml"
 cfg '.exceptions.osv // [] | .[] | "[[IgnoredVulns]]\nid = " + (.id | @json) + "\nreason = " + (.reason | @json)' >"${work}/osv.toml"
 
+# The names of the files it reads, and a few near ones (tried against 2.7.1): a link with such a name is not scanned.
+LOCKFILE_NAMES='\.(lock|locked|lockfile|freeze|resolved)$ | lock.*\.(json|ya?ml|toml)$ | shrinkwrap | requirements.*\.txt$
+  | ^(go\.mod|pom\.xml|packages\.config|verification-metadata\.xml|bom\.(json|xml))$ | \.deps\.json$ | \.(cdx|spdx)(\.|$)'
+
 # ---------- Scan --------------------------------------------------------------
 # One format per run, so two runs over the same database.
 scan=(osv-scanner scan source --config "${work}/osv.toml" --download-offline-databases --offline-vulnerabilities
@@ -82,11 +87,25 @@ _scan json "${json}" || json_rc=$?
 _status() { # STATUS [REASON]: the report of a run without a usable record
   jq -n --arg s "$1" --arg r "${2:-}" --argjson u "${unscanned}" '{tool:"OSV-Scanner", status:$s, reason:$r, unscanned:$u}' >"${json}"
 }
+_warn_unscanned() {
+  warn "⚠ osv-scanner did not read ${unscanned_count} file(s) or folder(s): $(jq -r '.[:3] | join("; ")' <<<"${unscanned}")"
+}
 unscanned="$(jq -Rnc --arg root "${REPO_ROOT#/}/" '[inputs | select(contains("Error during extraction")) | split($root) | join("")
   | gsub("[\u0000-\u001f\u007f-\u009f]"; "") | gsub("::+"; " ") | gsub("##+\\["; " ") | .[0:200]] | unique' "${work}/json.log")"
+# It does not follow a link, and says nothing.
+links="$(find "${REPO_ROOT}" -type l -not -path '*/node_modules/*' -not -path '*/.git/*' -print0 | jq -Rsc --arg root "${REPO_ROOT%/}/" '
+  split("\u0000")[:-1] | map(ltrimstr($root) | select(split("/")[-1] | test($names; "ix"))
+    | gsub("[\u0000-\u001f\u007f-\u009f]"; " ") | gsub("::+"; " ") | gsub("##+\\["; " ") | "\(.): a link, which is not followed")' --arg names "${LOCKFILE_NAMES}")"
+vendored="$(vendored_files)" # on its own: a git that fails ends the run
+unscanned="$(jq -c --argjson l "${links}" --argjson v "${vendored}" '. + $l + ($v | map("\(.path): \(.reason)"))' <<<"${unscanned}")"
 unscanned_count="$(jq 'length' <<<"${unscanned}")"
 if ((sarif_rc == 128 && json_rc == 128)); then
   reason="no lockfile that OSV-Scanner can read"
+  if ((unscanned_count > 0)); then
+    _status INCOMPLETE "${reason}"
+    _warn_unscanned
+    scan_exit INCOMPLETE
+  fi
   _status SKIPPED "${reason}"
   warn "⚠ OSV-Scanner: scan SKIPPED: ${reason}"
   scan_exit SKIPPED
@@ -104,15 +123,15 @@ if ! jq -e '.results | type == "array"' "${json}" >/dev/null 2>&1 ||
 fi
 status=GREEN
 if ((json_rc == 1)); then status=RED; elif ((unscanned_count > 0)); then status=INCOMPLETE; fi
-# INCOMPLETE uploads nothing, so open alerts stay open.
-[[ "${status}" == INCOMPLETE ]] || jq '{version:"2.1.0", runs}' "${sarif}" >"${merged_sarif}"
+# A scan that left something out uploads nothing, so open alerts stay open.
+((unscanned_count > 0)) || jq '{version:"2.1.0", runs}' "${sarif}" >"${merged_sarif}"
 jq --arg s "${status}" --argjson u "${unscanned}" '. + {status: $s, unscanned: $u}' "${json}" >"${work}/report.json"
 cat "${work}/report.json" >"${json}"
-((unscanned_count == 0)) || warn "⚠ osv-scanner could not read ${unscanned_count} file(s): $(jq -r '.[:3] | join("; ")' <<<"${unscanned}")"
+((unscanned_count == 0)) || _warn_unscanned
 case "${status}" in
   GREEN) success "osv-scan clean" ;;
   RED) warn "osv-scan reported findings" ;;
   *) ;;
 esac
 success "osv reports written: ${json}, ${merged_sarif}"
-scan_exit "${status}"
+scan_exit "${status}" "${unscanned_count}"

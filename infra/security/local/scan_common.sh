@@ -3,12 +3,20 @@
 # exit code. Call the scanners through ../run.sh, which checks the project's settings and the scanner's version.
 #
 # Exit codes of the five:
-#   0    GREEN: scanned, nothing found. RED too, when the caller sets SCAN_ADVISORY=1. A dry run, --help.
+#   0    GREEN: scanned, nothing found. RED too, when everything was read and the caller sets SCAN_ADVISORY=1.
+#        A dry run, --help.
 #   1    RED: findings. ERROR: the tool failed, left no readable result or could not reach its database.
 #   2    misuse, or a file of the project that would steer the scanner
-#   3    SKIPPED or INCOMPLETE: nothing was scanned, or no finding but not everything was read. Never a pass.
+#   3    SKIPPED or INCOMPLETE: nothing was scanned, or no finding but not everything was read. Never a pass. RED too,
+#        when SCAN_ADVISORY=1 and not everything was read.
 #   127  the scanner is missing
+#
+# SCAN_ADVISORY=1 is about findings only: with something not scanned the exit code is 3 all the same. A scan that left
+# something out writes a merged SARIF without runs: an upload from it would close the open alerts of what it did not read.
 # shellcheck disable=SC2034 # REPO_ROOT is for the script that sources this
+
+# shellcheck source=scripts/lib/chart.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/lib/chart.sh"
 
 [[ $# -le 1 ]] || die "one argument at most, the output folder: the project is PROJECT_ROOT"
 [[ -d "${PROJECT_ROOT:-.}" ]] || die "PROJECT_ROOT is not a folder"
@@ -32,13 +40,44 @@ need_scanner() {
 # reads as a command become spaces.
 clean_log() { LC_ALL=C sed -e 's/[[:cntrl:]]/ /g' -e 's/:::*/ /g' -e 's/###*\[/ /g'; }
 
-# scan_exit STATUS: end the script with the status's exit code.
+# refuse_chart_links DIR: stop when the chart DIR holds a link that leaves it.
+refuse_chart_links() {
+  local link
+  link="$(chart::link_out "$1")"
+  [[ -z "${link}" ]] || die "$(clean_log <<<"${link#"${REPO_ROOT}"/}") is a link out of its chart: Helm would read what it leads to. Put the file in the chart"
+}
+
+# vendored_files: a JSON list of {path, reason}, one for each node_modules folder with files that git tracks. No scanner
+# reads them. Without a git checkout nothing is tracked.
+vendored_files() {
+  local at="${REPO_ROOT}"
+  until [[ -e "${at}/.git" ]]; do
+    [[ "${at}" != / ]] || {
+      echo '[]'; return 0
+    }
+    at="$(dirname "${at}")"
+  done
+  git -c "safe.directory=${at}" -c core.fsmonitor=false -C "${REPO_ROOT}" ls-files -z | jq -Rsc '
+    def clean: gsub("[\u0000-\u001f\u007f-\u009f]"; " ") | gsub("::+"; " ") | gsub("##+\\["; " ");
+    def folder: split("/") as $s | ($s | index("node_modules")) as $i | if $i then $s[:$i + 1] | join("/") else empty end;
+    split("\u0000") | map({f: ., d: folder}) | group_by(.d) | map(map(.f) | {path: (.[0] | folder | clean),
+           reason: "\(length) tracked file(s) in node_modules, which is not scanned: \(.[:3] | join(", ") | clean)"})' || {
+    error "git cannot list the project's files"
+    return 1
+  }
+}
+
+# scan_exit STATUS [UNSCANNED]: end the script with the status's exit code. UNSCANNED above 0: something was not read.
 scan_exit() {
   case "$1" in
     GREEN) exit 0 ;;
     RED)
-      [[ "${SCAN_ADVISORY}" != 1 ]] || exit 0
-      exit 1
+      [[ "${SCAN_ADVISORY}" == 1 ]] || exit 1
+      ((${2:-0} == 0)) || {
+        error "findings, and not everything was scanned: exit 3, also with SCAN_ADVISORY=1"
+        exit 3
+      }
+      exit 0
       ;;
     SKIPPED | INCOMPLETE)
       error "$1 is not a pass: exit 3"

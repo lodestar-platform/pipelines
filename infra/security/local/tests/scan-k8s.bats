@@ -4,7 +4,7 @@
 # records to `<--output base>.sarif` / `.json`, and exits ${KUBESCAPE_EXIT:-0}. Like the real one (measured), a finding is
 # exit 0 with results, and an error is exit 1 with 0-byte report files.
 # -----------------------------------------------------------------------------
-# shellcheck disable=SC2030,SC2031  # each test is its own subshell; the helpers read what `run` set
+# shellcheck disable=SC2016,SC2030,SC2031  # a stub's line is single-quoted on purpose; each test is its own subshell; the helpers read what `run` set
 
 bats_require_minimum_version 1.5.0
 
@@ -315,13 +315,13 @@ _skipped_cov() {
   [[ "${output}" != *"k8s-scan clean"* ]]
 }
 
-@test "a skipped manifest with a finding is RED with the same warning" {
+@test "a skipped manifest with a finding is RED with the same warning, exit 3 also for an advisory caller" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   _stub_kubescape 0
   root="$(_repo)"
   _two_results
   KUBESCAPE_SARIF_FIXTURE="${BATS_TEST_TMPDIR}/two.sarif" KUBESCAPE_COVERAGE="$(_skipped_cov)" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
-  [ "${status}" -eq 0 ]
+  [ "${status}" -eq 3 ]
   [ "$(jq -r '.status' "${SEC_OUTPUT_DIR}/k8s/report.json")" = "RED" ]
   [ "$(jq -r '.unscanned_count' "${SEC_OUTPUT_DIR}/k8s/report.json")" = "1" ]
   [[ "${output}" == *"k8s/pod.yaml"* ]]
@@ -476,19 +476,19 @@ EOF
   done
 }
 
-@test "RED with something not scanned and an empty SARIF writes the SARIF without runs; with a SARIF result it keeps the run" {
+@test "RED with something not scanned writes the SARIF without runs, with a SARIF result too" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   _stub_kubescape 0
   root="$(_repo)"
   printf '%s' '{"results":[{"resourceID":"a","controls":[{"controlID":"C-0035","status":{"status":"failed"}}]}]}' >"${BATS_TEST_TMPDIR}/one.json"
   KUBESCAPE_COVERAGE="$(_skipped_cov)" KUBESCAPE_JSON_FIXTURE="${BATS_TEST_TMPDIR}/one.json" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
-  [ "${status}" -eq 0 ]
+  [ "${status}" -eq 3 ]
   [ "$(jq -r '.status' "${SEC_OUTPUT_DIR}/k8s/report.json")" = "RED" ]
   jq -e '.runs == []' "${SEC_OUTPUT_DIR}/k8s/k8s.sarif"
   _two_results
   KUBESCAPE_COVERAGE="$(_skipped_cov)" KUBESCAPE_SARIF_FIXTURE="${BATS_TEST_TMPDIR}/two.sarif" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "$(jq -r '.status' "${SEC_OUTPUT_DIR}/k8s/report.json")" = "RED" ]
-  jq -e '.runs | length == 1' "${SEC_OUTPUT_DIR}/k8s/k8s.sarif"
+  jq -e '.runs == []' "${SEC_OUTPUT_DIR}/k8s/k8s.sarif"
   # nothing left out: the empty run stays, as before
   KUBESCAPE_JSON_FIXTURE="${BATS_TEST_TMPDIR}/one.json" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   jq -e '.runs | length == 1' "${SEC_OUTPUT_DIR}/k8s/k8s.sarif"
@@ -635,7 +635,7 @@ EOF
   root="$(_repo)"
   printf '# c\na/*\n::error::b\r\n' >"${root}/.kubescapeignore"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
-  [[ "${output}" == *"2 pattern(s)"*"a/*, error b"* ]]
+  [[ "${output}" == *"2 pattern(s)"*"not scanned: a/*"$'\n'*"not scanned:  error b"* ]]
   [[ "${output}" != *"::error::b"* && "${output}" != *$'\r'* ]]
   mv "${root}/.kubescapeignore" "${BATS_TEST_TMPDIR}/elsewhere"
   ln -s "${BATS_TEST_TMPDIR}/elsewhere" "${root}/.kubescapeignore"
@@ -683,4 +683,98 @@ EOF
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
   [[ "${output}" == *"a  error b"* ]]
   [[ "${output}" != *"::error::b"* && "${output}" != *$'\r'* && "${output}" != *"##["* ]]
+}
+
+@test "a block scalar is an address too: Kustomize trims it before it runs git fetch" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  mkdir "${root}/k"
+  : >"${root}/k/pod.yaml"
+  for field in resources bases components configurations; do
+    printf '%s: [pod.yaml]\n' "${field}" >"${root}/k/kustomization.yaml"
+    PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+    [ "${status}" -eq 0 ]
+    for text in 'https://h.example/o/r' 'github.com/o/r'; do
+      printf '%s:\n- |\n  %s\n' "${field}" "${text}" >"${root}/k/kustomization.yaml"
+      PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+      [ "${status}" -eq 2 ]
+    done
+  done
+  printf 'patches:\n- path: |\n\n    https://h.example/p.yaml\n' >"${root}/k/kustomization.yaml"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 2 ]
+}
+
+@test "a link out of a chart, a manifest that is a link out of the project and a kustomization's path out of it stop the scan" {
+  root="$(_repo)"
+  mkdir -p "${root}/k" "${root}/c" "${BATS_TEST_TMPDIR}/outside"
+  : >"${root}/k/pod.yaml"
+  : >"${BATS_TEST_TMPDIR}/outside/a.yaml"
+  _refused() {
+    _stub_kubescape 0
+    PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"$1"* ]]
+    [ ! -s "${KUBESCAPE_ARGV}" ]
+  }
+  ln -s ../k/pod.yaml "${root}/c/in.yaml"
+  _stub_kubescape 0
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  printf 'name: c\n' >"${root}/c/Chart.yaml"
+  _refused "c/in.yaml is a link out of its chart"
+  rm "${root}/c/in.yaml"
+  ln -s "${BATS_TEST_TMPDIR}/outside/a.yaml" "${root}/k/out.yaml"
+  _refused "k/out.yaml is a link out of the project"
+  rm "${root}/k/out.yaml"
+  echo 'resources: [../../outside]' >"${root}/k/kustomization.yaml"
+  _refused "not a file of the project"
+}
+
+@test "a chart or a nested kustomization that only the log says does not render is INCOMPLETE and named" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  cat >"${BATS_TEST_TMPDIR}/ks.log" <<LOG
+{"level":"warn","msg":"Skipping Helm chart that failed to render","error":"failed to render Helm chart \"umb\" at \"${root}/u::m\": boom"}
+{"level":"warn","msg":"Skipping nested Kustomize configuration that failed to render","path":"${root}/sub","error":"x"}
+LOG
+  sed -i '2i cat "$KS_LOG" >&2' "${BATS_TEST_TMPDIR}/bin/kubescape"
+  KS_LOG="${BATS_TEST_TMPDIR}/ks.log" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -c '[.unscanned[].path]' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = '["sub","u m"]' ]
+  echo ' ! Skipping Helm chart that failed to render. error: x' >"${BATS_TEST_TMPDIR}/ks.log"
+  KS_LOG="${BATS_TEST_TMPDIR}/ks.log" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq '.unscanned_count' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" -eq 1 ]
+}
+
+@test "every .kubescapeignore pattern has a line of its own, however many there are" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  for i in {100..299}; do echo "a-long-folder-name/${i}/"; done >"${root}/.kubescapeignore"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "$(grep -c 'not scanned: a-long-folder-name/[0-9]*/$' <<<"${output}")" -eq 200 ]
+}
+
+@test "a tracked file in node_modules is listed as not scanned" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  mkdir -p "${root}/node_modules/a"
+  : >"${root}/node_modules/a/x.yaml"
+  git -C "${root}" init -q
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  git -C "${root}" add node_modules
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -c '[.unscanned[].path]' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = '["node_modules"]' ]
+}
+
+@test "a git checkout that git cannot read ends the run without a verdict" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  echo "gitdir: /nowhere" >"${root}/.git"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 1 ]
+  [ "$(jq -r .status "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = ERROR ]
 }

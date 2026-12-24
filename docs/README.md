@@ -38,8 +38,8 @@ on `PATH`, so a project's copy never replaces them.
 | `retry.sh` | runs one command again, with a time limit for each try. It reads nothing of a project | `ATTEMPTS DELAY TIMEOUT COMMAND [ARG...]` | none | the command's; 2 misuse; 143 or 130 on a signal | timeout |
 | `check-pnpm-version.mjs` | the `pnpm` on `PATH` (the project's) is the one in `package.json`'s `packageManager`. `PROJECT_ROOT` is the folder with that file | none | `PROJECT_ROOT`, `PINNED_PNPM_VERSION` | 0 same; 1 differs or unreadable; 2 misuse | node, pnpm |
 | `render-floor.sh` | a render on stdin has at least `MIN` resources. It reads nothing of a project | `MIN [NAME]` | none | 0 enough; 1 too few; 2 misuse or unreadable | grep |
-| `rules-test.sh` | the chart's alert and recording rules pass `promtool check rules` and the unit tests in `<chart>/tests/rules`, in both monitoring flavours. The chart holds `ci/identity.yaml` | none | `PROJECT_ROOT`, `CHART` (`charts/app`), and those below | 0 passed; 1 no chart, render, rules or tests; 2 misuse; 127 missing tool; else promtool's | helm, promtool, yq |
-| `kubeconform.sh` | every render of the chart, the bootstrap and the two manifest folders is valid, strictly and offline. The CRD schemas are the chart's `ci/crds` | none | `PROJECT_ROOT`, `CHART` (`charts/app`), `BOOTSTRAP_SCRIPT` (`scripts/k8s-bootstrap.sh`), `SECRETSTORE_DIR` (`deploy/external-secrets`), `CLOUDFLARED_DIR` (`deploy/cloudflared`), `RENDER_FLOOR` (`27`), `DEPLOY_RELEASE`, and those below | 0 valid; 1 a render, a schema or a missing folder; 2 misuse or unreadable `project.yaml`; 127 missing tool | helm, kubeconform, yq, python3 |
+| `rules-test.sh` | the chart's alert and recording rules pass `promtool check rules` and the unit tests in `<chart>/tests/rules`, in both monitoring flavours. The chart holds `ci/identity.yaml`, and no link that leaves it | none | `PROJECT_ROOT`, `CHART` (`charts/app`), and those below | 0 passed; 1 no chart, render, rules or tests; 2 misuse; 127 missing tool; else promtool's | helm, promtool, yq |
+| `kubeconform.sh` | every render of the chart, the bootstrap and the two manifest folders is valid, strictly and offline. The CRD schemas are the chart's `ci/crds`. A link that leaves the chart is refused | none | `PROJECT_ROOT`, `CHART` (`charts/app`), `BOOTSTRAP_SCRIPT` (`scripts/k8s-bootstrap.sh`), `SECRETSTORE_DIR` (`deploy/external-secrets`), `CLOUDFLARED_DIR` (`deploy/cloudflared`), `RENDER_FLOOR` (`27`), `DEPLOY_RELEASE`, and those below | 0 valid; 1 a render, a schema or a missing folder; 2 misuse or unreadable `project.yaml`; 127 missing tool | helm, kubeconform, yq, python3 |
 | `kube_schemas.py` | `core`: schemas from the OpenAPI spec. `crds fetch`, `generate`, `check`: the CRD schemas in `<chart>/ci/crds` match the sources in its `sources.tsv` | `core SPEC OUTDIR` or `crds fetch\|generate\|check` | `PROJECT_ROOT`, `CHART` (`charts/app`), `CRD_DIR`, `CRD_SOURCES`, `CRD_CACHE` (`.tools/crd-sources` here) | 0 done; 1 difference, no or bad source, failed download; 2 misuse | python3; PyYAML for `generate` and `check` |
 
 ### Settings of the chart gate
@@ -176,23 +176,34 @@ done
 
 `scan-osv.sh`, `scan-iac.sh`, `scan-k8s.sh`, `scan-malware-heuristic.sh` and `scan-dast.sh` take one argument, the output
 folder (default: `SEC_OUTPUT_DIR`, else `output.base`). Each writes a folder of its own there (`osv`, `iac`, `k8s`,
-`malware-heuristic`, `dast`) with `report.json` and a SARIF file, `<folder>.sarif`. The SARIF has no run when the scan is
-not complete, so an upload closes no alert.
+`malware-heuristic`, `dast`) with `report.json` and a SARIF file, `<folder>.sarif`. The SARIF has no run when the scan
+left something out, also when it has findings: an upload would close the open alerts of what was not read. The findings
+are then in the scanner's own reports in that folder.
 
 | `status` in `report.json` | Meaning | Exit code |
 |---|---|---|
 | `GREEN` | everything was scanned, nothing found | 0 |
-| `RED` | findings | 1; 0 when the caller sets `SCAN_ADVISORY=1` |
+| `RED` | findings | 1; with `SCAN_ADVISORY=1` it is 0, or 3 when something was not read |
 | `ERROR` | the tool failed, left no readable result or could not reach its database | 1 |
 | `INCOMPLETE` | no finding, but not everything was read; `unscanned` lists it | 3 |
-| `SKIPPED` | nothing to scan (or no Helm for a chart, no running app for ZAP) | 3 |
+| `SKIPPED` | nothing to scan (or no Helm for a chart, an app that does not start or answer for ZAP) | 3 |
 
 Exit 2 is misuse, or a file of the project that would steer the scanner. `SCAN_ADVISORY` changes findings only: a scan
-that did not happen never passes.
+that did not happen, or not completely, never passes.
+
+`unscanned` lists what a scan left out, and the first ones are in the log:
+
+- all four file scanners: a `node_modules` folder that holds files git tracks
+- OSV: a lockfile that it cannot read, and a link with the name of a lockfile
+- Checkov: files that it drops, `.tofu` and `.tf.json` files, `.tf` files with a resource when it wrote no Terraform
+  result (it also writes none when it has no check for any of the resources), and in a hidden folder Terraform files,
+  templates and every file with `apiVersion` and `kind`
+- Kubescape: files that it cannot read, a chart or a nested kustomization that does not render
+- GuardDog: a package that is not from the registry, and every setting in a manifest that could bring in another one
 
 | Variable of the caller | For | Default |
 |---|---|---|
-| `SCAN_ADVISORY` | findings exit 0 | off |
+| `SCAN_ADVISORY` | findings of a complete scan exit 0 | off |
 | `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY` | OSV's database | `.tools/cache/osv` of this repository |
 | `KS_CACHE_DIR` | Kubescape's frameworks | `.tools/cache/kubescape` of this repository |
 | `KUBESCAPE_VERBOSE` | `1` prints the failed controls of each resource | off |
@@ -212,9 +223,9 @@ What a file of the project can do to each scan:
 | Scan | Allowed, and named in the output | Refused (exit 2) or without effect |
 |---|---|---|
 | OSV | `exceptions.osv` | an `osv-scanner.toml` is refused; a `.gitignore` hides nothing; a `pom.xml`'s registries are not asked |
-| Checkov | `exceptions.checkov`, `exceptions.checkov_paths`, inline skips, a chart's `ci/scan-iac.yaml` | a `.checkov.yaml` or `.yml` at the root is refused: it can run code. A file in a hidden folder is listed as not scanned |
-| Kubescape | `exceptions.kubescape`, a `.kubescapeignore` at the root | a kustomization with a remote resource and a `.kubescapeignore` that is a link are refused; skip annotations have no effect |
-| GuardDog | nothing | another package index, a URL, a path or a Git source is listed as not scanned; pnpm's and npm's overrides are not read |
+| Checkov | `exceptions.checkov`, `exceptions.checkov_paths`, inline skips, a chart's `ci/scan-iac.yaml` with the keys it sets | a `.checkov.yaml` or `.yml` at the root is refused: it can run code. A chart with a link that leaves it is refused: Helm would read the file |
+| Kubescape | `exceptions.kubescape`, a `.kubescapeignore` at the root | a kustomization with a resource outside the project, a chart with a link that leaves it, a manifest that is a link out of the project and a `.kubescapeignore` that is a link are refused; skip annotations have no effect |
+| GuardDog | nothing | another package index, a URL, a path, a Git source, a pip option that is not known as harmless and a quoted `.npmrc` key are listed as not scanned; pnpm's and npm's overrides are not read |
 | ZAP | `dast.health_path`, a plain path | the image, the address and the ports are the caller's only |
 
 Exceptions are lists in the project's `infra/security/config.yaml`. Each entry has an exact id or path, and a reason:
