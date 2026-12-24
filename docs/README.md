@@ -1,0 +1,40 @@
+# Documentation
+
+## What the repository holds
+
+Reusable GitHub Actions workflows for the platform's repositories. So far it holds the foundations only:
+
+| Path | What it is |
+|---|---|
+| `.github/workflows/` | CI, PR title, Scorecard and release-please of this repository |
+| `scripts/check_workflows.py` | the rules below |
+| `scripts/ci-ok.sh` | the final check: every job must have succeeded |
+| `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
+| `tests/` | bats and pytest |
+
+## Rules for workflows and actions
+
+`scripts/check_workflows.py` reads every workflow and composite action and fails on:
+
+- **a.** A step that uses an action by a tag, a branch or a short commit. Use the full commit with a `# vX.Y.Z`
+  comment, or `$/` for an action of this repository. A `docker://` image needs its sha256 digest. `./` is refused:
+  in a called workflow it is the caller's file.
+- **b.** A job that calls a workflow other than `./.github/workflows/<file>`, or a file that is not there.
+- **c.** A `uses:`, `repository:` or shell text that names this repository.
+- **d.** `continue-on-error` other than `${{ !inputs.required }}`, or in a workflow without the input `required`.
+  That input is a boolean, and its default is true when it has one.
+- **e.** A workflow without `permissions: {}` at the top, or a job without its own `permissions` and
+  `timeout-minutes`. A job that calls a workflow needs neither.
+- **f.** A value from a caller or a pull request (`github.event.*`, `github.head_ref`, `inputs.*`) written straight
+  into `run:`. Pass it through `env:`.
+
+It exits 1 on a problem, and 2 when it finds nothing to read or cannot read a file.
+
+## Run the checks
+
+```bash
+make tools   # once: installs the pinned tools into ./.tools
+make check   # everything CI runs
+```
+
+One area only: `make workflows-check`, `make scripts-check`, `make python-check` or `make secrets-check`.

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "timezone": "UTC",
+  "semanticCommits": "enabled",
+  "semanticCommitType": "fix",
+  "semanticCommitScope": "deps",
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "mise": { "enabled": true, "managerFilePatterns": ["/^mise\\.toml$/"] },
+  "pip_requirements": { "managerFilePatterns": ["/^tools/requirements/dev\\.txt$/"] },
+  "customManagers": [
+    {
+      "description": "tools/pins.tsv: mise itself (GitHub release)",
+      "customType": "regex",
+      "managerFilePatterns": ["/^tools/pins\\.tsv$/"],
+      "matchStrings": [
+        "(?m)^(?<depName>mise)\\t(?<currentValue>[0-9][^\\t]*)\\t(?<platform>[^\\t]+)\\t(?<url>https://github\\.com/(?<packageName>jdx/mise)/releases/download/[^\\t]+)\\t"
+      ],
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v?(?<version>[0-9].*)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Weekly group for minor and patch updates",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "minor and patch updates",
+      "schedule": ["before 6am on monday"]
+    },
+    {
+      "description": "Major updates: one pull request each, never grouped",
+      "matchUpdateTypes": ["major"],
+      "groupName": null,
+      "addLabels": ["major"]
+    },
+    {
+      "description": "ossf/scorecard-action: never v2.6.0, whose image cannot be pulled (ossf/scorecard-action#1752)",
+      "matchPackageNames": ["ossf/scorecard-action"],
+      "allowedVersions": "!/^v?2\\.6\\.0$/"
+    },
+    {
+      "description": "jq: tags are jq-<version>",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["aqua:jqlang/jq"],
+      "extractVersion": "^jq-(?<version>\\d+\\.\\d+(?:\\.\\d+)?)$"
+    },
+    {
+      "description": "Say that a new mise needs its sha256 rows by hand",
+      "matchFileNames": ["tools/pins.tsv"],
+      "prBodyNotes": ["Put the sha256 of each platform from the release's SHASUMS256.txt into `tools/pins.tsv`; `make tools` refuses the download until then."]
+    },
+    {
+      "description": "Every update's pull request title is fix(deps)",
+      "matchPackageNames": ["*"],
+      "semanticCommitType": "fix",
+      "semanticCommitScope": "deps"
+    }
+  ]
+}
