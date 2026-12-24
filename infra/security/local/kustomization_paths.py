@@ -97,7 +97,7 @@ def inside(value, folder, root, missing_ok=False):
     """VALUE is a file or folder of the project that the scan does not leave out."""
     joined = os.path.join(folder, plain(value, folder))
     real = os.path.realpath(joined)
-    # Kustomize takes link/.. out of the text before it follows the link; the system follows it first
+    # Kustomize takes link/.. out of the text first; the system follows the link first
     if real != os.path.realpath(os.path.normpath(joined)):
         raise Refused(f"{value} goes through a link and back")
     if real != root and not real.startswith(root.rstrip("/") + "/"):
@@ -138,7 +138,7 @@ def is_text(item):
 
 
 def inline(text, folder):
-    """The documents of TEXT. Kustomize tries a text it cannot use as a path, so it may not be one."""
+    """The documents of TEXT. Kustomize tries what it cannot use as a path: it may not be one."""
     documents = [document for document in parse(text.encode()) if document is not None]
     if not documents or not all(isinstance(document, dict) for document in documents):
         raise Refused("a text in place of a path is no mapping")
@@ -185,7 +185,7 @@ def check(path, root):
                 elif isinstance(item, dict) and item.get("path"):
                     inside(item["path"], folder, root)
         elif key in HELM:
-            raise Refused(f"{key} runs helm, and this scan runs no program for a file of the project")
+            raise Refused(f"{key} runs helm, and this scan runs nothing for the project")
         elif key in GENERATORS:
             loads(value, lambda item: inside(item, folder, root))
         elif key not in NO_PATHS:
@@ -204,7 +204,7 @@ def main(argv):
     for at, folders, names in os.walk(root, onerror=stop):
         folders[:] = sorted(set(folders) - LEFT_OUT)
         found = sorted(NAMES & {*names})
-        if len(found) > 1:  # Kustomize refuses the folder, and Kubescape then leaves it out in silence
+        if len(found) > 1:  # Kustomize refuses it, and Kubescape then leaves it out in silence
             print(f"{os.path.relpath(at, root)}: it holds {' and '.join(found)}")
             return 1
         for name in found:
