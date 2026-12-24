@@ -1,0 +1,10 @@
+name: R
+on: [push]
+permissions: {}
+jobs:
+  deploy:
+    permissions:
+      id-token: write # passed to the called workflow
+    uses: ./.github/workflows/deploy.yml
+    secrets:
+      GKE_CLUSTER: ${{ secrets.GCP_PROJECT_ID }}

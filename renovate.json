@@ -19,6 +19,23 @@
       ],
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v?(?<version>[0-9].*)$"
+    },
+    {
+      "description": "infra/security/config.yaml: the versions under tools and tools_pip, named by the line above",
+      "customType": "regex",
+      "managerFilePatterns": ["/^infra/security/config\\.yaml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\n\\s*[A-Za-z_-]+: [\"']?(?<currentValue>v?[0-9][^\\s\"']*)"
+      ]
+    },
+    {
+      "description": "infra/security/config.yaml: the DAST image, by tag and digest",
+      "customType": "regex",
+      "managerFilePatterns": ["/^infra/security/config\\.yaml$/"],
+      "matchStrings": [
+        "(?<depName>[a-z0-9][\\w.-]*(?:/[\\w.-]+)+):(?<currentValue>[\\w][\\w.-]*)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [

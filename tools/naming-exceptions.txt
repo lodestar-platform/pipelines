@@ -3,3 +3,4 @@ N1 scripts/ci/*.sh:PROJECT_ROOT  # another concept than the glossary's repositor
 N1 scripts/ci/*.py:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
 N1 scripts/ci/*.mjs:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
 N1 .github/actions/setup-node/action.yml:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
+N1 infra/security/run.sh:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh

@@ -1,0 +1,18 @@
+name: D
+on:
+  workflow_call:
+    secrets:
+      GKE_CLUSTER:
+        required: false
+      GCP_PROJECT_ID:
+        required: false
+permissions: {}
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: ${{ inputs.target }}
+    steps:
+      - run: echo "$S"
+        env:
+          S: ${{ secrets.GKE_CLUSTER || vars.GKE_CLUSTER }}

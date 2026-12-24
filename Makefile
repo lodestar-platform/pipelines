@@ -21,8 +21,8 @@ workflows-check: ## actionlint, zizmor (offline) and scripts/check_workflows.py
 	@$(PYTHON) scripts/check_workflows.py
 
 scripts-check: ## shellcheck, shfmt -d and bats
-	@shellcheck -x scripts/*.sh scripts/ci/*.sh scripts/lib/*.sh tests/*.bats tests/scripts/*.bats tests/scripts/lib/*.bash
-	@shfmt -d -i 2 -ci scripts/*.sh scripts/ci/*.sh scripts/lib/*.sh
+	@shellcheck -x scripts/*.sh scripts/ci/*.sh scripts/lib/*.sh infra/security/*.sh tests/*.bats tests/scripts/*.bats tests/scripts/lib/*.bash
+	@shfmt -d -i 2 -ci scripts/*.sh scripts/ci/*.sh scripts/lib/*.sh infra/security/run.sh infra/security/project_checks.sh # not the frozen eight
 	@bats tests/ tests/scripts/
 
 python-check: ## ruff and pytest

@@ -1,0 +1,9 @@
+name: R
+on: [push]
+permissions: {}
+jobs:
+  deploy:
+    uses: ./.github/workflows/other.yml
+    secrets:
+      GKE_CLUSTER: ${{ secrets.GKE_CLUSTER }}
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
