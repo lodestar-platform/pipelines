@@ -1,15 +1,8 @@
 #!/usr/bin/env bats
 # -----------------------------------------------------------------------------
-# scan-dast.bats — unit tests for the dynamic app scan (infra/security/local/
-# scan-dast.sh), the single source shared by the CI `dast_scan` job and
-# `devsec.sh dast`. Two stubs go on PATH: `docker` (records its argv; `run -d`
-# echoes a container id, `--rm … zap-baseline.py` writes the SARIF/JSON and exits
-# ${ZAP_EXIT:-0}, `info` exits ${STUB_DOCKER_INFO_EXIT:-0}, `rm -f` tears down) and
-# `curl` (the health probe: succeeds only after ${HEALTH_OK_AFTER:-0} calls). So
-# the scan logic — docker-availability guard, start-app → bounded health-poll →
-# zap-baseline.py → ALWAYS tear down → SARIF merge + report.json, advisory
-# exit-0 — is tested without Docker or a running app. Each case runs in its own
-# shell, so no state bleeds.
+# scan-dast.bats: unit tests of ../scan-dast.sh. Two stubs go on PATH: `docker` (records its arguments; `run -d` prints a
+# container id, `run --rm ... zap-baseline.py` writes ZAP's JSON and exits ${ZAP_EXIT:-0}, `info` exits
+# ${STUB_DOCKER_INFO_EXIT:-0}) and `curl` (the health probe: succeeds after ${HEALTH_OK_AFTER:-0} calls).
 # -----------------------------------------------------------------------------
 
 bats_require_minimum_version 1.5.0
@@ -171,12 +164,12 @@ _repo() {
   grep -qF -- "--noproxy * " "${CURL_ARGV}"
 }
 
-@test "a finding (ZAP exits non-zero) still writes the reports, tears down, and exits 0 — advisory, not a gate" {
+@test "a finding (ZAP exits non-zero) still writes the reports, tears down, and exits 0 for an advisory caller" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   _stubs 0 2 # app healthy; ZAP reports findings (exit 2)
   root="$(_repo)"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
-  [ "${status}" -eq 0 ] # advisory: a finding never blocks
+  [ "${status}" -eq 0 ] 
   [ -s "${SEC_OUTPUT_DIR}/dast/report.json" ]
   [ -s "${SEC_OUTPUT_DIR}/dast/dast.sarif" ]
   [ "$(yq -r '.status' "${SEC_OUTPUT_DIR}/dast/report.json")" = "RED" ]
@@ -421,7 +414,7 @@ JSON
   [ "${status}" -ne 0 ]
 }
 
-@test "findings (ZAP exit 1 or 2) stay advisory: RED, exit 0" {
+@test "findings (ZAP exit 1 or 2) are RED, exit 0 for an advisory caller" {
   for rc in 1 2; do
     SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out${rc}"
     mkdir -p "${SEC_OUTPUT_DIR}"

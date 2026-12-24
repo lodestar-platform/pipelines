@@ -1,9 +1,7 @@
 #!/usr/bin/env bats
 # -----------------------------------------------------------------------------
-# scan-iac.bats — unit tests for the IaC misconfiguration scan
-# (infra/security/local/scan-iac.sh), the single source shared by the CI `checkov`
-# advisory leg and `devsec.sh iac`. A stub checkov goes on PATH (via the CHECKOV_BIN
-# seam). It parses its arguments the way the real tool does: each `-o` format takes
+# scan-iac.bats: unit tests of ../scan-iac.sh. A stub checkov goes on PATH.
+# It parses its arguments the way the real tool does: each `-o` format takes
 # the next entry of the comma-separated --output-file-path list, the LAST
 # --output-file-path wins, ONE path is a directory (results_<format>.<ext> inside it),
 # and nothing goes to stdout. CHECKOV_MODE picks the JSON the real tool writes: `list`
@@ -305,7 +303,7 @@ _results() { jq '[.runs[].results[]] | length' "${SEC_OUTPUT_DIR}/iac/iac.sarif"
   [ "${n}" -eq 2 ]
 }
 
-@test "a finding (list JSON, checkov exits 1) is RED, written to the reports, exit 0 — advisory, not a gate" {
+@test "a finding (list JSON, checkov exits 1) is RED, written to the reports, exit 0 for an advisory caller" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   _stub_checkov 1
   export CHECKOV_URIS="deploy/x.yaml charts/my-app/templates/a.yaml"

@@ -1,9 +1,7 @@
 #!/usr/bin/env bats
 # -----------------------------------------------------------------------------
-# scan-osv-exit.bats -- characterization tests (T1c, "tests" tag) for the verdict path
-# of infra/security/local/scan-osv.sh when osv-scanner exits with something other
-# than 0 (findings are 1; scan-osv.bats pins 0, 1 and the SKIPPED path). Here the
-# scanner crashes or is misused: any exit outside {0, 1} is a tool error, exit 1. A stub osv-scanner writes the reports and exits as told.
+# scan-osv-exit.bats: the exit codes of ../scan-osv.sh, and what a project's file may do to it. A stub osv-scanner writes
+# the reports and exits as told.
 # -----------------------------------------------------------------------------
 
 # shellcheck disable=SC2016 # stub bodies and fixtures are single-quoted on purpose

@@ -113,9 +113,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # ---------- Pre-flight: Docker daemon reachable? -----------------------------
-# No daemon → nothing to start the app on. Degrade to an honest SKIPPED (advisory:
-# never gate, never falsely report clean, never hard-die). Under --dry-run the
-# daemon is not touched (the ⇢ lines stand in).
+# No daemon: nothing to start the app on, SKIPPED. Under --dry-run the daemon is not touched.
 if [[ "${DRY_RUN}" != "true" ]] && ! "${SECURITY_DOCKER_BIN}" info >/dev/null 2>&1; then
   _skipped_scan "${OUT_DIR}" "OWASP ZAP" "Docker daemon unavailable — cannot start the target app for the DAST scan"
   scan_exit SKIPPED

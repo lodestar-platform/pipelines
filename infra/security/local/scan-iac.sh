@@ -269,7 +269,7 @@ _py prep "${REPO_ROOT}" "${tmp}" <"${tmp}/listed" >"${tmp}/prep"
 } <"${tmp}/prep"
 raw_k8s="${raw_k8s#k8s=}"
 # Checkov is an IaC scanner: with no IaC file (Terraform, a Chart.yaml, a manifest) there is
-# nothing to scan, an honest SKIPPED rather than an empty scan or a false GREEN.
+# nothing to scan, SKIPPED rather than an empty scan or a false GREEN.
 if [[ "${has_iac}" != iac=1 ]]; then
   [[ "${DRY_RUN}" != "true" ]] || {
     warn "dry-run: no manifests under ${REPO_ROOT}, nothing written"; exit 0

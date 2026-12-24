@@ -1,12 +1,7 @@
 #!/usr/bin/env bats
 # -----------------------------------------------------------------------------
-# scan-osv.bats — unit tests for the OSV-Scanner source-level scan
-# (infra/security/local/scan-osv.sh), the single source shared by the CI
-# `osv_scan` job and `devsec.sh osv`. A stub osv-scanner goes on PATH: it records
-# its argv, writes the requested format to --output-file, and exits ${OSV_EXIT:-0}.
-# So the scan logic — the invocation, the offline snapshot flags, the SARIF merge,
-# and the advisory (exit-0-on-finding) contract — is tested without the ~200MB DB
-# or a network. Each case runs in its own shell, so no state bleeds.
+# scan-osv.bats: unit tests of ../scan-osv.sh. A stub osv-scanner on PATH records its arguments, writes the SARIF and JSON
+# records and exits ${OSV_EXIT:-0}, so no database is needed. scan-osv-exit.bats has the exit codes and hostile input.
 # -----------------------------------------------------------------------------
 
 setup() {
@@ -86,12 +81,12 @@ EOF
   [[ "${output}" == *"osv-scan clean"* ]]
 }
 
-@test "a finding (scan exits non-zero) still writes the reports and exits 0 — advisory, not a gate" {
+@test "a finding (scan exits non-zero) still writes the reports and exits 0 for an advisory caller" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   _stub_osv 1
   root="$(_repo)"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
-  [ "${status}" -eq 0 ]                      # advisory: a finding never blocks
+  [ "${status}" -eq 0 ]                      
   [ -s "${SEC_OUTPUT_DIR}/osv/report.json" ] # report written despite the finding
   [ -s "${SEC_OUTPUT_DIR}/osv/osv.sarif" ]
   [ "$(jq -r .status "${SEC_OUTPUT_DIR}/osv/report.json")" = RED ]

@@ -1,16 +1,8 @@
 #!/usr/bin/env bats
 # -----------------------------------------------------------------------------
-# scan-k8s.bats — unit tests for the Kubernetes workload/posture scan
-# (infra/security/local/scan-k8s.sh), the single source shared by the CI
-# `kubescape` leg of `advisory` and `devsec.sh k8s`. A stub kubescape goes on PATH (via the
-# KUBESCAPE_BIN seam): it records its argv, writes the SARIF + JSON records to
-# `<--output base>.sarif` / `.json`, and exits ${KUBESCAPE_EXIT:-0}. Like the real Kubescape
-# (v4.0.20, measured), a finding is exit 0 with results in the SARIF, and an error is exit 1 with
-# 0-byte report files. A stub
-# tools-install.sh drives the "tool absent AND its checksum install fails" case.
-# So the scan logic — the offline `scan framework nsa,mitre` invocation, the
-# SARIF merge, the exceptions file, and the verdict read from the results (not the exit code) — is tested without
-# the Kubescape binary. Each case runs in its own shell, so no state bleeds.
+# scan-k8s.bats: unit tests of ../scan-k8s.sh. A stub kubescape on PATH records its arguments, writes the SARIF and JSON
+# records to `<--output base>.sarif` / `.json`, and exits ${KUBESCAPE_EXIT:-0}. Like the real one (measured), a finding is
+# exit 0 with results, and an error is exit 1 with 0-byte report files.
 # -----------------------------------------------------------------------------
 # shellcheck disable=SC2030,SC2031  # each test is its own subshell; the helpers read what `run` set
 
@@ -107,7 +99,7 @@ _repo() {
   root="$(_repo)"
   _two_results
   KUBESCAPE_SARIF_FIXTURE="${BATS_TEST_TMPDIR}/two.sarif" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
-  [ "${status}" -eq 0 ] # advisory: a finding never blocks
+  [ "${status}" -eq 0 ] 
   [ "$(yq -r '.status' "${SEC_OUTPUT_DIR}/k8s/report.json")" = "RED" ]
   [ "$(jq -r '.results' "${SEC_OUTPUT_DIR}/k8s/report.json")" = "2" ]
   [ "$(jq -r '.exit_code' "${SEC_OUTPUT_DIR}/k8s/report.json")" = "0" ]
