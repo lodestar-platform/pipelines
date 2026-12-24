@@ -139,7 +139,7 @@ def test_every_field_that_loads_is_checked(project, text):
         ("resources: [pod.yaml]\nResources: [pod.yaml]", "the key resources is given twice"),
         ("resources: [pod.yaml]\nresources: [pod.yaml]", "the key resources is given twice"),
         ("resources: [!!binary cG9kLnlhbWw=]", "it cannot be read"),
-        ("x: &a {resources: [pod.yaml]}\n<<: *a", "it has a merge key"),
+        ("commonLabels: &a {b: c}\nlabels: [{<<: *a}]", "it has a merge key"),
         ("resources: [", "it cannot be read"),
         ("resources: [pod.yaml]\n---\nresources: [pod.yaml]", "it is not one mapping"),
         ("[pod.yaml]", "it is not one mapping"),
