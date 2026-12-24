@@ -199,46 +199,70 @@ within() {
   [[ "${real}" == "${root_real}" || "${real}" == "${root_real%/}"/* ]]
 }
 
-# in_git: the project is in a git checkout. A .git that git cannot read is an error, not "no".
+# project_git ARG...: git on the project's checkout, which may belong to another user (a job in a container). Its own
+# reason is shown when it fails.
+project_git() {
+  local out
+  if ! out="$(git -c safe.directory="${checkout}" -c core.fsmonitor=false "$@" 2>"${work}/git")"; then
+    bad "git cannot read the project's checkout: $(q "$(head -c 400 "${work}/git")")"
+  fi
+  printf '%s' "${out}"
+}
+
+# in_git: the project is in a git checkout; its folder is left in `top`. A .git that git cannot read is an error.
 in_git() {
-  local dir="${root_real}"
-  while [[ ! -e "${dir%/}/.git" ]]; do
-    [[ "${dir}" != / ]] || return 1
-    dir="$(dirname -- "${dir}")"
+  checkout="${root_real}"
+  while [[ ! -e "${checkout%/}/.git" ]]; do
+    [[ "${checkout}" != / ]] || return 1
+    checkout="$(dirname -- "${checkout}")"
   done
   need_tool git
-  [[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || bad "git cannot read the project's checkout"
+  top="$(project_git rev-parse --show-toplevel)" || exit 2
 }
 
 # not_committed PATH...: a run writes these files and folders, so one that git tracks was made by the author of a
-# commit: a forged SBOM, or the reference of another image. Paths outside the project are the caller's.
+# commit: a forged SBOM, or the reference of another image. Each PATH is walked as the system walks it: a commit can
+# bring a link or a submodule on the way, and git does not look behind either.
 not_committed() {
-  local path at link
+  local path at rest part steps
   for path in "$@"; do
-    within "${path}" || continue
-    at="$(realpath -m -s -- "${path}")"
-    refuse_tracked "${at}"
-    refuse_tracked "$(realpath -m -- "${path}")"
-    # git does not look behind a link, and a commit can bring one
-    link="${at}"
-    while [[ "${link}" == "${root_real%/}"/* ]]; do
-      [[ ! -L "${link}" ]] || refuse_tracked "${link}"
-      link="$(dirname -- "${link}")"
+    at="" rest="${path}" steps=0
+    [[ "${path}" == /* ]] || at="${root_real%/}"
+    while [[ -n "${rest}" ]]; do
+      ((++steps < 1000)) || bad "$(q "${path}"): too many links"
+      part="${rest%%/*}"
+      if [[ "${rest}" == */* ]]; then rest="${rest#*/}"; else rest=""; fi
+      case "${part}" in
+        "" | .) ;;
+        ..) at="${at%/*}" ;;
+        *)
+          if [[ -L "${at}/${part}" ]]; then
+            refuse_tracked "${at}/${part}"
+            part="$(readlink -- "${at}/${part}")"
+            rest="${part}/${rest}"
+            [[ "${part}" != /* ]] || at=""
+          else
+            at="${at}/${part}"
+            [[ ! -e "${at}/.git" || "${at}" == "${top}" ]] || refuse_tracked "${at}"
+          fi
+          ;;
+      esac
     done
+    refuse_tracked "${at:-/}"
   done
 }
 
-# refuse_tracked PATH: git tracks nothing at PATH, an absolute one, or below it.
+# refuse_tracked PATH: git tracks nothing at PATH, an absolute one, or below it. Outside the checkout it is the caller's.
 refuse_tracked() {
-  local tracked
-  tracked="$(git ls-files -- ":(top,literal)$(realpath -m -s --relative-to="${top}" -- "$1")" 2>/dev/null)" ||
-    bad "$(q "$1"): git cannot tell whether it is committed"
-  [[ -z "${tracked}" ]] || bad "$(q "$1") is committed, but only a run may write it: remove it from the repository"
+  local tracked name="${1#"${top%/}"/}"
+  if [[ "$1" == "${top}" ]]; then name=.; elif [[ "${name}" == "$1" ]]; then return 0; fi
+  tracked="$(project_git ls-files -- ":(top,literal)${name}")" || exit 2
+  [[ -z "${tracked}" ]] || bad "$(q "${name}") is committed, but only a run may write it: remove it from the repository"
 }
 
 # check_results SCRIPT [ARG...]: the folders and files that a script takes for the results of a run before it.
 check_results() {
-  local script="$1" base out sboms opt arg spec="" OPTIND=1 OPTARG="" top
+  local script="$1" base out sboms opt arg spec="" OPTIND=1 OPTARG="" checkout top
   local -a paths=()
   shift
   base="$(jq -r '.output.base // ""' "${work}/config.json")"
@@ -263,6 +287,17 @@ check_results() {
         esac
       done
       ;;
+    verify-image-digest.sh)
+      out="${DIGEST_ENV:-image-digests.env}"
+      while (($#)); do
+        case "$1" in
+          --env) out="${2:-image-digests.env}" ;;
+          --digest | --actual) ;;
+          *) break ;; # the script refuses it
+        esac
+        shift "$(($# > 1 ? 2 : 1))"
+      done
+      ;;
     *) return 0 ;;
   esac
   sboms="${SBOM_DIR:-${out}/sbom}"
@@ -284,10 +319,11 @@ check_results() {
     [[ ! -f image-ref.txt ]] || say "image-ref.txt: names the images that the environment files leave out"
   fi
   if ! in_git; then
-    say "no git checkout: a committed result cannot be told from a run's: $(q "${root}")"
+    arg="no git checkout: a committed result cannot be told from a run's: $(q "${root}")"
+    [[ "${GITHUB_ACTIONS:-}" != true ]] || bad "${arg} (actions/checkout needs git in the job's container)"
+    say "${arg}"
     return 0
   fi
-  top="$(git rev-parse --show-toplevel 2>/dev/null)" || bad "git cannot read the project's checkout"
   not_committed "${paths[@]}" ${sourced[@]+"${sourced[@]}"}
 }
 

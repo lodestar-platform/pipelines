@@ -460,6 +460,7 @@ refused() {
 tools: {"a\n::error::x": "b\n::add-mask::y"}
 policy: {"c\n::stop-commands::z": 1}
 YAML
+  git init -q "${P}"
   GITHUB_ACTIONS=true run_sh sbom-generate.sh
   [ "${status}" -eq 0 ]
   run ! grep -E '^::' <<<"${stderr}"
@@ -503,7 +504,7 @@ refused_for() { # refused_for TEXT SCRIPT [ARG...]
   [ -z "${output}" ]
 }
 
-@test "a committed file where a run writes its results is refused_for, the same file untracked is not" {
+@test "a committed file where a run writes its results is refused, the same file untracked is not" {
   local f
   for f in scan.env image-digests.env image-ref.txt output/security/sbom/backend.image.sbom.cdx.json; do
     mkdir -p "$(dirname "${P}/${f}")"
@@ -536,13 +537,92 @@ refused_for() { # refused_for TEXT SCRIPT [ARG...]
   refused_for "output" scan-licenses.sh
 }
 
-@test "a repository that git cannot read is refused_for; a project outside git is named" {
+@test "a committed link is refused in a project that is a folder of its repository, also when it leads out" {
+  local g=(git -C "${P}" -c user.name=t -c user.email=t@example.invalid) link
+  mkdir "${P}/service" "${P}/evil"
+  echo x >"${P}/evil.txt"
+  export PROJECT_ROOT="${P}/service"
+  git init -q "${P}"
+  run_sh sbom-generate.sh
+  [ "${status}" -eq 0 ] || { echo "${stderr}"; return 1; }
+  ln -s ../evil.txt "${P}/service/image-ref.txt"
+  "${g[@]}" add service/image-ref.txt
+  refused_for "is committed" sbom-generate.sh
+  "${g[@]}" rm -qf service/image-ref.txt
+  printf 'output: {base: reports}\n' >"${P}/config.yaml"
+  for link in ../evil /nowhere; do
+    mkdir -p "${P}/service"
+    ln -s "${link}" "${P}/service/output"
+    "${g[@]}" add service/output
+    CONFIG_FILE="${P}/config.yaml" refused_for "is committed" generate-vex.sh
+    CONFIG_FILE="${P}/config.yaml" SEC_OUTPUT_DIR=output/security refused_for "is committed" scan-licenses.sh
+    "${g[@]}" rm -qf service/output
+  done
+  # a link of the caller to a committed link
+  mkdir -p "${P}/service"
+  ln -s ../evil "${P}/service/second"
+  "${g[@]}" add service/second
+  ln -s second "${P}/service/output"
+  CONFIG_FILE="${P}/config.yaml" refused_for "second is committed" generate-vex.sh
+}
+
+@test "results inside a submodule are refused" {
+  local sub="${BATS_TEST_TMPDIR}/sub" g=(git -c user.name=t -c user.email=t@example.invalid -c protocol.file.allow=always)
+  mkdir -p "${sub}/security/sbom"
+  touch "${sub}/security/sbom/a.json"
+  git init -q "${sub}"
+  "${g[@]}" -C "${sub}" add .
+  "${g[@]}" -C "${sub}" commit -qm x
+  git init -q "${P}"
+  "${g[@]}" -C "${P}" submodule --quiet add "${sub}" output
+  refused_for "output is committed" scan-licenses.sh
+}
+
+@test "a checkout of another owner is read, and one that git refuses shows the reason" {
+  touch "${P}/image-ref.txt"
+  git init -q "${P}"
+  GIT_TEST_ASSUME_DIFFERENT_OWNER=1 run_sh sbom-generate.sh
+  [ "${status}" -eq 0 ] || { echo "${stderr}"; return 1; }
+  commit image-ref.txt
+  GIT_TEST_ASSUME_DIFFERENT_OWNER=1 refused_for "is committed" sbom-generate.sh
+  printf 'broken' >"${P}/.git/HEAD"
+  refused_for "repository" sbom-generate.sh
+}
+
+@test "a results path through a linked checkout folder is the project's" {
+  ln -s "${P}" "${BATS_TEST_TMPDIR}/work"
+  export PROJECT_ROOT="${BATS_TEST_TMPDIR}/work"
+  git init -q "${P}"
+  mkdir "${P}/res"
+  run_sh scan-licenses.sh -s "${PROJECT_ROOT}/res"
+  [ "${status}" -eq 0 ] || { echo "${stderr}"; return 1; }
+  touch "${P}/res/a.json"
+  commit res
+  refused_for "res is committed" scan-licenses.sh -s "${PROJECT_ROOT}/res"
+}
+
+@test "verify-image-digest.sh takes no committed digest file" {
+  touch "${P}/image-digests.env" "${P}/other.env"
+  git init -q "${P}"
+  run_sh verify-image-digest.sh --digest A --actual x
+  [ "${status}" -eq 0 ] || { echo "${stderr}"; return 1; }
+  commit image-digests.env
+  refused_for "is committed" verify-image-digest.sh --digest A --actual x
+  run_sh verify-image-digest.sh --digest A --env other.env --actual x
+  [ "${status}" -eq 0 ]
+  commit other.env
+  refused_for "is committed" verify-image-digest.sh --digest A --env other.env --actual x
+  DIGEST_ENV=other.env refused_for "is committed" verify-image-digest.sh --digest A --actual x
+}
+
+@test "a repository that git cannot read is refused; a project outside git is named, and refused on GitHub" {
   mkdir "${P}/.git"
   refused_for "git cannot read" sbom-generate.sh
   rmdir "${P}/.git"
   run_sh sbom-generate.sh
   [ "${status}" -eq 0 ]
   [[ "${stderr}" == *"no git checkout"* ]]
+  GITHUB_ACTIONS=true refused_for "no git checkout" sbom-generate.sh
 }
 
 @test "output.base and paths.projects stay in the project and are named" {
@@ -563,7 +643,7 @@ refused_for() { # refused_for TEXT SCRIPT [ARG...]
   [[ "${stderr}" == *"paths.projects: src/a ."* ]]
 }
 
-@test "the services are named, and switching every SBOM off is refused_for" {
+@test "the services are named, and switching every SBOM off is refused" {
   run_sh sbom-generate.sh
   [[ "${stderr}" == *"image.services: none"* ]]
   [[ "${stderr}" != *"sbom.enable"* ]]
