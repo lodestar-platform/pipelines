@@ -724,3 +724,25 @@ def test_the_planner_refuses_more_than_a_schema_can(run, example):
 def test_the_schema_lists_the_gates_an_override_may_name():
     gates = SCHEMA["items"]["properties"]["gate"]["enum"]
     assert gates == [gate for gate in EXPECTED if gate not in FLOOR]
+
+
+# The document.
+
+
+def test_the_table_of_the_document_is_the_policy():
+    text = (ROOT / "docs" / "gates.md").read_text()
+    rows = [
+        [c.strip() for c in line.strip("|").split("|")]
+        for line in text.splitlines()
+        if line.startswith("| `")
+    ]
+    found = {row[0].strip("`"): row[1:] for row in rows if len(row) == 7}
+    profiles = {
+        name: yaml.safe_load((ROOT / "policy" / "profiles" / f"{name}.yaml").read_text())
+        for name in PROFILES
+    }
+    expected = {
+        gate: [profiles[p]["gates"][gate][c]["mode"] for p in PROFILES for c in CONTEXTS]
+        for gate in profiles["lite"]["gates"]
+    }
+    assert found == expected
