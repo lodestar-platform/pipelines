@@ -38,8 +38,8 @@ on `PATH`, so a project's copy never replaces them.
 | `retry.sh` | runs one command again, with a time limit for each try. It reads nothing of a project | `ATTEMPTS DELAY TIMEOUT COMMAND [ARG...]` | none | the command's; 2 misuse; 143 or 130 on a signal | timeout |
 | `check-pnpm-version.mjs` | the `pnpm` on `PATH` (the project's) is the one in `package.json`'s `packageManager`. `PROJECT_ROOT` is the folder with that file | none | `PROJECT_ROOT`, `PINNED_PNPM_VERSION` | 0 same; 1 differs or unreadable; 2 misuse | node, pnpm |
 | `render-floor.sh` | a render on stdin has at least `MIN` resources. It reads nothing of a project | `MIN [NAME]` | none | 0 enough; 1 too few; 2 misuse or unreadable | grep |
-| `rules-test.sh` | the chart's alert and recording rules pass `promtool check rules` and the unit tests in `<chart>/tests/rules`, in both monitoring flavours. The chart holds `ci/identity.yaml` | none | `PROJECT_ROOT`, `CHART` (`charts/app`), and those below | 0 passed; 1 no chart, render, rules or tests; 2 misuse; 127 missing tool; else promtool's | helm, promtool, yq |
-| `kubeconform.sh` | every render of the chart, the bootstrap and the two manifest folders is valid, strictly and offline. The CRD schemas are the chart's `ci/crds` | none | `PROJECT_ROOT`, `CHART` (`charts/app`), `BOOTSTRAP_SCRIPT` (`scripts/k8s-bootstrap.sh`), `SECRETSTORE_DIR` (`deploy/external-secrets`), `CLOUDFLARED_DIR` (`deploy/cloudflared`), `RENDER_FLOOR` (`27`), `DEPLOY_RELEASE`, and those below | 0 valid; 1 a render, a schema or a missing folder; 2 misuse or unreadable `project.yaml`; 127 missing tool | helm, kubeconform, yq, python3 |
+| `rules-test.sh` | the chart's alert and recording rules pass `promtool check rules` and the unit tests in `<chart>/tests/rules`, in both monitoring flavours. The chart holds `ci/identity.yaml`, and no link that leaves it | none | `PROJECT_ROOT`, `CHART` (`charts/app`), and those below | 0 passed; 1 no chart, render, rules or tests; 2 misuse; 127 missing tool; else promtool's | helm, promtool, yq |
+| `kubeconform.sh` | every render of the chart, the bootstrap and the two manifest folders is valid, strictly and offline. The CRD schemas are the chart's `ci/crds`. A link that leaves the chart is refused | none | `PROJECT_ROOT`, `CHART` (`charts/app`), `BOOTSTRAP_SCRIPT` (`scripts/k8s-bootstrap.sh`), `SECRETSTORE_DIR` (`deploy/external-secrets`), `CLOUDFLARED_DIR` (`deploy/cloudflared`), `RENDER_FLOOR` (`27`), `DEPLOY_RELEASE`, and those below | 0 valid; 1 a render, a schema or a missing folder; 2 misuse or unreadable `project.yaml`; 127 missing tool | helm, kubeconform, yq, python3 |
 | `kube_schemas.py` | `core`: schemas from the OpenAPI spec. `crds fetch`, `generate`, `check`: the CRD schemas in `<chart>/ci/crds` match the sources in its `sources.tsv` | `core SPEC OUTDIR` or `crds fetch\|generate\|check` | `PROJECT_ROOT`, `CHART` (`charts/app`), `CRD_DIR`, `CRD_SOURCES`, `CRD_CACHE` (`.tools/crd-sources` here) | 0 done; 1 difference, no or bad source, failed download; 2 misuse | python3; PyYAML for `generate` and `check` |
 
 ### Settings of the chart gate
@@ -128,6 +128,11 @@ PROJECT_ROOT=../service bash infra/security/run.sh sbom-generate.sh -q
 | `check-ci-hardening.sh` | lints the project's workflows and actions | python3 with PyYAML |
 | `tools-install.sh` | downloads a release of a scanner and checks its checksum | curl |
 | `verify-image-digest.sh` | an image reference has the digest captured at build | none |
+| `scan-osv.sh` | known vulnerabilities and malicious packages in the lockfiles | osv-scanner, jq |
+| `scan-iac.sh` | misconfigurations in Terraform, CloudFormation, Kubernetes files and rendered Helm charts | checkov, helm, jq, python3 |
+| `scan-k8s.sh` | manifests and charts against the NSA-CISA and MITRE frameworks, without a network | kubescape and its framework files, jq, python3, yq |
+| `scan-malware-heuristic.sh` | direct dependencies whose name imitates a known package | guarddog, git, jq, python3, yq |
+| `scan-dast.sh` | the OWASP ZAP baseline against a running app | Docker, curl, jq |
 
 `run.sh` exits with the script's code; 2 for misuse, a `PROJECT_ROOT` that is no folder, or a configuration file that
 is missing, unreadable or invalid; 127 for a missing tool (`yq` is always needed: without it the scripts would read
@@ -135,7 +140,7 @@ an empty configuration and drop rules without a word). TERM, INT, HUP and QUIT r
 script gets no terminal input.
 
 `run.sh` needs `yq`, `jq` and `realpath`. `make tools` provides `yq`, `jq`, `cosign` and PyYAML (`.tools/venv`, used for the lint); `run.sh` puts them first on
-`PATH`. syft, grype and grant come from `tools-install.sh`, with the versions under `tools` in
+`PATH`. syft, grype, grant, osv-scanner and kubescape come from `tools-install.sh`, with the versions under `tools` in
 `infra/security/config.yaml`:
 
 ```bash
@@ -144,12 +149,127 @@ bash infra/security/run.sh tools-install.sh syft "$(yq -r .tools.syft infra/secu
 
 (Run from this repository's root, so `$PWD/.tools/bin` is the folder `run.sh` searches first.)
 
-`sbom-generate.sh`, `scan-vulnerabilities.sh` and `scan-licenses.sh` run only when syft, grype or grant on `PATH`
+Checkov and GuardDog are Python packages. After `make tools`, each gets a folder of its own in `.tools`, from a lock file
+with hashes (`tools/requirements/checkov.txt` and `guarddog.txt`):
+
+```bash
+bash scripts/tools.sh checkov
+bash scripts/tools.sh guarddog
+```
+
+Kubescape's frameworks and control inputs are three pinned files (`kubescape-*` in `tools/pins.tsv`, one release of its
+regolibrary). `scan-k8s.sh` checks their sha256 at every run; a missing file is exit 127, another content exit 2:
+
+```bash
+bash scripts/tools.sh kubescape
+```
+
+A script that uses syft, grype, grant, osv-scanner, checkov, kubescape or guarddog runs only when the one on `PATH`
 reports the pinned version, else exit 127 with both versions (also with `DRY_RUN=true`: the scripts scan all the same).
 
 Renovate raises the pins in `config.yaml` (the two regex managers in `renovate.json`). No checksum of these tools is
 in this repository: `tools-install.sh` reads the release's own checksum file, so a version bump needs no second edit.
-The DAST image's digest changes with its tag, by Renovate.
+The DAST image's digest changes with its tag, by Renovate. For a new regolibrary release Renovate raises the version in
+`tools/pins.tsv`; put it into the three addresses and write the three new sha256 by hand. A new version of Checkov or GuardDog needs its lock file
+compiled again; a test compares the two:
+
+```bash
+for tool in checkov guarddog; do
+  printf '%s==%s\n' "$tool" "$(yq -r ".tools_pip.$tool" infra/security/config.yaml)" |
+    .tools/bin/uv pip compile --universal --python-version 3.13 --generate-hashes --no-header - -o "tools/requirements/$tool.txt"
+done
+```
+
+### The five scanners in local/
+
+`scan-osv.sh`, `scan-iac.sh`, `scan-k8s.sh`, `scan-malware-heuristic.sh` and `scan-dast.sh` take one argument, the output
+folder (default: `SEC_OUTPUT_DIR`, else `output.base`). Each writes a folder of its own there (`osv`, `iac`, `k8s`,
+`malware-heuristic`, `dast`) with `report.json` and a SARIF file, `<folder>.sarif`. The SARIF has no run when the scan
+left something out, also when it has findings: an upload would close the open alerts of what was not read. The findings
+are then in the scanner's own reports in that folder.
+
+| `status` in `report.json` | Meaning | Exit code |
+|---|---|---|
+| `GREEN` | everything was scanned, nothing found | 0 |
+| `RED` | findings | 1; with `SCAN_ADVISORY=1` it is 0, or 3 when something was not read |
+| `ERROR` | the tool failed, left no readable result or could not reach its database | 1 |
+| `INCOMPLETE` | no finding, but not everything was read; `unscanned` lists it | 3 |
+| `SKIPPED` | nothing to scan (or no Helm for a chart, an app that does not start or answer for ZAP) | 3 |
+
+Exit 2 is misuse, or a file of the project that would steer the scanner. `SCAN_ADVISORY` changes findings only: a scan
+that did not happen, or not completely, never passes.
+
+`unscanned` lists what a scan left out, and the first ones are in the log:
+
+- all four file scanners: a `node_modules` folder that holds files git tracks
+- OSV: a lockfile that it cannot read, and a link with the name of a lockfile
+- Checkov: files that it drops, `.tofu` and `.tf.json` files, `.tf` files with a resource when it wrote no Terraform
+  result (it also writes none when it has no check for any of the resources), and in a hidden folder Terraform files,
+  templates and every YAML or JSON file with `apiVersion` and `kind`, or that does not parse (a
+  `devcontainer.json` with comments too: name it under `exceptions.checkov_paths`)
+- Kubescape: files that it cannot read, a chart or a nested kustomization that does not render
+- GuardDog: a package that is not from the registry, and every setting in a manifest that could bring in another one
+
+| Variable of the caller | For | Default |
+|---|---|---|
+| `SCAN_ADVISORY` | findings of a complete scan exit 0 | off |
+| `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY` | OSV's database | `.tools/cache/osv` of this repository |
+| `KS_CACHE_DIR` | Kubescape's own cache; the frameworks do not come from it | `.tools/cache/kubescape` of this repository |
+| `KUBESCAPE_VERBOSE` | `1` prints the failed controls of each resource | off |
+| `SECURITY_GUARDDOG_TIMEOUT_SECONDS` | time limit per package | `120` |
+| `DAST_TARGET_IMAGE` | the app image that `scan-dast.sh` starts | none: SKIPPED |
+| `DAST_TARGET_RUNNING` | `true` scans what already runs at `DAST_TARGET_URL` | `false` |
+| `DAST_TARGET_URL` | the address to scan | `http://localhost:8000` |
+| `DAST_PORT`, `DAST_CONTAINER_PORT` | the port on this machine (127.0.0.1) and in the container | `8000`, `8000` |
+| `DAST_CONTAINER`, `DAST_ZAP_CONTAINER` | names of the two containers | `dast-target`, unnamed |
+| `DAST_HEALTH_PATH` | path of the health check | `dast.health_path` of the project |
+| `DAST_HEALTH_RETRIES`, `SECURITY_DAST_HEALTH_DELAY_SECONDS` | attempts, and seconds between them | `30`, `2` |
+| `DAST_ZAP_IMAGE` | another ZAP image | `dast.zap_image` here |
+| `DAST_SARIF_LOCATION` | the file of the project that the ZAP alerts point at | `infra/security/config.yaml` |
+
+What a file of the project can do to each scan:
+
+| Scan | Allowed, and named in the output | Refused (exit 2) or without effect |
+|---|---|---|
+| OSV | `exceptions.osv` | an `osv-scanner.toml` is refused; a `.gitignore` hides nothing; a `pom.xml`'s registries are not asked |
+| Checkov | `exceptions.checkov`, `exceptions.checkov_paths`, inline skips, a chart's `ci/scan-iac.yaml` with the keys it sets | a `.checkov.yaml` or `.yml` at the root is refused: it can run code. A chart with a link that leaves it, or whose `Chart.yaml` is a link, is refused: Helm would read the file |
+| Kubescape | `exceptions.kubescape`, a `.kubescapeignore` at the root | a kustomization that names anything but a plain path of a file of the project (below), a chart with a link that leaves it or whose `Chart.yaml` is a link, a manifest that is a link out of the project and a `.kubescapeignore` that is a link are refused; skip annotations have no effect |
+| GuardDog | nothing | another package index, a URL, a path, a Git source, a pip option that is not known as harmless, a requirements file in another encoding than UTF-8 and a quoted `.npmrc` key are listed as not scanned; pnpm's and npm's overrides are not read |
+| ZAP | `dast.health_path`, a plain path | the image, the address and the ports are the caller's only |
+
+**A chart that shares files through a link** (`charts/common -> ../../common`) is refused with exit 2, by both scans and
+by the chart gate. Make the shared chart a dependency in `Chart.yaml` instead, and commit the package that
+`helm dependency update` writes to `charts/`:
+
+```yaml
+dependencies:
+  - {name: common, version: 1.0.0, repository: "file://../common"}
+```
+
+**A kustomization** is checked before Kubescape starts, since Kustomize fetches a git address or a URL wherever it takes
+a path:
+
+- Every path is a plain relative one, of a file or folder that is there, in the project and outside `node_modules`. No
+  address, `?`, `:`, `//` or `.git`.
+- A first part with a dot is a host name for Kustomize, also when there is such a folder: write `./v1.2/base`.
+- A key that the check does not know, a key given twice, a merge key (`<<`), a linked kustomization file and a folder
+  under `generators`, `transformers` or `validators` are refused.
+
+Also refused: a path that goes through a link and back (`link/..`), `helmCharts` in a kustomization (it runs Helm), and two
+kustomization files in one folder.
+
+Behind this check, Kubescape runs with `git`, `ssh`, `curl`, `wget`, `hg` and `helm` replaced by programs that fail, and
+with every proxy set to a closed port. A call of one of them refuses the whole result.
+
+Exceptions are lists in the project's `infra/security/config.yaml`. Each entry has an exact id or path, and a reason:
+
+```yaml
+exceptions:
+  osv: [{id: GHSA-xxxx-xxxx-xxxx, reason: "no fix, the code path is not used"}]
+  checkov: [{id: CKV_K8S_11, reason: "no CPU limit by design"}]
+  checkov_paths: [{path: deploy/policies/tests, reason: "test resources, never deployed"}]
+  kubescape: [{id: C-0270, reason: "no CPU limit by design"}]
+```
 
 ### What a project may override, and what not
 
@@ -168,7 +288,7 @@ The DAST image's digest changes with its tag, by Renovate.
   YAML mapping inside the project, else exit 2. `GRANT_CONFIG` is always set, so licenses are never only listed
   because of the configuration (`-L` does that).
 - The defaults name no service (`image.services`), no project folder (`paths.projects`), no health route
-  (`dast.health_path`) and no excepted package. A project that scans images lists its services.
+  (`dast.health_path`), no excepted package and no exception of a scan. A project that scans images lists its services.
 
 ### What run.sh checks in a project
 
@@ -196,6 +316,8 @@ is exit 2:
   | `<ID>_IMAGE_DOCKER=` | `docker:` and then the same |
   | `<ID>_IMAGE_DIGEST=` | `sha256:` and 64 hex digits |
 
+- `exceptions` holds the four lists above and nothing else: no wildcard, no id list in one entry, no path that is
+  missing or leads out, no entry without a reason.
 - A Grype configuration that the project can write (its `grype.yaml`, or a relative or in-project file named by
   `GRYPE_CONFIG` or `-c`) holds only `ignore`, `fail-on`, `only-fixed` and `add-cpes-if-none`. Each `ignore` entry
   and a higher `fail-on` loosen the scan: that the project's file is used is named in the output.

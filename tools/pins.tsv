@@ -10,3 +10,8 @@ python	3.13	any	uv:python	-
 # Data, not a tool: the Kubernetes OpenAPI spec that scripts/ci/kubeconform.sh makes its schemas from (the oldest
 # Kubernetes a chart may ask for). Hashed on download; a changed file is refused.
 k8s-openapi	1.34.13	any	https://raw.githubusercontent.com/kubernetes/kubernetes/v1.34.13/api/openapi-spec/swagger.json	d3b0cdc2fda15c753206d25ab459dc7c12df64e2fd652b6809687471ea751c37
+# Data: the frameworks and the control inputs that scan-k8s.sh gives Kubescape, so that the scan needs no network. One
+# release of the regolibrary; the three rows change together (scripts/tools.sh kubescape).
+kubescape-nsa	v2.0.39	any	https://github.com/kubescape/regolibrary/releases/download/v2.0.39/nsa	d5f079fb766304b264a5749499f1a3a466ab88bca7730dd72b48c3bd9a931432
+kubescape-mitre	v2.0.39	any	https://github.com/kubescape/regolibrary/releases/download/v2.0.39/mitre	6f2c268bb17e9945399ce3f215164f1149e9efa4b60485423cffda1d3b7bc0a6
+kubescape-inputs	v2.0.39	any	https://github.com/kubescape/regolibrary/releases/download/v2.0.39/default_config_inputs	6e05e01793eecc8dad788ae3b0d83138ae9eddb6f5932c113ae1bd8ffc97b8c7

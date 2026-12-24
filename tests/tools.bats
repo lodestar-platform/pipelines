@@ -32,3 +32,42 @@ setup() {
   run bash "${script}" remove
   [ "${status}" -eq 2 ]
 }
+
+@test "checkov and guarddog get a venv of their own, by hash, after install" {
+  unset PINS
+  run bash "${script}" checkov
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"make tools"* ]]
+  mkdir -p "${TOOLS_DIR}/bin"
+  # shellcheck disable=SC2016 # the stand-in expands it
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >>"${TOOLS_DIR}/uv.log"' >"${TOOLS_DIR}/bin/uv"
+  chmod +x "${TOOLS_DIR}/bin/uv"
+  for tool in checkov guarddog; do
+    run bash "${script}" --dry-run "${tool}"
+    [[ "${output}" == *"tools/requirements/${tool}.txt (--require-hashes)"* ]]
+    run bash "${script}" "${tool}"
+    [ "${status}" -eq 0 ]
+    [ "$(readlink "${TOOLS_DIR}/bin/${tool}")" = "${TOOLS_DIR}/venv-${tool}/bin/${tool}" ]
+    # without --no-bin uv links python3.x into ~/.local/bin
+    grep -q -- "^python install --no-bin [0-9]" "${TOOLS_DIR}/uv.log"
+    grep -q -- "--python ${TOOLS_DIR}/venv-${tool}/bin/python --require-hashes --no-deps -r .*/tools/requirements/${tool}.txt" "${TOOLS_DIR}/uv.log"
+  done
+}
+
+@test "kubescape gets its framework files by hash; another content is refused" {
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  # shellcheck disable=SC2016 # the stand-in expands it
+  printf '%s\n' '#!/usr/bin/env bash' 'while [ "$#" -gt 0 ]; do [ "$1" != -o ] || printf data >"$2"; shift; done' >"${BATS_TEST_TMPDIR}/bin/curl"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/curl"
+  export PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" PINS="${BATS_TEST_TMPDIR}/kubescape.tsv"
+  sum="$(printf data | sha256sum | cut -d' ' -f1)"
+  for name in nsa mitre inputs; do printf 'kubescape-%s\tv1\tany\thttps://h.example/%s\t%s\n' "${name}" "${name}" "${sum}"; done >"${PINS}"
+  run bash "${script}" kubescape
+  [ "${status}" -eq 0 ]
+  for name in nsa mitre inputs; do [ "$(cat "${TOOLS_DIR}/opt/kubescape-${name}-v1/kubescape-${name}")" = data ]; done
+  rm -r "${TOOLS_DIR:?}/opt"
+  sed -i "s/${sum}/${sum//[0-9]/0}/" "${PINS}"
+  run bash "${script}" kubescape
+  [ "${status}" -ne 0 ]
+  [ ! -e "${TOOLS_DIR}/opt/kubescape-nsa-v1/kubescape-nsa" ]
+}

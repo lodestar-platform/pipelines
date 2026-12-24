@@ -165,3 +165,15 @@ if [[ "$*" == *"groups | length"* ]]; then echo 2; else echo "groups: []"; fi'
   stub_called "--set a.r=1"
   run ! stub_called "monitoring."
 }
+
+@test "a link that leads out of the chart is refused before Helm" {
+  ln -s /proc/self/environ "${CHART}/leak"
+  run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"a link leads out of the chart"*"leak"* ]]
+  rm "${CHART}/leak"
+  : >"${CHART}/meta.yaml"
+  ln -s meta.yaml "${CHART}/Chart.yaml"
+  run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"its Chart.yaml is a link"* ]]
+  run ! stub_called "helm"
+}

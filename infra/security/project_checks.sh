@@ -66,6 +66,37 @@ check_names() {
     "$1" >/dev/null 2>&1 || bad "image.env_file and image.digest_file must each be one line that names a file"
 }
 
+# check_exceptions SCRIPT JSON: what the project takes out of a scan: ids and literal paths, each with a reason. The log
+# names those of this scan.
+check_exceptions() {
+  local script="$1" json="$2" key path reason
+  jq -e 'def line: type == "string" and test("[^[:space:]]") and (test("[[:cntrl:]]") | not);
+    def list($k; $re): (.[$k] // []) | type == "array" and all(.[]; type == "object" and keys == ["id", "reason"]
+      and (.reason | line) and (.id | type == "string" and test("\\A(?:" + $re + ")\\z")));
+    (.exceptions // {}) | type == "object" and (keys - ["checkov", "checkov_paths", "kubescape", "osv"]) == []
+      and list("osv"; "[A-Z][A-Z0-9]*-[A-Za-z0-9-]+") and list("checkov"; "CKV2?_[A-Z0-9]+_[0-9]+")
+      and list("kubescape"; "C-[0-9]{4}")
+      and ((.checkov_paths // []) | type == "array" and all(.[]; type == "object" and keys == ["path", "reason"]
+        and (.reason | line) and (.path | line and (split("/") | all(. != "" and . != "." and . != "..")))))' \
+    "${json}" >/dev/null 2>&1 ||
+    bad "exceptions: osv, checkov and kubescape hold {id, reason} entries, checkov_paths {path, reason} ones: exact ids," \
+      "plain paths from the project's root, a reason of one line"
+  while IFS= read -r path; do
+    there "${path}" || bad "exceptions.checkov_paths: no such file or folder: $(q "${path}")"
+  done < <(jq -r '.exceptions.checkov_paths // [] | .[].path' "${json}")
+  for key in osv checkov checkov_paths kubescape; do
+    case "${script}:${key}" in
+      scan-osv.sh:osv | scan-iac.sh:checkov* | scan-k8s.sh:kubescape) ;;
+      *) continue ;;
+    esac
+    path="$(jq -r --arg k "${key}" '.exceptions[$k] // [] | length' "${json}")"
+    ((path == 0)) || say "exceptions.${key}: ${path} left out of the scan"
+    while IFS=$'\t' read -r path reason; do
+      say "exceptions.${key}: $(q "${path}"), reason: $(q "${reason}")"
+    done < <(jq -r --arg k "${key}" '.exceptions[$k] // [] | .[] | (.id // .path) + "\t" + .reason' "${json}")
+  done
+}
+
 # check_env_file PATH: a file that a script sources, so that its shell runs it. Only comments, blank lines and
 # <ID>_IMAGE, <ID>_IMAGE_DOCKER and <ID>_IMAGE_DIGEST lines with plain values are left. A message names the file and
 # the line, never the content. A file that is not there is not sourced.
@@ -170,25 +201,36 @@ grype_files() {
 
 # check_version SCRIPT [ARG...]: the scanner on PATH is the pinned one; another version may miss findings.
 check_version() {
-  local script="$1" tool spec opt want have out OPTIND=1 OPTARG=""
+  local script="$1" tool spec="" opt want have out ask=version OPTIND=1 OPTARG=""
   shift
   case "${script}" in
     sbom-generate.sh) tool=syft spec=":R:p:O:F:s:d:qvh" ;;
     scan-vulnerabilities.sh) tool=grype spec=":s:O:l:Fc:qvh" ;;
     scan-licenses.sh) tool=grant spec=":s:O:c:Lqvh" ;;
+    scan-osv.sh) tool=osv-scanner ask=--version ;;
+    scan-iac.sh) tool=checkov ask=--version ;;
+    scan-k8s.sh) tool=kubescape ;;
+    scan-malware-heuristic.sh) tool=guarddog ask=--version ;;
     *) return 0 ;;
   esac
-  while getopts "${spec}" opt; do
-    [[ "${opt}" != h ]] || return 0 # the script prints its usage and runs nothing
-  done
+  # With -h the script prints its usage and runs nothing.
+  if [[ -z "${spec}" ]]; then
+    [[ "${1-}" != -h && "${1-}" != --help ]] || return 0
+  else
+    while getopts "${spec}" opt; do [[ "${opt}" != h ]] || return 0; done
+  fi
   need_tool "${tool}"
-  want="$(jq -r ".tools.${tool} // \"\"" "${work}/config.json")"
-  out="$("${tool}" version 2>/dev/null)" || out=""
-  have="$(sed -n 's/^Version:[[:space:]]*//p' <<<"${out}")"
+  want="$(jq -r --arg t "${tool}" '.tools[$t] // .tools_pip[$t] // ""' "${work}/config.json")"
+  # Not in the project's folder, where Checkov looks for a configuration.
+  out="$(CDPATH='' cd -- "${work}" && "${tool}" "${ask}" 2>/dev/null)" || out=""
+  case "${tool}" in
+    checkov | guarddog) have="${out##*$'\n'}" ;; # GuardDog may log before it
+    *) have="$(sed -nE 's/^(Version|osv-scanner version|Your current version is):[[:space:]]*//p' <<<"${out}")" ;;
+  esac
   have="${have%%$'\n'*}"
   [[ -n "${have}" && "${have#v}" == "${want#v}" ]] && return 0
   err "${tool} on PATH reports version $(q "${have:-none}"), the pinned one is $(q "${want#v}");" \
-    "install it with run.sh tools-install.sh"
+    "install it as docs/README.md says"
   exit 127
 }
 
@@ -298,10 +340,14 @@ check_results() {
         shift "$(($# > 1 ? 2 : 1))"
       done
       ;;
+    scan-osv.sh | scan-iac.sh | scan-k8s.sh | scan-malware-heuristic.sh | scan-dast.sh)
+      [[ "${1-}" != -h && "${1-}" != --help ]] || return 0
+      out="${1:-${out}}"
+      ;;
     *) return 0 ;;
   esac
   sboms="${SBOM_DIR:-${out}/sbom}"
-  if [[ "${script}" == scan-* ]]; then out="${OUT_BASE:-${out}}"; fi
+  if [[ -n "${spec}" && "${script}" == scan-* ]]; then out="${OUT_BASE:-${out}}"; fi
   if [[ -n "${spec}" ]]; then
     while getopts "${spec}" opt; do
       case "${script}:${opt}" in
@@ -313,7 +359,7 @@ check_results() {
     done
   fi
   paths=("${out}")
-  [[ "${script}" != scan-* ]] || paths+=("${sboms}")
+  [[ -z "${spec}" || "${script}" != scan-* ]] || paths+=("${sboms}")
   if [[ "${script}" == sbom-generate.sh ]]; then
     paths+=(image-ref.txt)
     [[ ! -f image-ref.txt ]] || say "image-ref.txt: names the images that the environment files leave out"

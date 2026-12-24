@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# run.sh — the one way to call the frozen scanner scripts beside it (frozen.sha256) for the project in PROJECT_ROOT
-# (default: the current folder). The script runs in that folder, so relative paths count from it.
+# run.sh — the one way to call the scanner scripts beside it for the project in PROJECT_ROOT (default: the current
+# folder). The script runs in that folder, so relative paths count from it. The first seven are frozen (frozen.sha256),
+# the five of the last line lie in local/.
 #
 # Usage: run.sh SCRIPT [ARG...]
 #   SCRIPT  sbom-generate.sh, scan-vulnerabilities.sh, scan-licenses.sh, generate-vex.sh, check-ci-hardening.sh,
-#           tools-install.sh or verify-image-digest.sh
+#           tools-install.sh, verify-image-digest.sh,
+#           scan-osv.sh, scan-iac.sh, scan-k8s.sh, scan-malware-heuristic.sh or scan-dast.sh
 #
 # CONFIG_FILE is the default config.yaml with the project's infra/security/config.yaml over it (or the caller's
 # CONFIG_FILE in its place); tools, tools_pip and dast.zap_image always come from here. GRANT_CONFIG, GRYPE_CONFIG
@@ -24,14 +26,16 @@ source "${own}/scripts/lib/common.sh"
 # shellcheck source=infra/security/project_checks.sh
 source "${sec}/project_checks.sh"
 
-usage() { sed -n '/^# Usage:/,/^#           tools-install/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
+usage() { sed -n '/^# Usage:/,/^#           scan-osv/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 
+dir=""
 case "${1-}" in
   -h | --help)
     usage; exit 0
     ;;
   sbom-generate.sh | scan-vulnerabilities.sh | scan-licenses.sh | generate-vex.sh) ;;
   check-ci-hardening.sh | tools-install.sh | verify-image-digest.sh) ;;
+  scan-osv.sh | scan-iac.sh | scan-k8s.sh | scan-malware-heuristic.sh | scan-dast.sh) dir=local/ ;;
   *)
     err "unknown script: $(q "${1-}")"
     usage >&2; exit 2
@@ -104,6 +108,7 @@ export CONFIG_FILE="${work}/config.yaml"
 yq -o=json -I=0 '.' "${CONFIG_FILE}" >"${work}/config.json" 2>/dev/null || bad "cannot read the merged configuration"
 check_services "${work}/config.json"
 check_names "${work}/config.json"
+[[ -z "${dir}" ]] || check_exceptions "${script}" "${work}/config.json"
 
 # policy VARIABLE NAME FILE: export VARIABLE as the caller's file, else the project's infra/security/FILE, else ours.
 policy() {
@@ -160,6 +165,11 @@ if [[ -n "${GRYPE_DB_CACHE_DIR+x}" ]]; then
 else
   export GRYPE_DB_CACHE_DIR="${own}/.tools/cache/grype/db"
 fi
+if [[ -n "${dir}" ]]; then
+  : "${OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=${own}/.tools/cache/osv}" "${KS_CACHE_DIR=${own}/.tools/cache/kubescape}"
+  for var in OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY KS_CACHE_DIR; do [[ -n "${!var}" ]] || bad "${var} is set but empty"; done
+  export OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY KS_CACHE_DIR
+fi
 
 check_sourced "${script}" "$@"
 check_results "${script}" "$@"
@@ -188,7 +198,7 @@ for sig in HUP INT QUIT TERM; do
   trap "forward ${sig}" "${sig}"
 done
 set -m
-bash "${sec}/${script}" "$@" <&0 &
+bash "${sec}/${dir}${script}" "$@" <&0 &
 child=$!
 set +m
 [[ -z "${pending}" ]] || forward "${pending}" # it came before the child was recorded
