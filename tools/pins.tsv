@@ -7,3 +7,6 @@
 mise	2026.12.9	linux-amd64	https://github.com/jdx/mise/releases/download/v2026.12.9/mise-v2026.12.9-linux-x64	36e459756b4bbd30597f8218d87accd675a1ce41fc3494d9e7bb751966cf0d03
 mise	2026.12.9	darwin-arm64	https://github.com/jdx/mise/releases/download/v2026.12.9/mise-v2026.12.9-macos-arm64	39cca66e14c44bdb6611dad32b44ae8c8dfd1c35302998af969c325118d08acd
 python	3.13	any	uv:python	-
+# Data, not a tool: the Kubernetes OpenAPI spec that scripts/ci/kubeconform.sh makes its schemas from (the oldest
+# Kubernetes a chart may ask for). Hashed on download; a changed file is refused.
+k8s-openapi	1.34.13	any	https://raw.githubusercontent.com/kubernetes/kubernetes/v1.34.13/api/openapi-spec/swagger.json	d3b0cdc2fda15c753206d25ab459dc7c12df64e2fd652b6809687471ea751c37

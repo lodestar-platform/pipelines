@@ -7,6 +7,7 @@
 # 2. The tools of mise.toml: `mise install --locked` from mise.lock, checked as a tree (scripts/safe_extract.py),
 #    then linked into .tools/bin.
 # 3. Python (tools/pins.tsv) through uv, and a venv with tools/requirements/dev.txt, installed with --require-hashes.
+# 4. The data file of tools/pins.tsv (k8s-openapi), checked against its sha256, into .tools/opt.
 # Env (used by the tests): PINS, TOOLS_DIR, TOOLS_PROTO (curl --proto, default =https).
 # Exit codes: 0 done, 1 an error, 2 misuse; curl's own status when a download fails.
 #
@@ -31,6 +32,10 @@ MISE_TOOLS=(
   "aqua:hadolint/hadolint hadolint"
   "github:sbdchd/squawk squawk"
   "github:oasdiff/oasdiff oasdiff"
+  "aqua:helm/helm helm"
+  "aqua:yannh/kubeconform kubeconform"
+  "github:prometheus/prometheus promtool"
+  "node node"
 )
 TMP=""
 
@@ -74,8 +79,33 @@ pin() { # name platform column
   awk -F'\t' -v n="$1" -v p="$2" -v c="$3" '!/^#/ && $1==n && $3==p {print $c; exit}' "${PINS}"
 }
 
+# download URL SHA256 NAME: into ${TMP}/NAME; another checksum ends the run.
+download() {
+  local got
+  TMP="${TMP:-$(mktemp -d)}"
+  curl -fsSL --retry 3 --retry-connrefused --connect-timeout 15 --max-time 300 \
+    --proto "${TOOLS_PROTO:-=https}" --proto-redir =https -o "${TMP}/$3" "$1"
+  got="$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "${TMP}/$3"; else shasum -a 256 "${TMP}/$3"; fi)"
+  [[ "${got%% *}" == "$2" ]] || die "$3: checksum mismatch: expected $2, got ${got%% *}; refusing to install"
+}
+
+install_data() {
+  local version url sha
+  version="$(pin k8s-openapi any 2)"
+  url="$(pin k8s-openapi any 4)"
+  sha="$(pin k8s-openapi any 5)"
+  [[ -n "${url}" && "${sha}" =~ ^[0-9a-f]{64}$ ]] || die "k8s-openapi: no pin with a sha256 in ${PINS}"
+  echo "==> k8s-openapi ${version} (data)"
+  if [[ "${dry_run}" == true ]]; then
+    return
+  fi
+  download "${url}" "${sha}" k8s-openapi
+  mkdir -p "${TOOLS_DIR}/opt/k8s-openapi-${version}"
+  mv "${TMP}/k8s-openapi" "${TOOLS_DIR}/opt/k8s-openapi-${version}/k8s-openapi"
+}
+
 install_mise() {
-  local url sha got
+  local url sha
   url="$(pin mise "${platform}" 4)"
   sha="$(pin mise "${platform}" 5)"
   [[ -n "${url}" && "${sha}" =~ ^[0-9a-f]{64}$ ]] || die "mise: no pin with a sha256 for ${platform} in ${PINS}"
@@ -83,11 +113,7 @@ install_mise() {
   if [[ "${dry_run}" == true ]]; then
     return
   fi
-  TMP="$(mktemp -d)"
-  curl -fsSL --retry 3 --retry-connrefused --connect-timeout 15 --max-time 300 \
-    --proto "${TOOLS_PROTO:-=https}" --proto-redir =https -o "${TMP}/mise" "${url}"
-  got="$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "${TMP}/mise"; else shasum -a 256 "${TMP}/mise"; fi)"
-  [[ "${got%% *}" == "${sha}" ]] || die "mise: checksum mismatch: expected ${sha}, got ${got%% *}; refusing to install"
+  download "${url}" "${sha}" mise
   mkdir -p "${TOOLS_DIR}/bin"
   chmod +x "${TMP}/mise"
   mv "${TMP}/mise" "${TOOLS_DIR}/bin/mise"
@@ -143,4 +169,5 @@ install_python() {
 install_mise
 install_tools
 install_python
+install_data
 if [[ "${dry_run}" == true ]]; then echo "dry-run: nothing was installed"; else echo "done: tools in ${TOOLS_DIR}"; fi

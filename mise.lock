@@ -210,3 +210,61 @@ url_api = "https://api.github.com/repos/sbdchd/squawk/releases/assets/843985906"
 checksum = "sha256:7bf59e81ba20e523cf31bfad4cb2664fec300456bf9014b35cba6d49e5d5c5aa"
 url = "https://github.com/sbdchd/squawk/releases/download/v2.75.0/squawk-darwin-arm64"
 url_api = "https://api.github.com/repos/sbdchd/squawk/releases/assets/843986732"
+
+[[tools."aqua:helm/helm"]]
+version = "4.3.3"
+backend = "aqua:helm/helm"
+specifiers = ["4.3.3"]
+
+[tools."aqua:helm/helm"."platforms.linux-x64"]
+checksum = "sha256:6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656"
+url = "https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz"
+
+[tools."aqua:helm/helm"."platforms.macos-arm64"]
+checksum = "sha256:f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462"
+url = "https://get.helm.sh/helm-v4.3.3-darwin-arm64.tar.gz"
+
+[[tools."aqua:yannh/kubeconform"]]
+version = "0.8.0"
+backend = "aqua:yannh/kubeconform"
+specifiers = ["0.8.0"]
+
+[tools."aqua:yannh/kubeconform"."platforms.linux-x64"]
+checksum = "sha256:9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883"
+url = "https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/yannh/kubeconform/releases/assets/438612666"
+
+[tools."aqua:yannh/kubeconform"."platforms.macos-arm64"]
+checksum = "sha256:f84f4dfbebf4a6b0b230385fa065a39ea35e02608c2b50d025dcf64775a69d67"
+url = "https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/yannh/kubeconform/releases/assets/438612680"
+
+[[tools."github:prometheus/prometheus"]]
+version = "3.17.0"
+backend = "github:prometheus/prometheus"
+specifiers = ["3.17.0"]
+
+[tools."github:prometheus/prometheus"."platforms.linux-x64"]
+checksum = "sha256:9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427"
+url = "https://github.com/prometheus/prometheus/releases/download/v3.17.0/prometheus-3.17.0.linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/prometheus/prometheus/releases/assets/864535135"
+provenance = "github-attestations"
+
+[tools."github:prometheus/prometheus"."platforms.macos-arm64"]
+checksum = "sha256:9b104a44c145964e774e03a846a81a7021afc2647410a8d486119ca72e8523df"
+url = "https://github.com/prometheus/prometheus/releases/download/v3.17.0/prometheus-3.17.0.darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/prometheus/prometheus/releases/assets/864532680"
+provenance = "github-attestations"
+
+[[tools.node]]
+version = "26.13.1"
+backend = "core:node"
+specifiers = ["26.13.1"]
+
+[tools.node."platforms.linux-x64"]
+checksum = "sha256:518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778"
+url = "https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.gz"
+
+[tools.node."platforms.macos-arm64"]
+checksum = "sha256:aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735"
+url = "https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-arm64.tar.gz"

@@ -556,3 +556,18 @@ def test_f_an_unclosed_expression_is_refused(tmp_path, script):
 )
 def test_f_the_allowed_values_pass(tmp_path, expression):
     passed(one(tmp_path, run_of(f"echo ${{{{ {expression} }}}} ${{{{ github.sha }}}}")))
+
+
+@pytest.mark.parametrize(
+    ("body", "rule"),
+    [
+        ("- uses: actions/cache@v6", "a"),
+        ("- uses: lodestar-platform/pipelines/.github/actions/x@" + SHA + " # v1.0.0", "c"),
+        ("- shell: bash\n  run: git clone https://github.com/lodestar-platform/pipelines", "c"),
+    ],
+)
+def test_a_composite_action_is_checked_too(tmp_path, body, rule):
+    lines = "".join(f"    {line}\n" for line in body.splitlines())
+    action = "name: x\nruns:\n  using: composite\n  steps:\n" + lines
+    result = check(tmp_path, {"actions/x/action.yml": action})
+    refused(result, rule)

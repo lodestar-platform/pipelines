@@ -21,7 +21,7 @@ setup() {
   unset PINS
   run bash "${script}" --dry-run install
   [ "${status}" -eq 0 ]
-  for tool in uv actionlint zizmor gitleaks shellcheck shfmt bats jq yq cosign hadolint squawk oasdiff; do
+  for tool in uv actionlint zizmor gitleaks shellcheck shfmt bats jq yq cosign hadolint squawk oasdiff helm kubeconform promtool node k8s-openapi; do
     [[ "${output}" == *"${tool}"* ]]
   done
   [[ "${output}" == *"--require-hashes"* ]]

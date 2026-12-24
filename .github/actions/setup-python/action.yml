@@ -1,0 +1,56 @@
+name: Set up Python
+description: >-
+  Install Python, the pinned uv (mise.toml) and the backend from uv.lock with the dev group, with the uv
+  cache dir keyed on uv.lock. A stale uv.lock fails the job. The environment is .venv (callers use .venv/bin/<tool>, or make, which does).
+  Inputs python-version (default 3.13) and project-root (default .): the folder that holds
+  mise.toml, scripts/tools.sh and uv.lock. No outputs.
+inputs:
+  python-version:
+    description: Python version to install.
+    default: "3.13"
+  project-root:
+    description: The folder of the project, relative to the workspace; for a project below the repository root.
+    default: "."
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+        allow-prereleases: true
+    # uv is pinned and checksum-verified by scripts/tools.sh, the same way as every other tool.
+    - name: Install the pinned uv
+      shell: bash
+      working-directory: ${{ inputs.project-root }}
+      run: |
+        scripts/tools.sh install uv
+    # Restored everywhere, saved only from a push to main (never from a pull request or a tag).
+    - id: uv-cache
+      shell: bash
+      working-directory: ${{ inputs.project-root }}
+      run: echo "dir=$(.tools/bin/uv cache dir)" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.uv-cache.outputs.dir }}
+        key: uv-${{ runner.os }}-${{ inputs.python-version }}-${{ hashFiles(format('{0}/uv.lock', inputs.project-root)) }}
+    # The setup-python interpreter is the one uv uses; it never downloads another.
+    - name: Check the lock, then install the locked backend
+      shell: bash
+      working-directory: ${{ inputs.project-root }}
+      env:
+        UV_PYTHON_DOWNLOADS: never
+      run: |
+        python_bin="$(command -v python)"
+        .tools/bin/uv lock --check --python "$python_bin"
+        .tools/bin/uv sync --locked --python "$python_bin"
+    - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      name: Prune the uv cache
+      shell: bash
+      working-directory: ${{ inputs.project-root }}
+      run: .tools/bin/uv cache prune --ci
+    - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.uv-cache.outputs.dir }}
+        key: ${{ steps.restore.outputs.cache-primary-key }}

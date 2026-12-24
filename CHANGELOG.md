@@ -14,3 +14,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   (`scripts/gate_planner.py`) and the final check (`scripts/final_check.py`). See `docs/gates.md`.
 - The first gate scripts (`scripts/ci/`): hadolint, squawk, oasdiff, the secret template check and the Lighthouse
   budget check, each for the project in `PROJECT_ROOT`, with hadolint, squawk and oasdiff pinned.
+- The setup actions `setup-python` and `setup-node`, for a project at the repository root or below it.
+- The retry helper and the chart gate (`scripts/ci/`): render floor, rule tests, kubeconform and its schema
+  generator, and the pnpm version check, with helm, kubeconform, promtool, Node and the Kubernetes OpenAPI spec pinned.
+- Settings of the chart gate (manifest folders, Kubernetes version, chart flags, release, namespace, bootstrap
+  environment); it refuses an input without a resource, and the pinned pnpm never switches to another version.
