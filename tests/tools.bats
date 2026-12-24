@@ -53,3 +53,21 @@ setup() {
     grep -q -- "--python ${TOOLS_DIR}/venv-${tool}/bin/python --require-hashes --no-deps -r .*/tools/requirements/${tool}.txt" "${TOOLS_DIR}/uv.log"
   done
 }
+
+@test "kubescape gets its framework files by hash; another content is refused" {
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  # shellcheck disable=SC2016 # the stand-in expands it
+  printf '%s\n' '#!/usr/bin/env bash' 'while [ "$#" -gt 0 ]; do [ "$1" != -o ] || printf data >"$2"; shift; done' >"${BATS_TEST_TMPDIR}/bin/curl"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/curl"
+  export PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" PINS="${BATS_TEST_TMPDIR}/kubescape.tsv"
+  sum="$(printf data | sha256sum | cut -d' ' -f1)"
+  for name in nsa mitre inputs; do printf 'kubescape-%s\tv1\tany\thttps://h.example/%s\t%s\n' "${name}" "${name}" "${sum}"; done >"${PINS}"
+  run bash "${script}" kubescape
+  [ "${status}" -eq 0 ]
+  for name in nsa mitre inputs; do [ "$(cat "${TOOLS_DIR}/opt/kubescape-${name}-v1/kubescape-${name}")" = data ]; done
+  rm -r "${TOOLS_DIR:?}/opt"
+  sed -i "s/${sum}/${sum//[0-9]/0}/" "${PINS}"
+  run bash "${script}" kubescape
+  [ "${status}" -ne 0 ]
+  [ ! -e "${TOOLS_DIR}/opt/kubescape-nsa-v1/kubescape-nsa" ]
+}

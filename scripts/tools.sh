@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the pinned toolchain into ./.tools (never system-wide, never through a piped installer).
 #
-# Usage: scripts/tools.sh [--dry-run] install|checkov|guarddog
+# Usage: scripts/tools.sh [--dry-run] install|checkov|guarddog|kubescape
 #
 # install:
 # 1. mise, from tools/pins.tsv: downloaded, then checked against its sha256.
@@ -11,6 +11,8 @@
 # 4. The data file of tools/pins.tsv (k8s-openapi), checked against its sha256, into .tools/opt.
 # checkov, guarddog: that scanner, after install: a venv of its own from tools/requirements/<name>.txt (--require-hashes),
 #    linked into .tools/bin.
+# kubescape: the framework files that scan-k8s.sh uses (tools/pins.tsv), checked against their sha256, into .tools/opt.
+#    The program itself comes from infra/security/tools-install.sh.
 # Env (used by the tests): PINS, TOOLS_DIR, TOOLS_PROTO (curl --proto, default =https).
 # Exit codes: 0 done, 1 an error, 2 misuse; curl's own status when a download fails.
 #
@@ -55,9 +57,9 @@ if [[ "${1:-}" == --dry-run ]]; then
   shift
 fi
 case "$#:${1:-}" in
-  1:install | 1:checkov | 1:guarddog) ;;
+  1:install | 1:checkov | 1:guarddog | 1:kubescape) ;;
   *)
-    echo "usage: tools.sh [--dry-run] install|checkov|guarddog" >&2
+    echo "usage: tools.sh [--dry-run] install|checkov|guarddog|kubescape" >&2
     exit 2
     ;;
 esac
@@ -95,19 +97,19 @@ download() {
   [[ "${got%% *}" == "$2" ]] || die "$3: checksum mismatch: expected $2, got ${got%% *}; refusing to install"
 }
 
-install_data() {
+install_data() { # NAME
   local version url sha
-  version="$(pin k8s-openapi any 2)"
-  url="$(pin k8s-openapi any 4)"
-  sha="$(pin k8s-openapi any 5)"
-  [[ -n "${url}" && "${sha}" =~ ^[0-9a-f]{64}$ ]] || die "k8s-openapi: no pin with a sha256 in ${PINS}"
-  echo "==> k8s-openapi ${version} (data)"
+  version="$(pin "$1" any 2)"
+  url="$(pin "$1" any 4)"
+  sha="$(pin "$1" any 5)"
+  [[ -n "${url}" && "${sha}" =~ ^[0-9a-f]{64}$ ]] || die "$1: no pin with a sha256 in ${PINS}"
+  echo "==> $1 ${version} (data)"
   if [[ "${dry_run}" == true ]]; then
     return
   fi
-  download "${url}" "${sha}" k8s-openapi
-  mkdir -p "${TOOLS_DIR}/opt/k8s-openapi-${version}"
-  mv "${TMP}/k8s-openapi" "${TOOLS_DIR}/opt/k8s-openapi-${version}/k8s-openapi"
+  download "${url}" "${sha}" "$1"
+  mkdir -p "${TOOLS_DIR}/opt/$1-${version}"
+  mv "${TMP}/$1" "${TOOLS_DIR}/opt/$1-${version}/$1"
 }
 
 install_mise() {
@@ -176,7 +178,9 @@ if [[ "$1" == install ]]; then
   install_mise
   install_tools
   install_python "${TOOLS_DIR}/venv" tools/requirements/dev.txt
-  install_data
+  install_data k8s-openapi
+elif [[ "$1" == kubescape ]]; then
+  for name in nsa mitre inputs; do install_data "kubescape-${name}"; done
 else
   [[ "${dry_run}" == true || -x "${TOOLS_DIR}/bin/uv" ]] || die "$1 needs uv: run make tools first"
   install_python "${TOOLS_DIR}/venv-$1" "tools/requirements/$1.txt"

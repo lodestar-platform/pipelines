@@ -93,6 +93,27 @@ def test_renovate_updates_every_pin_of_the_scanner_configuration():
     assert {name.rsplit("/", 1)[-1] for name in found} >= set(pins)
 
 
+def test_the_framework_files_of_kubescape_are_one_release_that_renovate_sees():
+    text = (ROOT / "tools/pins.tsv").read_text()
+    rows = [line.split("\t") for line in text.splitlines() if line.startswith("kubescape-")]
+    assert sorted(row[0] for row in rows) == [
+        "kubescape-inputs",
+        "kubescape-mitre",
+        "kubescape-nsa",
+    ]
+    assert len({row[1] for row in rows}) == 1
+    assert all(f"/download/{row[1]}/" in row[3] for row in rows)
+    found = [
+        match["depName"]
+        for manager in json.loads((ROOT / "renovate.json").read_text())["customManagers"]
+        if any("pins" in pattern for pattern in manager["managerFilePatterns"])
+        for expression in manager["matchStrings"]
+        for match in re.finditer(expression.replace("(?<", "(?P<"), text)
+        if "depName" in match.groupdict()
+    ]
+    assert found.count("kubescape/regolibrary") == 3
+
+
 @pytest.mark.parametrize("tool", ["checkov", "guarddog"])
 def test_the_lock_file_of_a_python_scanner_has_the_pinned_version_and_hashes(tool):
     pinned = yaml.safe_load((ROOT / "infra/security/config.yaml").read_text())["tools_pip"][tool]
