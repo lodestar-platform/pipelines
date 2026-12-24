@@ -205,7 +205,8 @@ that did not happen, or not completely, never passes.
 - OSV: a lockfile that it cannot read, and a link with the name of a lockfile
 - Checkov: files that it drops, `.tofu` and `.tf.json` files, `.tf` files with a resource when it wrote no Terraform
   result (it also writes none when it has no check for any of the resources), and in a hidden folder Terraform files,
-  templates and every YAML or JSON file with `apiVersion` and `kind`, or that does not parse
+  templates and every YAML or JSON file with `apiVersion` and `kind`, or that does not parse (a
+  `devcontainer.json` with comments too: name it under `exceptions.checkov_paths`)
 - Kubescape: files that it cannot read, a chart or a nested kustomization that does not render
 - GuardDog: a package that is not from the registry, and every setting in a manifest that could bring in another one
 
