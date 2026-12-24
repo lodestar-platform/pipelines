@@ -31,6 +31,7 @@ setup() {
   export PROJECT_ROOT="${P}"
   unset CONFIG_FILE GRANT_CONFIG GRYPE_CONFIG VEX_NOT_AFFECTED_LIST PROBE_YQ PROBE_RC
   unset SYFT_CONFIG GRYPE_DB_CACHE_DIR SCAN_ENV_PATH DIGEST_ENV DRY_RUN
+  unset GITHUB_ACTIONS # a runner sets it, and run.sh is stricter there; a test that means it sets it
   cd "${BATS_TEST_TMPDIR}/elsewhere" || return 1
 }
 
