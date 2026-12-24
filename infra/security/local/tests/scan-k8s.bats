@@ -6,6 +6,8 @@
 # -----------------------------------------------------------------------------
 # shellcheck disable=SC2030,SC2031  # each test is its own subshell; the helpers read what `run` set
 
+bats_require_minimum_version 1.5.0
+
 setup() {
   export SCAN_ADVISORY=1 # findings exit 0; without it they exit 1, see the end of this file
   SCRIPT="$(dirname "${BATS_TEST_DIRNAME}")/scan-k8s.sh"
@@ -499,7 +501,7 @@ EOF
   mkdir -p "${farm}"
   for f in /usr/bin/*; do [ "${f##*/}" = jq ] || ln -sf "${f}" "${farm}/${f##*/}"; done
   ln -sf "$(command -v yq)" "${farm}/yq"
-  PATH="${farm}" run /usr/bin/env PROJECT_ROOT="${root}" /usr/bin/bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  PATH="${farm}" run -127 /usr/bin/env PROJECT_ROOT="${root}" /usr/bin/bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "${status}" -ne 0 ]
   [[ "${output}" == *"jq is not installed"* ]]
   # parsed with the real jq, from outside the farm

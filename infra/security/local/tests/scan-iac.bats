@@ -17,6 +17,8 @@
 # -----------------------------------------------------------------------------
 # shellcheck disable=SC2030,SC2031
 
+bats_require_minimum_version 1.5.0
+
 setup() {
   export SCAN_ADVISORY=1 # findings exit 0; without it they exit 1, see the end of this file
   SCRIPT="$(dirname "${BATS_TEST_DIRNAME}")/scan-iac.sh"
@@ -1889,7 +1891,7 @@ ${GOODYAML}"
   [ "$(jq -r .status "${BATS_TEST_TMPDIR}/out/iac/report.json")" = RED ]
   mkdir "${BATS_TEST_TMPDIR}/few"
   for t in bash env dirname basename date mktemp rm mkdir cat jq yq python3; do ln -s "$(command -v "${t}")" "${BATS_TEST_TMPDIR}/few/${t}"; done
-  PATH="${BATS_TEST_TMPDIR}/few" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  PATH="${BATS_TEST_TMPDIR}/few" PROJECT_ROOT="${root}" run -127 bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
   [ "${status}" -eq 127 ]
   [[ "${output}" == *"checkov is not installed"* ]]
 }
