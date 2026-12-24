@@ -4,3 +4,6 @@ N1 scripts/ci/*.py:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
 N1 scripts/ci/*.mjs:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
 N1 .github/actions/setup-node/action.yml:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
 N1 infra/security/run.sh:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
+N1 scripts/release/*.sh:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
+N1 infra/security/local/*.sh:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
+N1 .github/scripts/*.py:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
