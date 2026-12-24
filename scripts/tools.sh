@@ -165,7 +165,7 @@ install_python() { # VENV REQUIREMENTS
   if [[ "${dry_run}" == true ]]; then
     return
   fi
-  "${TOOLS_DIR}/bin/uv" python install "${version}"
+  "${TOOLS_DIR}/bin/uv" python install --no-bin "${version}"
   rm -rf "${venv}"
   "${TOOLS_DIR}/bin/uv" venv --quiet --managed-python --python "${version}" "${venv}"
   "${TOOLS_DIR}/bin/uv" pip install --quiet --python "${venv}/bin/python" --require-hashes --no-deps \

@@ -48,6 +48,8 @@ setup() {
     run bash "${script}" "${tool}"
     [ "${status}" -eq 0 ]
     [ "$(readlink "${TOOLS_DIR}/bin/${tool}")" = "${TOOLS_DIR}/venv-${tool}/bin/${tool}" ]
+    # without --no-bin uv links python3.x into ~/.local/bin
+    grep -q -- "^python install --no-bin [0-9]" "${TOOLS_DIR}/uv.log"
     grep -q -- "--python ${TOOLS_DIR}/venv-${tool}/bin/python --require-hashes --no-deps -r .*/tools/requirements/${tool}.txt" "${TOOLS_DIR}/uv.log"
   done
 }
