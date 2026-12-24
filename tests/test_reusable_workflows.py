@@ -1,0 +1,328 @@
+"""reusable-ci and the workflows it calls: gates, inputs, reports and permissions."""
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
+ACTIONS = ROOT / ".github" / "actions"
+CALLED = {"backend": "reusable-backend.yml", "pr-title": "reusable-pr-title.yml"}
+SETTINGS = {
+    "python-version": "3.13",
+    "python-versions": '["3.12", "3.13"]',
+    "advisory-python-versions": '["3.14"]',
+    "unit-tools": "helm4 helm-unittest yq jq node promtool crd-sources",
+    "coverage-floor": 85,
+}
+GATES = [g["id"] for g in yaml.safe_load((ROOT / "policy/gates.yaml").read_text())["gates"]]
+
+
+def load(name: str) -> dict:
+    data = yaml.safe_load((WORKFLOWS / name).read_text())
+    data["on"] = data.pop(True)  # YAML 1.1 reads the key `on` as true
+    return data
+
+
+CI = load("reusable-ci.yml")
+BACKEND = load("reusable-backend.yml")
+
+
+def steps(job: dict) -> list:
+    return job.get("steps", [])
+
+
+def check_step() -> dict:
+    (step,) = [s for s in steps(CI["jobs"]["ci-ok"]) if "check-gates" in s.get("uses", "")]
+    return step
+
+
+def job_map() -> dict:
+    return json.loads(check_step()["with"]["jobs"])
+
+
+def gates_of_inputs(workflow: str) -> list[str]:
+    inputs = load(workflow)["on"]["workflow_call"]["inputs"]
+    named = [n.removeprefix("required-") for n in inputs if n.startswith("required")]
+    return (
+        [workflow.removeprefix("reusable-").removesuffix(".yml")]
+        if named == ["required"]
+        else named
+    )
+
+
+def report_step(workflow: str) -> dict:
+    (step,) = steps(load(workflow)["jobs"]["report"])
+    return step
+
+
+def test_ci_ok_is_the_last_job_and_always_runs():
+    job = CI["jobs"]["ci-ok"]
+    assert job["name"] == "CI OK" and job["if"] == "always()"
+    assert sorted(job["needs"]) == sorted(set(CI["jobs"]) - {"ci-ok"})
+    assert check_step()["with"]["needs"] == "${{ toJSON(needs) }}"
+    assert check_step()["with"]["plan"] == "${{ needs.plan.outputs.plan }}"
+    assert set(job_map()) == set(job["needs"]) and job_map()["plan"] == []
+
+
+@pytest.mark.parametrize("call", list(CALLED))
+def test_the_job_map_the_inputs_and_the_report_name_the_same_gates(call):
+    gates = gates_of_inputs(CALLED[call])
+    assert sorted(job_map()[call]) == sorted(gates) and set(gates) <= set(GATES)
+    assert sorted(json.loads(report_step(CALLED[call])["with"]["gates"])) == sorted(gates)
+
+
+@pytest.mark.parametrize("call", list(CALLED))
+def test_a_call_takes_each_mode_from_the_plan_and_runs_unless_all_are_off(call):
+    job = CI["jobs"][call]
+    assert job["uses"] == f"./.github/workflows/{CALLED[call]}" and job["needs"] == ["plan"]
+    plan = "fromJSON(needs.plan.outputs.plan).gates"
+    gates = job_map()[call]
+    prefixed = len(gates) > 1
+    for gate in gates:
+        name = f"required-{gate}" if prefixed else "required"
+        assert job["with"][name] == "${{ " + f"{plan}.{gate}.mode == 'required'" + " }}"
+    assert job["if"].split(" || ") == [f"{plan}.{g}.mode != 'off'" for g in gates]
+    modes = {name for name in job["with"] if name.startswith("required")}
+    assert len(modes) == len(gates)
+
+
+@pytest.mark.parametrize("call", list(CALLED))
+def test_each_called_workflow_ends_with_a_report_of_all_its_jobs(call):
+    workflow = load(CALLED[call])
+    jobs = workflow["jobs"]
+    report = jobs["report"]
+    assert report["if"] == "always()"
+    listed = json.loads(report_step(CALLED[call])["with"]["gates"])
+    used = {job for names in listed.values() for job in names}
+    assert set(report["needs"]) == used == set(jobs) - {"report", "unit-advisory"}
+    assert report_step(CALLED[call])["with"]["needs"] == "${{ toJSON(needs) }}"
+    assert report["outputs"] == {"report": "${{ steps.report.outputs.report }}"}
+    outputs = workflow["on"]["workflow_call"]["outputs"]
+    assert outputs["report"]["value"] == "${{ jobs.report.outputs.report }}"
+
+
+@pytest.mark.parametrize("call", list(CALLED))
+def test_every_gate_job_says_when_it_failed_and_follows_its_gate_s_mode(call):
+    workflow = load(CALLED[call])
+    listed = json.loads(report_step(CALLED[call])["with"]["gates"])
+    inputs = workflow["on"]["workflow_call"]["inputs"]
+    for gate, names in listed.items():
+        name = f"required-{gate}" if "required" not in inputs else "required"
+        for job in (workflow["jobs"][n] for n in names if n != "settings"):
+            assert job["continue-on-error"] == "${{ !inputs." + name + " }}"
+            assert job["outputs"]["failed"] == "${{ steps.result.outputs.failed }}"
+            last = steps(job)[-1]
+            assert last["id"] == "result" and last["if"] == "always() && job.status != 'success'"
+            assert last["run"] == 'echo "failed=true" >> "$GITHUB_OUTPUT"'
+
+
+def test_the_advisory_versions_never_fail_and_never_count():
+    job = BACKEND["jobs"]["unit-advisory"]
+    assert "continue-on-error" not in job
+    assert job["if"] == "needs.settings.outputs.advisory-python-versions != '[]'"
+    (run,) = [s for s in steps(job) if "run-unit-tests" in s.get("uses", "")]
+    assert run["with"]["advisory"] == "true"
+    (run,) = [s for s in steps(BACKEND["jobs"]["unit"]) if "run-unit-tests" in s.get("uses", "")]
+    assert run["with"]["advisory"] == "false"
+
+
+def test_no_backend_job_uses_a_setting_before_it_is_checked():
+    for name, job in BACKEND["jobs"].items():
+        if name in ("settings", "report"):
+            continue
+        assert "settings" in job["needs"], name
+        for found in re.findall(r"inputs\.([\w-]+)", json.dumps(job)):
+            assert found.startswith("required-"), (name, found)
+
+
+def test_the_settings_have_today_s_defaults_in_both_workflows():
+    for workflow in (CI, BACKEND):
+        inputs = workflow["on"]["workflow_call"]["inputs"]
+        found = {n: s["default"] for n, s in inputs.items() if not n.startswith("required")}
+        assert found == SETTINGS
+    assert CI["jobs"]["backend"]["with"].items() >= {
+        (name, "${{ inputs." + name + " }}") for name in SETTINGS
+    }
+
+
+def test_no_input_names_a_ref_a_script_or_a_mode_of_the_plan():
+    assert set(CI["on"]["workflow_call"]["inputs"]) == set(SETTINGS)
+
+
+def test_the_planning_job_reads_the_whole_history_without_credentials():
+    checkout, plan = steps(CI["jobs"]["plan"])
+    assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
+    assert plan["uses"] == "$/.github/actions/plan-gates"
+
+
+def grants(workflow: str) -> dict[str, str]:
+    """The most each scope is asked for by any job of the workflow or of one it calls."""
+    order = ["none", "read", "write"]
+    found: dict[str, str] = {}
+    for job in load(workflow)["jobs"].values():
+        wanted = dict(job.get("permissions", {}))
+        if "uses" in job:
+            inner = grants(job["uses"].rsplit("/", 1)[1])
+            # A called job cannot get more than the calling job grants.
+            for scope, level in inner.items():
+                assert order.index(wanted.get(scope, "none")) >= order.index(level), (
+                    workflow,
+                    scope,
+                )
+        for scope, level in wanted.items():
+            found[scope] = max(level, found.get(scope, "none"), key=order.index)
+    return found
+
+
+def example() -> dict:
+    text = (ROOT / "docs/README.md").read_text()
+    blocks = re.findall(r"```yaml\n(.*?)```", text, re.S)
+    (block,) = [b for b in blocks if "reusable-ci.yml@" in b]
+    data = yaml.safe_load(block)
+    data["on"] = data.pop(True)
+    return data
+
+
+def test_the_example_caller_grants_exactly_what_the_called_jobs_ask_for():
+    caller = example()
+    assert set(caller) == {"name", "on", "permissions", "concurrency", "jobs"}
+    assert caller["permissions"] == {}
+    ((name, job),) = caller["jobs"].items()
+    assert name == "ci" and set(job) == {"permissions", "uses"}
+    assert job["permissions"] == grants("reusable-ci.yml")
+    assert {"opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"} <= set(
+        caller["on"]["pull_request"]["types"]
+    )
+
+
+def action(name: str) -> list:
+    return yaml.safe_load((ACTIONS / name / "action.yml").read_text())["runs"]["steps"]
+
+
+@pytest.mark.parametrize(
+    ("name", "script"),
+    [
+        ("plan-gates", "scripts/plan_run.py"),
+        ("check-gates", "scripts/final_check.py"),
+        ("report-gates", "scripts/gate_report.py"),
+        ("check-settings", "scripts/backend_settings.py"),
+        ("check-pr-title", "scripts/ci/pr-title.sh"),
+        ("lint-migrations", "scripts/ci/squawk.sh"),
+    ],
+)
+def test_an_action_runs_the_script_of_its_own_commit(name, script):
+    text = json.dumps(action(name))
+    assert "${{ github.action_path }}/../../.." in text
+    assert script in text and (ROOT / script).is_file()
+    for step in action(name):
+        assert "${{" not in step.get("run", "")
+
+
+@pytest.mark.parametrize(("code", "expected"), [("success", 0), ("failure", 1)])
+def test_the_final_check_step_ends_with_the_check_s_status(tmp_path, code, expected):
+    (step,) = [s for s in action("check-gates") if "final_check.py" in s.get("run", "")]
+    venv = tmp_path / "gate-venv" / "bin"
+    venv.mkdir(parents=True)
+    # A link would lose the venv and its PyYAML.
+    (venv / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (venv / "python").chmod(0o755)
+    gates = {g: {"mode": "off", "reason": "x"} for g in GATES}
+    for gate in ("secret-scan", "workflow-hardening", "signed-images"):
+        gates[gate]["mode"] = "off" if gate == "signed-images" else "required"
+    gates["signed-images"]["reason"] = "no-images"
+    plan = {
+        "profile": "standard",
+        "context": "main",
+        "gates": gates,
+        "settings": {},
+        "overrides": [],
+    }
+    jobs = {"a": ["secret-scan", "workflow-hardening"]}
+    report = {"secret-scan": code, "workflow-hardening": "success"}
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "OWN": str(ROOT),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "PLAN": json.dumps(plan),
+        "NEEDS": json.dumps(
+            {"a": {"result": "success", "outputs": {"report": json.dumps(report)}}}
+        ),
+        "JOBS": json.dumps(jobs),
+    }
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == expected, done.stdout + done.stderr
+    assert "secret-scan" in (tmp_path / "summary").read_text() or code == "success"
+
+
+@pytest.mark.parametrize(
+    ("status", "advisory", "code"), [(0, "true", 0), (1, "true", 0), (1, "false", 1)]
+)
+def test_the_unit_test_step_fails_unless_advisory(tmp_path, status, advisory, code):
+    (step,) = [s for s in action("run-unit-tests") if s.get("id") == "tests"]
+    for name, text in (("bin/make", f"exit {status}"), (".venv/bin/coverage", 'echo "$@" >cov')):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{text}\n")
+        path.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}/bin:/usr/bin:/bin",
+        "ADVISORY": advisory,
+        "FLOOR": "90",
+        "VERSION": "3.14",
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == code, done.stdout + done.stderr
+    assert ("::warning" in done.stdout) is (status == 1 and advisory == "true")
+    if status == 0:
+        assert (tmp_path / "cov").read_text() == "report --fail-under=90\n"
+
+
+def test_the_coverage_floor_alone_fails_the_tests(tmp_path):
+    (step,) = [s for s in action("run-unit-tests") if s.get("id") == "tests"]
+    for name, text in (("bin/make", "exit 0"), (".venv/bin/coverage", "exit 2")):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{text}\n")
+        path.chmod(0o755)
+    env = {"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "ADVISORY": "false", "FLOOR": "90"}
+    env["GITHUB_OUTPUT"] = str(tmp_path / "out")
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path)
+    assert done.returncode != 0
+
+
+def test_pyyaml_alone_is_the_version_and_hashes_of_the_dev_lock():
+    def rows(name):
+        lines = (ROOT / f"tools/requirements/{name}.txt").read_text().splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("pyyaml=="))
+        end = start + 1
+        while end < len(lines) and lines[end].startswith("    --hash"):
+            end += 1
+        return lines[start:end]
+
+    assert rows("pyyaml") == rows("dev") and len(rows("pyyaml")) > 1
+    packages = [li for li in (ROOT / "tools/requirements/pyyaml.txt").read_text().splitlines()]
+    assert [li for li in packages if li and li[0] not in " #"] == rows("pyyaml")[:1]
+    renovate = json.loads((ROOT / "renovate.json").read_text())
+    (pattern,) = renovate["pip_requirements"]["managerFilePatterns"]
+    assert re.search(pattern.strip("/"), "tools/requirements/pyyaml.txt")

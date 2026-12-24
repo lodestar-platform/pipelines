@@ -8,6 +8,10 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- The frame of the shared CI: `reusable-ci.yml` plans the gates from the project's base and head, calls the
+  workflows and ends with `CI OK`, which reads a report of each gate from every call. `reusable-backend.yml`
+  (lint, migration lint, unit and integration tests) and `reusable-pr-title.yml`. `check_workflows.py` accepts
+  `continue-on-error` by `inputs.required-<gate id>`, and `tools.sh only` installs single tools.
 - The foundations of the repository: pinned tools (`make tools`), the workflow rules
   (`scripts/check_workflows.py`), CI with one `CI OK` check, and release-please.
 - The gate profiles `lite`, `standard` and `production` (`policy/`), the override file, the gate planner

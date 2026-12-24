@@ -1,0 +1,14 @@
+name: Check the pull request title
+description: >-
+  The title is a Conventional Commit, with `!` under the breaking-change label (scripts/ci/pr-title.sh). It reads
+  the event only: no checkout and no token.
+runs:
+  using: composite
+  steps:
+    - name: Check the title
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        PR_BREAKING: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-change') }}
+      run: bash "$OWN/scripts/ci/pr-title.sh"

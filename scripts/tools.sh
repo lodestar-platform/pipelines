@@ -2,6 +2,7 @@
 # Install the pinned toolchain into ./.tools (never system-wide, never through a piped installer).
 #
 # Usage: scripts/tools.sh [--dry-run] install|checkov|guarddog|kubescape
+#        scripts/tools.sh [--dry-run] only TOOL...  (mise and these of mise.toml, by the first name in MISE_TOOLS)
 #        scripts/tools.sh mise ARG...   (the pinned mise, with the settings below; pins-refresh.sh runs `mise lock`)
 #
 # install:
@@ -59,8 +60,24 @@ if [[ "${1:-}" == --dry-run ]]; then
 fi
 case "$#:${1:-}" in
   1:install | 1:checkov | 1:guarddog | 1:kubescape | *:mise) ;;
+  [2-9]:only | [1-9][0-9]:only)
+    rows=()
+    for name in "${@:2}"; do
+      found=""
+      for row in "${MISE_TOOLS[@]}"; do
+        read -r _ exe _ <<<"${row}"
+        [[ "${exe}" == "${name}" ]] && found="${row}"
+      done
+      [[ -n "${found}" ]] || {
+        echo "tools: no tool ${name} in mise.toml" >&2
+        exit 2
+      }
+      rows+=("${found}")
+    done
+    MISE_TOOLS=("${rows[@]}")
+    ;;
   *)
-    echo "usage: tools.sh [--dry-run] install|checkov|guarddog|kubescape" >&2
+    echo "usage: tools.sh [--dry-run] install|checkov|guarddog|kubescape|only TOOL..." >&2
     exit 2
     ;;
 esac
@@ -183,6 +200,9 @@ elif [[ "$1" == install ]]; then
   install_tools
   install_python "${TOOLS_DIR}/venv" tools/requirements/dev.txt
   install_data k8s-openapi
+elif [[ "$1" == only ]]; then
+  install_mise
+  install_tools
 elif [[ "$1" == kubescape ]]; then
   for name in nsa mitre inputs; do install_data "kubescape-${name}"; done
 else
