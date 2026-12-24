@@ -1,0 +1,2 @@
+# Exceptions from NAMING.md, one per line with its reason (NAMING.md, "How it is enforced").
+N1 scripts/ci/*.sh:PROJECT_ROOT  # another concept than the glossary's repository root: the folder of the project that a shared gate checks, not the script's own repository

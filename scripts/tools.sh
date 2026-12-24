@@ -28,6 +28,9 @@ MISE_TOOLS=(
   "aqua:jqlang/jq jq"
   "aqua:mikefarah/yq yq"
   "aqua:sigstore/cosign cosign"
+  "aqua:hadolint/hadolint hadolint"
+  "github:sbdchd/squawk squawk"
+  "github:oasdiff/oasdiff oasdiff"
 )
 TMP=""
 

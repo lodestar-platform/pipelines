@@ -31,6 +31,9 @@ _.path = [".tools/bin"]
 [tools]
 "aqua:astral-sh/uv" = "0.13.15"
 "aqua:rhysd/actionlint" = "1.7.12"
+"aqua:hadolint/hadolint" = "2.16.1"
+"github:sbdchd/squawk" = "2.75.0"
+"github:oasdiff/oasdiff" = "1.45.0"
 "aqua:zizmorcore/zizmor" = "1.33.1"
 "aqua:gitleaks/gitleaks" = "8.30.1"
 "aqua:koalaman/shellcheck" = "0.12.0"
