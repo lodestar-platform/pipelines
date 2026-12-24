@@ -22,11 +22,13 @@ Reusable GitHub Actions workflows for the platform's repositories. So far it hol
 - **b.** A job that calls a workflow other than `./.github/workflows/<file>`, or a file that is not there.
 - **c.** A `uses:`, `repository:` or shell text that names this repository.
 - **d.** `continue-on-error` other than `${{ !inputs.required }}`, or in a workflow without the input `required`.
-  That input is a boolean, and its default is true when it has one.
+  That input is a boolean that states `default: true` or `required: true`; a default, when present, is true. A
+  composite action may not set `continue-on-error` at all.
 - **e.** A workflow without `permissions: {}` at the top, or a job without its own `permissions` and
   `timeout-minutes`. A job that calls a workflow needs neither.
-- **f.** A value from a caller or a pull request (`github.event.*`, `github.head_ref`, `inputs.*`) written straight
-  into `run:`. Pass it through `env:`.
+- **f.** A value from a caller or a pull request written straight into `run:`: `github.event.*`, `github.head_ref`,
+  `github.base_ref`, `github.ref`, `github.ref_name`, `github.actor`, `github.triggering_actor`, `inputs.*`, or the
+  `github` context by brackets or whole. Pass it through `env:`.
 
 It exits 1 on a problem, and 2 when it finds nothing to read or cannot read a file.
 

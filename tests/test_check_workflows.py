@@ -343,3 +343,63 @@ def test_a_problem_and_an_unreadable_file_is_exit_2(tmp_path):
 
 def test_a_yaml_extension_is_read_too(tmp_path):
     refused(check(tmp_path, {"workflows/t.yaml": step("- uses: a/b@v1")}), "a")
+
+
+# rule d: an omitted input must not make a gate advisory
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "type: boolean",
+        "type: boolean\n        required: false",
+        "type: boolean\n        required: 'true'",
+    ],
+)
+def test_d_a_required_input_that_may_be_false_is_refused(tmp_path, spec):
+    inputs = f"    inputs:\n      required:\n        {spec}\n"
+    refused(one(tmp_path, step("- run: echo", inputs)), "d")
+
+
+def test_d_a_required_input_with_a_true_default_passes(tmp_path):
+    passed(one(tmp_path, step("- run: echo", REQUIRED_INPUT)))
+
+
+def action(extra: str = "") -> str:
+    return (
+        f"name: x\nruns:\n  using: composite\n  steps:\n    - run: echo\n      shell: bash\n{extra}"
+    )
+
+
+@pytest.mark.parametrize("value", ["${{ !inputs.required }}", "true", "false"])
+def test_d_continue_on_error_in_a_composite_action_is_refused(tmp_path, value):
+    text = action(f"      continue-on-error: {value}\n")
+    refused(check(tmp_path, {"actions/x/action.yml": text}), "d")
+
+
+def test_d_a_composite_action_without_continue_on_error_passes(tmp_path):
+    passed(check(tmp_path, {"actions/x/action.yml": action()}))
+
+
+# rule f: more values that a caller or a pull request controls
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "github.ref",
+        "github.ref_name",
+        "github.base_ref",
+        "github.actor",
+        "github.triggering_actor",
+        "GitHub . Ref",
+        "format('{0}', github.ref)",
+        "github['event'].issue.title",
+    ],
+)
+def test_f_a_ref_or_actor_in_run_is_refused(tmp_path, expression):
+    refused(one(tmp_path, step(f"- run: echo ${{{{ {expression} }}}}")), "f")
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["github.ref_type", "github.ref_protected", "github.sha", "github.actor_id"],
+)
+def test_f_a_fixed_value_in_run_passes(tmp_path, expression):
+    passed(one(tmp_path, step(f"- run: echo ${{{{ {expression} }}}}")))

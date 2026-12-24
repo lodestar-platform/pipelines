@@ -7,7 +7,8 @@ Rules (docs/README.md says them in plain words):
   a  a step's `uses:` is a full commit with a `# vX.Y.Z` comment, or starts with `$/`
   b  a job's `uses:` is `./.github/workflows/<file>`, and the file exists
   c  no `uses:`, `repository:` or shell text names this repository
-  d  `continue-on-error` is only `${{ !inputs.required }}`; the input `required` is a true boolean
+  d  `continue-on-error` is only `${{ !inputs.required }}`, and only in a workflow; its input
+     `required` is a boolean that states `default: true` or `required: true`
   e  top-level `permissions: {}`; every job that runs has `permissions` and `timeout-minutes`
   f  values from a caller or a pull request reach a `run:` script through `env:` only
 
@@ -32,7 +33,8 @@ BY_REQUIRED = re.compile(r"\$\{\{\s*!\s*inputs\.required\s*\}\}")
 EXPRESSION = re.compile(r"\$\{\{((?:'(?:[^']|'')*'|[^'])*?)\}\}")
 # What a caller or a pull request controls, and the ways to reach it through the whole context.
 UNSAFE = re.compile(
-    r"\binputs\b|\bgithub\s*(\.\s*(event(?![\w-])|head_ref\b)|\[)|\btojson\s*\(\s*github\s*\)",
+    r"\binputs\b|\btojson\s*\(\s*github\s*\)|\bgithub\s*(\[|\.\s*"
+    r"(event|head_ref|base_ref|ref|ref_name|actor|triggering_actor)(?![\w-]))",
     re.IGNORECASE,
 )
 
@@ -50,6 +52,13 @@ def pairs(node: yaml.Node | None) -> dict[str, yaml.Node]:
 
 def items(node: yaml.Node | None) -> list[yaml.Node]:
     return node.value if isinstance(node, yaml.SequenceNode) else []
+
+
+def is_true(node: yaml.Node | None) -> bool:
+    """A real YAML true, not the text "true"."""
+    return (
+        node is not None and node.tag == "tag:yaml.org,2002:bool" and node.value.lower() == "true"
+    )
 
 
 def text_of(node: yaml.Node | None) -> str:
@@ -127,10 +136,11 @@ class File:
             default = spec.get("default")
             if text_of(spec.get("type")) != "boolean":
                 self.add(node, "d", "the input `required` must be a boolean")
-            if default is not None and not (
-                default.tag == "tag:yaml.org,2002:bool" and default.value.lower() == "true"
-            ):
+            if default is not None and not is_true(default):
                 self.add(default, "d", "the input `required` must default to true")
+            elif default is None and not is_true(spec.get("required")):
+                message = "the input `required` needs `default: true` or `required: true`"
+                self.add(node, "d", message)
             declared = declared or event == "workflow_call"
         return declared
 
@@ -138,9 +148,11 @@ class File:
         value = node.get("continue-on-error")
         if value is None:
             return
-        if not BY_REQUIRED.fullmatch(text_of(value)):
+        if not self.is_workflow:
+            self.add(value, "d", "a composite action may not set `continue-on-error`")
+        elif not BY_REQUIRED.fullmatch(text_of(value)):
             self.add(value, "d", "`continue-on-error` may only be `${{ !inputs.required }}`")
-        elif self.is_workflow and not has_required:
+        elif not has_required:
             self.add(value, "d", "the workflow declares no input `required`, so this is never red")
 
     def check_job(
