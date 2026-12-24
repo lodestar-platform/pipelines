@@ -314,3 +314,94 @@ redact_stream() {
     printf '%s' "${REPLY}"
   fi
 }
+
+# The release name from the project's project.yaml (LIB_REPO_ROOT is the project), for kubeconform.sh.
+lib_release_name_ok() { [[ "$1" =~ ^[a-z]([-a-z0-9]{0,39}[a-z0-9])?$ ]]; }
+
+lib_project_read() {
+  local file="${1:-${LIB_REPO_ROOT}/project.yaml}" line key value item items number=0 sq="'" seen
+  local skip='^[[:space:]]*(#.*)?$' after='([[:space:]]+#.*)?[[:space:]]*$'
+  local scalar="^(\"[^\"]*\"|${sq}[^${sq}]*${sq}|[^][:space:]\"${sq}#[][^[:space:]\"${sq}#]*)${after}"
+  local list="^\\[([^][#]*)\\]${after}" entry='^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$'
+  LIB_PROJECT_NAME=""
+  for key in name profile frontends dockerfiles docs_site; do
+    printf -v "LIB_PROJECT_${key}" '%s' ""
+    printf -v "LIB_PROJECT_LINE_${key}" '%s' ""
+  done
+  [[ -f "${file}" && -r "${file}" ]] ||
+    LIB_EXIT=2 die "${file}: not found or not readable; it holds the project's name: name: <release name>"
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    number=$((number + 1))
+    line="${line%$'\r'}"
+    [[ ! "${line}" =~ ${skip} ]] || continue
+    [[ "${line}" =~ ^(name|profile|frontends|dockerfiles|docs_site):[[:space:]]+(.*)$ ]] ||
+      LIB_EXIT=2 die "${file}:${number}: not understood; a line is name, profile, frontends, dockerfiles or docs_site, then a colon and the value"
+    key="${BASH_REMATCH[1]}" value="${BASH_REMATCH[2]}"
+    seen="LIB_PROJECT_LINE_${key}"
+    [[ -z "${!seen}" ]] || LIB_EXIT=2 die "${file}:${number}: ${key} is there twice"
+    printf -v "${seen}" '%s' "${number}"
+    case "${key}" in
+      frontends | dockerfiles)
+        [[ "${value}" =~ ${list} ]] || LIB_EXIT=2 die "${file}:${number}: ${key} is a list on one line: [first, second]"
+        value="${BASH_REMATCH[1]}" items=""
+        if [[ -n "${value//[[:space:]]/}" ]]; then
+          while :; do
+            item="${value%%,*}"
+            item="${item#"${item%%[![:space:]]*}"}"
+            item="${item%"${item##*[![:space:]]}"}"
+            case "${item}" in \"*\" | "${sq}"*"${sq}") item="${item:1:${#item}-2}" ;; esac
+            [[ "${item}" =~ ${entry} ]] ||
+              LIB_EXIT=2 die "${file}:${number}: ${key}: an entry is a path in the repository, without spaces or .."
+            items+="${items:+ }${item}"
+            [[ "${value}" == *,* ]] || break
+            value="${value#*,}"
+          done
+        fi
+        printf -v "LIB_PROJECT_${key}" '%s' "${items}"
+        ;;
+      *)
+        [[ "${value}" =~ ${scalar} ]] || LIB_EXIT=2 die "${file}:${number}: ${key}: not one value"
+        value="${BASH_REMATCH[1]}"
+        case "${value}" in \"* | "${sq}"*) value="${value:1:${#value}-2}" ;; esac
+        case "${key}" in
+          name)
+            lib_release_name_ok "${value}" ||
+              LIB_EXIT=2 die "${file}:${number}: the name must be lowercase letters, digits and -, start with a letter, not end in -, at most 41 characters"
+            LIB_PROJECT_NAME="${value}"
+            ;;
+          profile)
+            [[ "${value}" =~ ^(lite|standard|production)$ ]] ||
+              LIB_EXIT=2 die "${file}:${number}: profile is lite, standard or production"
+            ;;
+          docs_site)
+            [[ "${value}" =~ ${entry} ]] ||
+              LIB_EXIT=2 die "${file}:${number}: docs_site is a folder of the repository"
+            ;;
+        esac
+        printf -v "LIB_PROJECT_${key}" '%s' "${value}"
+        ;;
+    esac
+  done <"${file}"
+  [[ -n "${LIB_PROJECT_NAME}" ]] || LIB_EXIT=2 die "${file}: no name: line"
+}
+
+lib_project_name() {
+  lib_project_read "${1:-}"
+  printf '%s\n' "${LIB_PROJECT_NAME}"
+}
+
+lib_release_from_project() {
+  local file="${1:-${LIB_REPO_ROOT}/project.yaml}" name dir="."
+  # Spelled in two pieces, so the rename of an adoption leaves it.
+  local placeholder="your-""service-name"
+  name="$(lib_project_name "${file}")" || exit 2
+  [[ "${file}" != */* ]] || dir="${file%/*}"
+  [[ "${name}" != "${placeholder}" || ! -e "${dir}/.template-version" ]] ||
+    LIB_EXIT=2 die "${file}: the name is still the template's placeholder ${placeholder} in an adopted repository: put the name of the running release into project.yaml, or set DEPLOY_RELEASE (in workflows: the variable SERVICE_NAME)"
+  printf '%s\n' "${name}"
+}
+
+lib_default_release() {
+  [[ -z "${DEPLOY_RELEASE:-}" ]] || return 0
+  DEPLOY_RELEASE="$(lib_release_from_project "${LIB_REPO_ROOT}/project.yaml")" || exit 2
+}

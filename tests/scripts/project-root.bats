@@ -18,7 +18,7 @@ setup() {
   unset EVENT_NAME BREAKING_CHANGE_LABEL OPENAPI_SNAPSHOT GITHUB_STEP_SUMMARY
 }
 
-GATES="hadolint squawk oasdiff check-secrets lighthouse-assert"
+GATES="hadolint squawk oasdiff check-secrets lighthouse-assert rules-test kubeconform"
 
 # copied_root: run the gates from a copy that has its own .tools, empty until a test fills it, so a stand-in is not
 # hidden by the pinned tool.
