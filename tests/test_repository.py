@@ -6,6 +6,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,3 +91,12 @@ def test_renovate_updates_every_pin_of_the_scanner_configuration():
     assert sorted(found.values()) == sorted([*pins.values(), tag])
     assert image in found
     assert {name.rsplit("/", 1)[-1] for name in found} >= set(pins)
+
+
+@pytest.mark.parametrize("tool", ["checkov", "guarddog"])
+def test_the_lock_file_of_a_python_scanner_has_the_pinned_version_and_hashes(tool):
+    pinned = yaml.safe_load((ROOT / "infra/security/config.yaml").read_text())["tools_pip"][tool]
+    lines = (ROOT / f"tools/requirements/{tool}.txt").read_text().splitlines()
+    packages = [i for i, line in enumerate(lines) if line and line[0] not in " #"]
+    assert f"{tool}=={pinned} \\" in lines
+    assert all("--hash=sha256:" in lines[i + 1] for i in packages)

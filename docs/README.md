@@ -128,6 +128,11 @@ PROJECT_ROOT=../service bash infra/security/run.sh sbom-generate.sh -q
 | `check-ci-hardening.sh` | lints the project's workflows and actions | python3 with PyYAML |
 | `tools-install.sh` | downloads a release of a scanner and checks its checksum | curl |
 | `verify-image-digest.sh` | an image reference has the digest captured at build | none |
+| `scan-osv.sh` | known vulnerabilities and malicious packages in the lockfiles | osv-scanner, jq |
+| `scan-iac.sh` | misconfigurations in Terraform, CloudFormation, Kubernetes files and rendered Helm charts | checkov, helm, jq, python3 |
+| `scan-k8s.sh` | manifests and charts against the NSA-CISA and MITRE frameworks | kubescape, jq, yq |
+| `scan-malware-heuristic.sh` | direct dependencies whose name imitates a known package | guarddog, git, jq, python3, yq |
+| `scan-dast.sh` | the OWASP ZAP baseline against a running app | Docker, curl, jq |
 
 `run.sh` exits with the script's code; 2 for misuse, a `PROJECT_ROOT` that is no folder, or a configuration file that
 is missing, unreadable or invalid; 127 for a missing tool (`yq` is always needed: without it the scripts would read
@@ -135,7 +140,7 @@ an empty configuration and drop rules without a word). TERM, INT, HUP and QUIT r
 script gets no terminal input.
 
 `run.sh` needs `yq`, `jq` and `realpath`. `make tools` provides `yq`, `jq`, `cosign` and PyYAML (`.tools/venv`, used for the lint); `run.sh` puts them first on
-`PATH`. syft, grype and grant come from `tools-install.sh`, with the versions under `tools` in
+`PATH`. syft, grype, grant, osv-scanner and kubescape come from `tools-install.sh`, with the versions under `tools` in
 `infra/security/config.yaml`:
 
 ```bash
@@ -144,12 +149,83 @@ bash infra/security/run.sh tools-install.sh syft "$(yq -r .tools.syft infra/secu
 
 (Run from this repository's root, so `$PWD/.tools/bin` is the folder `run.sh` searches first.)
 
-`sbom-generate.sh`, `scan-vulnerabilities.sh` and `scan-licenses.sh` run only when syft, grype or grant on `PATH`
+Checkov and GuardDog are Python packages. After `make tools`, each gets a folder of its own in `.tools`, from a lock file
+with hashes (`tools/requirements/checkov.txt` and `guarddog.txt`):
+
+```bash
+bash scripts/tools.sh checkov
+bash scripts/tools.sh guarddog
+```
+
+A script that uses syft, grype, grant, osv-scanner, checkov, kubescape or guarddog runs only when the one on `PATH`
 reports the pinned version, else exit 127 with both versions (also with `DRY_RUN=true`: the scripts scan all the same).
 
 Renovate raises the pins in `config.yaml` (the two regex managers in `renovate.json`). No checksum of these tools is
 in this repository: `tools-install.sh` reads the release's own checksum file, so a version bump needs no second edit.
-The DAST image's digest changes with its tag, by Renovate.
+The DAST image's digest changes with its tag, by Renovate. A new version of Checkov or GuardDog needs its lock file
+compiled again; a test compares the two:
+
+```bash
+for tool in checkov guarddog; do
+  printf '%s==%s\n' "$tool" "$(yq -r ".tools_pip.$tool" infra/security/config.yaml)" |
+    .tools/bin/uv pip compile --universal --python-version 3.13 --generate-hashes --no-header - -o "tools/requirements/$tool.txt"
+done
+```
+
+### The five scanners in local/
+
+`scan-osv.sh`, `scan-iac.sh`, `scan-k8s.sh`, `scan-malware-heuristic.sh` and `scan-dast.sh` take one argument, the output
+folder (default: `SEC_OUTPUT_DIR`, else `output.base`). Each writes a folder of its own there (`osv`, `iac`, `k8s`,
+`malware-heuristic`, `dast`) with `report.json` and a SARIF file, `<folder>.sarif`. The SARIF has no run when the scan is
+not complete, so an upload closes no alert.
+
+| `status` in `report.json` | Meaning | Exit code |
+|---|---|---|
+| `GREEN` | everything was scanned, nothing found | 0 |
+| `RED` | findings | 1; 0 when the caller sets `SCAN_ADVISORY=1` |
+| `ERROR` | the tool failed, left no readable result or could not reach its database | 1 |
+| `INCOMPLETE` | no finding, but not everything was read; `unscanned` lists it | 3 |
+| `SKIPPED` | nothing to scan (or no Helm for a chart, no running app for ZAP) | 3 |
+
+Exit 2 is misuse, or a file of the project that would steer the scanner. `SCAN_ADVISORY` changes findings only: a scan
+that did not happen never passes.
+
+| Variable of the caller | For | Default |
+|---|---|---|
+| `SCAN_ADVISORY` | findings exit 0 | off |
+| `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY` | OSV's database | `.tools/cache/osv` of this repository |
+| `KS_CACHE_DIR` | Kubescape's frameworks | `.tools/cache/kubescape` of this repository |
+| `KUBESCAPE_VERBOSE` | `1` prints the failed controls of each resource | off |
+| `SECURITY_GUARDDOG_TIMEOUT_SECONDS` | time limit per package | `120` |
+| `DAST_TARGET_IMAGE` | the app image that `scan-dast.sh` starts | none: SKIPPED |
+| `DAST_TARGET_RUNNING` | `true` scans what already runs at `DAST_TARGET_URL` | `false` |
+| `DAST_TARGET_URL` | the address to scan | `http://localhost:8000` |
+| `DAST_PORT`, `DAST_CONTAINER_PORT` | the port on this machine (127.0.0.1) and in the container | `8000`, `8000` |
+| `DAST_CONTAINER`, `DAST_ZAP_CONTAINER` | names of the two containers | `dast-target`, unnamed |
+| `DAST_HEALTH_PATH` | path of the health check | `dast.health_path` of the project |
+| `DAST_HEALTH_RETRIES`, `SECURITY_DAST_HEALTH_DELAY_SECONDS` | attempts, and seconds between them | `30`, `2` |
+| `DAST_ZAP_IMAGE` | another ZAP image | `dast.zap_image` here |
+| `DAST_SARIF_LOCATION` | the file of the project that the ZAP alerts point at | `infra/security/config.yaml` |
+
+What a file of the project can do to each scan:
+
+| Scan | Allowed, and named in the output | Refused (exit 2) or without effect |
+|---|---|---|
+| OSV | `exceptions.osv` | an `osv-scanner.toml` is refused; a `.gitignore` hides nothing; a `pom.xml`'s registries are not asked |
+| Checkov | `exceptions.checkov`, `exceptions.checkov_paths`, inline skips, a chart's `ci/scan-iac.yaml` | a `.checkov.yaml` or `.yml` at the root is refused: it can run code. A file in a hidden folder is listed as not scanned |
+| Kubescape | `exceptions.kubescape`, a `.kubescapeignore` at the root | a kustomization with a remote resource and a `.kubescapeignore` that is a link are refused; skip annotations have no effect |
+| GuardDog | nothing | another package index, a URL, a path or a Git source is listed as not scanned; pnpm's and npm's overrides are not read |
+| ZAP | `dast.health_path`, a plain path | the image, the address and the ports are the caller's only |
+
+Exceptions are lists in the project's `infra/security/config.yaml`. Each entry has an exact id or path, and a reason:
+
+```yaml
+exceptions:
+  osv: [{id: GHSA-xxxx-xxxx-xxxx, reason: "no fix, the code path is not used"}]
+  checkov: [{id: CKV_K8S_11, reason: "no CPU limit by design"}]
+  checkov_paths: [{path: deploy/policies/tests, reason: "test resources, never deployed"}]
+  kubescape: [{id: C-0270, reason: "no CPU limit by design"}]
+```
 
 ### What a project may override, and what not
 
@@ -168,7 +244,7 @@ The DAST image's digest changes with its tag, by Renovate.
   YAML mapping inside the project, else exit 2. `GRANT_CONFIG` is always set, so licenses are never only listed
   because of the configuration (`-L` does that).
 - The defaults name no service (`image.services`), no project folder (`paths.projects`), no health route
-  (`dast.health_path`) and no excepted package. A project that scans images lists its services.
+  (`dast.health_path`), no excepted package and no exception of a scan. A project that scans images lists its services.
 
 ### What run.sh checks in a project
 
@@ -196,6 +272,8 @@ is exit 2:
   | `<ID>_IMAGE_DOCKER=` | `docker:` and then the same |
   | `<ID>_IMAGE_DIGEST=` | `sha256:` and 64 hex digits |
 
+- `exceptions` holds the four lists above and nothing else: no wildcard, no id list in one entry, no path that is
+  missing or leads out, no entry without a reason.
 - A Grype configuration that the project can write (its `grype.yaml`, or a relative or in-project file named by
   `GRYPE_CONFIG` or `-c`) holds only `ignore`, `fail-on`, `only-fixed` and `add-cpes-if-none`. Each `ignore` entry
   and a higher `fail-on` loosen the scan: that the project's file is used is named in the output.

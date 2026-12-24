@@ -32,3 +32,22 @@ setup() {
   run bash "${script}" remove
   [ "${status}" -eq 2 ]
 }
+
+@test "checkov and guarddog get a venv of their own, by hash, after install" {
+  unset PINS
+  run bash "${script}" checkov
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"make tools"* ]]
+  mkdir -p "${TOOLS_DIR}/bin"
+  # shellcheck disable=SC2016 # the stand-in expands it
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >>"${TOOLS_DIR}/uv.log"' >"${TOOLS_DIR}/bin/uv"
+  chmod +x "${TOOLS_DIR}/bin/uv"
+  for tool in checkov guarddog; do
+    run bash "${script}" --dry-run "${tool}"
+    [[ "${output}" == *"tools/requirements/${tool}.txt (--require-hashes)"* ]]
+    run bash "${script}" "${tool}"
+    [ "${status}" -eq 0 ]
+    [ "$(readlink "${TOOLS_DIR}/bin/${tool}")" = "${TOOLS_DIR}/venv-${tool}/bin/${tool}" ]
+    grep -q -- "--python ${TOOLS_DIR}/venv-${tool}/bin/python --require-hashes --no-deps -r .*/tools/requirements/${tool}.txt" "${TOOLS_DIR}/uv.log"
+  done
+}

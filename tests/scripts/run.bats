@@ -6,6 +6,7 @@
 bats_require_minimum_version 1.5.0
 
 CALLABLE="sbom-generate.sh scan-vulnerabilities.sh scan-licenses.sh generate-vex.sh check-ci-hardening.sh tools-install.sh verify-image-digest.sh"
+SCANNERS="scan-osv.sh scan-iac.sh scan-k8s.sh scan-malware-heuristic.sh scan-dast.sh" # in local/
 
 setup() {
   local s
@@ -20,16 +21,19 @@ setup() {
   ln -s "$(command -v yq)" "${COPY}/.tools/bin/yq"
   ln -s "$(command -v jq)" "${COPY}/.tools/bin/jq"
   for s in syft grype grant; do scanner "${s}" "$(yq -r ".tools.${s}" "${SEC}/config.yaml")"; done
-  for s in ${CALLABLE}; do
+  for s in osv-scanner checkov kubescape guarddog; do scanner "${s}" "$(yq -r "(.tools + .tools_pip).\"${s}\"" "${SEC}/config.yaml")"; done
+  for s in ${CALLABLE} ${SCANNERS// / local/}; do
+    [[ "${s}" != scan-osv.sh ]] || s="local/${s}"
     printf '%s\n' '#!/usr/bin/env bash' \
       'echo "script=${0##*/}"' 'echo "cwd=${PWD}"' 'printf "arg=%s\n" "$@"' \
-      'for v in CONFIG_FILE GRANT_CONFIG GRYPE_CONFIG VEX_NOT_AFFECTED_LIST SYFT_CONFIG GRYPE_DB_CACHE_DIR; do echo "${v}=${!v-unset}"; done' \
+      'for v in CONFIG_FILE GRANT_CONFIG GRYPE_CONFIG VEX_NOT_AFFECTED_LIST SYFT_CONFIG GRYPE_DB_CACHE_DIR OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY KS_CACHE_DIR; do echo "${v}=${!v-unset}"; done' \
       'echo "path=${PATH}"' \
       '[[ -z "${PROBE_YQ:-}" ]] || echo "value=$(yq -r "${PROBE_YQ}" "${CONFIG_FILE}")"' \
       'exit "${PROBE_RC:-0}"' >"${SEC}/${s}"
   done
   export PROJECT_ROOT="${P}"
   unset CONFIG_FILE GRANT_CONFIG GRYPE_CONFIG VEX_NOT_AFFECTED_LIST PROBE_YQ PROBE_RC
+  unset OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY KS_CACHE_DIR SEC_OUTPUT_DIR
   unset SYFT_CONFIG GRYPE_DB_CACHE_DIR SCAN_ENV_PATH DIGEST_ENV DRY_RUN
   unset GITHUB_ACTIONS # a runner sets it, and run.sh is stricter there; a test that means it sets it
   cd "${BATS_TEST_TMPDIR}/elsewhere" || return 1
@@ -37,7 +41,14 @@ setup() {
 
 # scanner NAME VERSION: a stand-in that reports VERSION as the real one does.
 scanner() {
-  printf '%s\n' '#!/usr/bin/env bash' "printf 'Application: $1\\nVersion:     ${2#v}\\n'" >"${COPY}/.tools/bin/$1"
+  local says="Application: $1\\nVersion:     ${2#v}\\n" ask=version
+  case "$1" in
+    osv-scanner) says="osv-scanner version: ${2#v}\\nosv-scalibr version: 9.9.9\\n" ask=--version ;;
+    checkov) says="${2#v}\\n" ask=--version ;;
+    guarddog) says="WARNING: 429\\n${2#v}\\n" ask=--version ;;
+    kubescape) says="Your current version is: v${2#v}\\n" ;;
+  esac
+  printf '%s\n' '#!/usr/bin/env bash' "[[ \"\$*\" == ${ask} ]] || exit 9" "printf '${says}'" >"${COPY}/.tools/bin/$1"
   chmod +x "${COPY}/.tools/bin/$1"
 }
 
@@ -55,8 +66,8 @@ project_config() { cat >"${P}/infra/security/config.yaml"; }
 
 no_temp_left() { [ -z "$(ls -A "${TMPDIR}")" ]; }
 
-@test "it takes one of the seven script names and nothing else" {
-  for bad in _helpers.sh ./sbom-generate.sh "${SEC}/sbom-generate.sh" ../security/sbom-generate.sh sbom-generate run.sh ""; do
+@test "it takes one of the twelve script names and nothing else" {
+  for bad in _helpers.sh ./sbom-generate.sh "${SEC}/sbom-generate.sh" ../security/sbom-generate.sh sbom-generate run.sh local/scan-osv.sh scan_common.sh verify-base-images.sh ""; do
     run_sh "${bad}"
     [ "${status}" -eq 2 ]
     [[ "${stderr}" == *"unknown script"* ]]
@@ -64,7 +75,7 @@ no_temp_left() { [ -z "$(ls -A "${TMPDIR}")" ]; }
   done
   run_sh
   [ "${status}" -eq 2 ]
-  for s in ${CALLABLE}; do
+  for s in ${CALLABLE} ${SCANNERS}; do
     run_sh "${s}"
     [ "${status}" -eq 0 ]
     [[ "${output}" == *"script=${s}"* ]]
@@ -437,9 +448,10 @@ refused() {
 
 @test "the scanner on PATH has the pinned version, else exit 127 with both" {
   local pair s tool want dry
-  for pair in sbom-generate.sh:syft scan-vulnerabilities.sh:grype scan-licenses.sh:grant; do
+  for pair in sbom-generate.sh:syft scan-vulnerabilities.sh:grype scan-licenses.sh:grant \
+    scan-osv.sh:osv-scanner scan-iac.sh:checkov scan-k8s.sh:kubescape scan-malware-heuristic.sh:guarddog; do
     s="${pair%:*}" tool="${pair#*:}"
-    want="$(yq -r ".tools.${tool}" "${SEC}/config.yaml")"
+    want="$(yq -r "(.tools + .tools_pip).\"${tool}\"" "${SEC}/config.yaml")"
     scanner "${tool}" v0.0.1
     for dry in false true; do
       DRY_RUN="${dry}" run -127 --separate-stderr bash "${SEC}/run.sh" "${s}"
@@ -454,6 +466,84 @@ refused() {
     run_sh "${s}"
     [ "${status}" -eq 0 ]
   done
+}
+
+@test "the five scanners take one output folder, and refuse a committed one" {
+  local s
+  mkdir -p "${P}/output/security" "${P}/res"
+  touch "${P}/output/security/a" "${P}/res/a"
+  commit output res
+  for s in ${SCANNERS}; do
+    refused_for "is committed" "${s}"
+    refused_for "is committed" "${s}" res
+    SEC_OUTPUT_DIR=res refused_for "is committed" "${s}"
+    run_sh "${s}" new
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"arg=new"* ]]
+    run_sh "${s}" -h
+    [ "${status}" -eq 0 ]
+  done
+  project_config <<<'output: {base: ../x}'
+  refused_for "output.base" scan-dast.sh
+}
+
+@test "the scanners' databases are in folders of this repository unless the caller names them" {
+  run_sh scan-osv.sh
+  [[ "${output}" == *"OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=${COPY}/.tools/cache/osv"* ]]
+  [[ "${output}" == *"KS_CACHE_DIR=${COPY}/.tools/cache/kubescape"* ]]
+  KS_CACHE_DIR=/x run_sh scan-k8s.sh
+  [[ "${output}" == *"KS_CACHE_DIR=/x"* ]]
+  KS_CACHE_DIR="" refused_for "KS_CACHE_DIR is set but empty" scan-k8s.sh
+  OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="" refused_for "is set but empty" scan-osv.sh
+}
+
+@test "a version check does not run in the project, where Checkov reads a configuration" {
+  printf '%s\n' '#!/usr/bin/env bash' 'pwd >"'"${BATS_TEST_TMPDIR}"'/where"' >"${COPY}/.tools/bin/checkov"
+  run -127 --separate-stderr bash "${SEC}/run.sh" scan-iac.sh
+  [ "$(cat "${BATS_TEST_TMPDIR}/where")" != "${P}" ]
+}
+
+@test "the exceptions are named with their count and reason, those of the scan only" {
+  mkdir -p "${P}/deploy/a b"
+  project_config <<'YAML'
+exceptions:
+  osv: [{id: GHSA-aaaa-1, reason: no fix}, {id: CVE-2026-1, reason: "x\u2028y"}]
+  checkov: [{id: CKV2_K8S_1, reason: r}, {id: CKV_AWS_10, reason: r}]
+  checkov_paths: [{path: deploy/a b, reason: r}]
+  kubescape: [{id: C-0270, reason: r}]
+YAML
+  run_sh scan-osv.sh
+  [ "${status}" -eq 0 ]
+  [[ "${stderr}" == *"exceptions.osv: 2 left out of the scan"*"GHSA-aaaa-1, reason: no\ fix"*"CVE-2026-1"* ]]
+  [[ "${stderr}" != *"C-0270"* && "${stderr}" != *"CKV"* ]]
+  run_sh scan-iac.sh
+  [[ "${stderr}" == *"CKV2_K8S_1"*"CKV_AWS_10"*"deploy/a"* && "${stderr}" != *"GHSA"* ]]
+  run_sh scan-k8s.sh
+  [[ "${stderr}" == *"C-0270"* ]]
+  run_sh scan-malware-heuristic.sh
+  [ "${status}" -eq 0 ]
+  [[ "${stderr}" != *"exceptions."* ]]
+}
+
+@test "an exception that is no exact id, no path of the project or has no reason is refused" {
+  local bad
+  mkdir "${P}/deploy"
+  for bad in 'osv: x' 'osv: [GHSA-1]' 'osv: [{id: GHSA-1}]' 'osv: [{id: GHSA-1, reason: " "}]' 'osv: [{id: "*", reason: r}]' \
+    'osv: [{id: "GHSA-1\n[[PackageOverrides]]", reason: r}]' 'osv: [{id: GHSA-1, reason: "a\n::error::b"}]' \
+    'osv: [{id: GHSA-1, reason: r, ignoreUntil: 1}]' 'checkov: [{id: CKV_K8S_*, reason: r}]' 'checkov: [{id: "CKV_K8S_1,CKV_K8S_2", reason: r}]' \
+    'checkov: [{id: HIGH, reason: r}]' 'kubescape: [{id: ".*", reason: r}]' 'kubescape: [{id: C-00161, reason: r}]' \
+    'checkov_paths: [{path: ., reason: r}]' 'checkov_paths: [{path: ../x, reason: r}]' 'checkov_paths: [{path: /etc, reason: r}]' \
+    'checkov_paths: [{path: deploy/, reason: r}]' 'checkov_paths: [{path: ./deploy, reason: r}]' 'checkov_paths: [{path: "", reason: r}]' \
+    'checkov_paths: [{path: nope, reason: r}]' 'checkov_paths: [{path: "a\nb", reason: r}]' 'other: []'; do
+    project_config <<<"exceptions: {${bad}}"
+    refused_for "exceptions" scan-osv.sh || { echo "${bad}"; return 1; }
+    run ! grep -E '^::error::b' <<<"${stderr}"
+  done
+  project_config <<<'exceptions: [1]'
+  refused_for "exceptions" scan-osv.sh
+  project_config <<<'exceptions: {osv: null}'
+  run_sh scan-osv.sh
+  [ "${status}" -eq 0 ]
 }
 
 @test "no text of the project starts a line of the log with ::" {

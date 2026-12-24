@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Install the pinned toolchain into ./.tools (never system-wide, never through a piped installer).
 #
-# Usage: scripts/tools.sh [--dry-run] install
+# Usage: scripts/tools.sh [--dry-run] install|checkov|guarddog
 #
+# install:
 # 1. mise, from tools/pins.tsv: downloaded, then checked against its sha256.
 # 2. The tools of mise.toml: `mise install --locked` from mise.lock, checked as a tree (scripts/safe_extract.py),
 #    then linked into .tools/bin.
 # 3. Python (tools/pins.tsv) through uv, and a venv with tools/requirements/dev.txt, installed with --require-hashes.
 # 4. The data file of tools/pins.tsv (k8s-openapi), checked against its sha256, into .tools/opt.
+# checkov, guarddog: that scanner, after install: a venv of its own from tools/requirements/<name>.txt (--require-hashes),
+#    linked into .tools/bin.
 # Env (used by the tests): PINS, TOOLS_DIR, TOOLS_PROTO (curl --proto, default =https).
 # Exit codes: 0 done, 1 an error, 2 misuse; curl's own status when a download fails.
 #
@@ -51,10 +54,13 @@ if [[ "${1:-}" == --dry-run ]]; then
   dry_run=true
   shift
 fi
-if [[ $# -ne 1 || "$1" != install ]]; then
-  echo "usage: tools.sh [--dry-run] install" >&2
-  exit 2
-fi
+case "$#:${1:-}" in
+  1:install | 1:checkov | 1:guarddog) ;;
+  *)
+    echo "usage: tools.sh [--dry-run] install|checkov|guarddog" >&2
+    exit 2
+    ;;
+esac
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) platform=linux-amd64 ;;
@@ -151,11 +157,11 @@ install_tools() {
   done
 }
 
-install_python() {
-  local version venv="${TOOLS_DIR}/venv"
+install_python() { # VENV REQUIREMENTS
+  local version venv="$1"
   version="$(pin python any 2)"
   [[ -n "${version}" ]] || die "no pin for python in ${PINS}"
-  echo "==> python ${version} (uv) and tools/requirements/dev.txt (--require-hashes)"
+  echo "==> python ${version} (uv) and $2 (--require-hashes)"
   if [[ "${dry_run}" == true ]]; then
     return
   fi
@@ -163,11 +169,17 @@ install_python() {
   rm -rf "${venv}"
   "${TOOLS_DIR}/bin/uv" venv --quiet --managed-python --python "${version}" "${venv}"
   "${TOOLS_DIR}/bin/uv" pip install --quiet --python "${venv}/bin/python" --require-hashes --no-deps \
-    -r "${REPO_ROOT}/tools/requirements/dev.txt"
+    -r "${REPO_ROOT}/$2"
 }
 
-install_mise
-install_tools
-install_python
-install_data
+if [[ "$1" == install ]]; then
+  install_mise
+  install_tools
+  install_python "${TOOLS_DIR}/venv" tools/requirements/dev.txt
+  install_data
+else
+  [[ "${dry_run}" == true || -x "${TOOLS_DIR}/bin/uv" ]] || die "$1 needs uv: run make tools first"
+  install_python "${TOOLS_DIR}/venv-$1" "tools/requirements/$1.txt"
+  [[ "${dry_run}" == true ]] || ln -sfn "${TOOLS_DIR}/venv-$1/bin/$1" "${TOOLS_DIR}/bin/$1"
+fi
 if [[ "${dry_run}" == true ]]; then echo "dry-run: nothing was installed"; else echo "done: tools in ${TOOLS_DIR}"; fi

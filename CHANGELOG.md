@@ -28,3 +28,7 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   manifest cannot reach outside the project, choose the build frontend, a base image, the runner or the registry
   path, or widen the health-check container.
 - `run.sh` refuses committed scan results, results outside the project and a run with every SBOM switched off.
+- Five more scanners through `run.sh`: OSV-Scanner, Checkov, Kubescape, GuardDog and the OWASP ZAP baseline. Findings
+  fail unless the caller sets `SCAN_ADVISORY`; a scan that did not run, or not completely, never passes. A project takes
+  something out only with an id or path and a reason under `exceptions`, and the output names it. Checkov and GuardDog
+  are installed from lock files with hashes (`scripts/tools.sh checkov`, `guarddog`).

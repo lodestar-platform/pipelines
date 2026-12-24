@@ -48,6 +48,14 @@ dast:
   # The OWASP ZAP baseline image, pinned by tag and digest.
   zap_image: ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af
 
+# What a project takes out of a scan, each entry with a reason: {id: ..., reason: ...}, for checkov_paths {path: ...,
+# reason: ...} with a file or a folder. run.sh checks the entries and names them in the log.
+exceptions:
+  osv: [] # vulnerability ids, such as GHSA-...
+  checkov: [] # check ids, such as CKV_K8S_...
+  checkov_paths: []
+  kubescape: [] # control ids, such as C-0270
+
 sbom:
   format: cyclonedx-json
   enable:
