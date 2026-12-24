@@ -95,7 +95,7 @@ SPEC="${TOOLS_DIR}/opt/k8s-openapi-${KUBERNETES_VERSION}/k8s-openapi"
 [[ "$(sha256::hash "${SPEC}")" == "${SPEC_SHA:-}" ]] || die "kubeconform: ${SPEC} does not match its pin; reinstall it"
 need_tool helm kubeconform yq python3
 link="$(chart::link_out "${CHART}")"
-[[ -z "${link}" ]] || die "kubeconform: a link leads out of the chart, and Helm would read what it leads to: ${link#"${PROJECT_ROOT}"/}"
+[[ -z "${link}" ]] || die "kubeconform: a link leads out of the chart, or its Chart.yaml is a link, and Helm would read what it leads to: ${link#"${PROJECT_ROOT}"/}"
 
 # The Kubernetes schemas, generated once per spec and generator (the stamp holds both hashes).
 SCHEMAS="${TOOLS_DIR}/k8s-schemas"

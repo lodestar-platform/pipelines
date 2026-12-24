@@ -360,5 +360,10 @@ nosha() {
   ln -s /proc/self/environ "${P}/charts/app/leak"
   run -1 bash "${SCRIPT}"
   [[ "${output}" == *"a link leads out of the chart"*"leak"* ]]
+  rm "${P}/charts/app/leak"
+  : >"${P}/charts/app/meta.yaml"
+  ln -s meta.yaml "${P}/charts/app/Chart.yaml"
+  run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"its Chart.yaml is a link"* ]]
   run ! stub_called "helm"
 }

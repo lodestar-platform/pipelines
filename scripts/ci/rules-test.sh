@@ -52,7 +52,7 @@ exit_hook_add rm -rf "${WORK}"
 need_tool helm promtool yq
 [[ -d "${CHART}" ]] || die "rules-test: no chart folder ${CHART}"
 link="$(chart::link_out "${CHART}")"
-[[ -z "${link}" ]] || die "rules-test: a link leads out of the chart, and Helm would read what it leads to: ${link#"${PROJECT_ROOT}"/}"
+[[ -z "${link}" ]] || die "rules-test: a link leads out of the chart, or its Chart.yaml is a link, and Helm would read what it leads to: ${link#"${PROJECT_ROOT}"/}"
 shopt -s nullglob
 tests=("${CHART}"/tests/rules/*.test.yaml)
 ((${#tests[@]})) || die "rules-test: no rule unit tests in ${CHART}/tests/rules"
