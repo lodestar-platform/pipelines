@@ -35,3 +35,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   are installed from lock files with hashes (`scripts/tools.sh checkov`, `guarddog`). Kubescape runs without a network,
   with pinned framework files (`scripts/tools.sh kubescape`), and only when every kustomization names plain paths of
   the project's files.
+- `scripts/ci/changes.sh`: which jobs a pull request starts, from the project's `.github/changes.yml`, read from the
+  base commit.
+- `scripts/ci/nested-actions-check.sh`: the actions that pinned actions call, against the caller's allow-list file.
+- `scripts/pins-refresh.sh`: a project's pinned checksums against the vendors. This repository checks its own pins with
+  it, in CI and weekly.
