@@ -286,7 +286,8 @@ add_local() {
   }
 }
 for ((f = 0; f < ${#FILES[@]}; f++)); do
-  read -r kind file <<<"${FILES[f]}"
+  # not with read: it would drop the spaces a folder's name starts or ends with
+  kind="${FILES[f]%% *}" file="${FILES[f]#* }"
   yaml_ok "${file}" "${file}" || exit 1
   values="$(uses_values "${file}" "${kind}" "${file}")" || exit 1
   steps="${values}"

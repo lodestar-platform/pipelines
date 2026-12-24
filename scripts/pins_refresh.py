@@ -864,12 +864,60 @@ def entry_problems(name: str, entry: dict, options: dict, platforms: list[str]) 
     return found
 
 
+# What mise.toml may hold. Any other key fails: a setting can send every download to another server
+# (url_replacements), [env] can run a file, and an option can name another API.
+CONFIG_SECTIONS = {"env", "min_version", "settings", "tool_alias", "tools"}
+CONFIG_SETTINGS = {
+    "aqua.cosign",
+    "aqua.github_attestations",
+    "aqua.minisign",
+    "aqua.slsa",
+    "disable_backends",
+    "github_attestations",
+    "lockfile",
+    "lockfile_platforms",
+    "locked",
+    "minimum_release_age",
+    "slsa",
+    "use_versions_host",
+    "use_versions_host_track",
+}
+CONFIG_OPTIONS = {"version", "platforms.*.rename_exe", "rename_exe"}
+
+
+def flat(table: dict, prefix: str = "") -> list[str]:
+    """The dotted name of every value in a table; an empty table is a name too."""
+    names = []
+    for key, value in table.items():
+        nested = isinstance(value, dict) and value
+        names += flat(value, f"{prefix}{key}.") if nested else [f"{prefix}{key}"]
+    return names
+
+
+def mise_config_problems(cfg: dict) -> list[str]:
+    """Every key of mise.toml that this check does not know."""
+    found = [f"unknown section {key}" for key in cfg if key not in CONFIG_SECTIONS]
+    found += [
+        f"unknown setting {name}"
+        for name in flat(cfg.get("settings", {}))
+        if name not in CONFIG_SETTINGS
+    ]
+    found += [
+        f"unknown [env] entry {name}" for name in flat(cfg.get("env", {})) if name != "_.path"
+    ]
+    for tool, value in cfg.get("tools", {}).items():
+        for name in flat(value) if isinstance(value, dict) else []:
+            if re.sub(r"^platforms\.[^.]+\.", "platforms.*.", name) not in CONFIG_OPTIONS:
+                found.append(f"{tool}: unknown option {name}")
+    return [f"mise.toml: {ascii(problem)[1:-1]}" for problem in found]
+
+
 def mise_problems(config: str, lock: str) -> list[str]:
     """Where mise.lock does not follow mise.toml: a tool at another version, with more than one
     entry, without a sha256 for a platform, missing, or no longer configured."""
     cfg = tomllib.loads(config)
     platforms = cfg["settings"]["lockfile_platforms"]
-    found = []
+    found = mise_config_problems(cfg)
     if CI_PLATFORM not in platforms:
         found.append(f"mise.toml: {CI_PLATFORM} is not in lockfile_platforms")
     # A value is a version, or a table of options with the version in it.

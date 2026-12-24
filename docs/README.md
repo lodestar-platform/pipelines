@@ -122,6 +122,8 @@ project is an error. A url must be exactly the vendor's address for the row's ve
 entry for each tool and every platform table in it is checked; `linux-x64` must be in `lockfile_platforms`. A package is
 in a requirements lock once. `--check` writes nothing and runs nothing of the project; without it a lagging
 `mise.lock` is rewritten by the project's `scripts/tools.sh mise lock`.
+`mise.toml` may hold only the settings and options the check knows: a setting such as `url_replacements` would send
+every download to another server. A new one is first added to `CONFIG_SETTINGS` or `CONFIG_OPTIONS` in `pins_refresh.py`.
 
 Not every download has a vendor checksum: Kubescape's framework files, the spec and the CRD files have no vendor checksum and are hashed
 on download; `squawk` publishes none, so its lock holds the digest GitHub computes; `uv` verifies Python itself.

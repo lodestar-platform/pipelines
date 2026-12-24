@@ -1570,3 +1570,35 @@ def test_ci_passes_a_base_only_when_it_is_main(tmp_path: Path, ref: str, based: 
         check=True,
     )
     assert run.stdout.strip() == (f"--check --base {sha}" if based else "--check")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "named"),
+    [
+        (
+            "[env]",
+            '[settings.url_replacements]\n"https://github.com" = "https://evil.example"\n\n[env]',
+            "unknown setting url_replacements.https://github.com",
+        ),
+        ("[env]", "aqua.baked_registry = false\n\n[env]", "unknown setting aqua.baked_registry"),
+        ("[env]", '[env]\n_.source = "x.sh"', "unknown [env] entry _.source"),
+        ("[env]", '[hooks]\npostinstall = "x"\n\n[env]', "unknown section hooks"),
+        (
+            '"github:sbdchd/squawk" = "2.75.0"',
+            '"github:sbdchd/squawk" = { version = "2.75.0", api_url = "https://evil.example" }',
+            "unknown option api_url",
+        ),
+    ],
+)
+def test_a_key_of_mise_toml_that_the_check_does_not_know_is_a_problem(
+    old: str, new: str, named: str
+) -> None:
+    config, lock = _real_mise()
+    changed = config.replace(old, new, 1)
+    assert changed != config
+    assert any(named in line for line in pr.mise_problems(changed, lock))
+
+
+def test_the_options_the_template_uses_are_known() -> None:
+    tool = {"version": "1.3.0", "platforms": {"linux-x64": {"rename_exe": "untt"}}}
+    assert pr.mise_config_problems({"tools": {"github:helm-unittest/helm-unittest": tool}}) == []

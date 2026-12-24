@@ -693,6 +693,16 @@ step() {
   [ "${status}" -eq 0 ]
 }
 
+@test "a folder whose name starts with a space is read, not its neighbour without one" {
+  printf 'on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: "./ x"\n' >"${T}/.github/workflows/w.yml"
+  local_action x 'runs: {using: node24, main: index.js}'
+  local_action ' x' $'runs:\n  using: composite\n  steps:\n    - uses: evil/unlisted@'"${SHA_B}"
+  fixture evil/unlisted 'runs: {using: node24, main: index.js}'
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *" x/action.yml uses evil/unlisted, which is not in the Actions allow-list"* ]]
+}
+
 @test "a local action that is not there fails" {
   step sub/module
   run "${SCRIPT}"
