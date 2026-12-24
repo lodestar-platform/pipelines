@@ -25,5 +25,6 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   keys, license policy, scanner configuration files and versions); Renovate raises the scanner pins.
 - The image chain for a project at `PROJECT_ROOT`: the manifest reader `container_matrix.py`, the base image
   signature check, `build-image.sh`, `image-checks.sh`, `grype-findings.sh` and `push-chart.sh`. A pull request's
-  manifest cannot reach outside the project, choose the build frontend or widen the health-check container.
+  manifest cannot reach outside the project, choose the build frontend, a base image, the runner or the registry
+  path, or widen the health-check container.
 - `run.sh` refuses committed scan results, results outside the project and a run with every SBOM switched off.

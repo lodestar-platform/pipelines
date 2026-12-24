@@ -342,3 +342,23 @@ setup() {
   [ "${status}" -eq 0 ]
   [ -z "${output}" ]
 }
+
+@test "a control character in a reference never reaches the log, on a failure or in --list" {
+  printf 'FROM evil\r::set-output::x\n' >Dockerfile.cr
+  run bash "${SCRIPT}" Dockerfile.cr
+  [ "${status}" -eq 1 ]
+  [[ "${output}" != *$'\r'* ]]
+  run bash "${SCRIPT}" --list Dockerfile.cr
+  [[ "${output}" != *$'\r'* ]]
+  printf 'FROM $X\r::set-output::y\n' >Dockerfile.arg
+  run bash "${SCRIPT}" Dockerfile.arg
+  [ "${status}" -eq 1 ]
+  [[ "${output}" != *$'\r'* && "${output}" == *"unparsable FROM"* ]]
+}
+
+@test "the shipped unsigned list does not name the CI replay runner image: a project that uses it names it" {
+  echo "FROM ghcr.io/catthehacker/ubuntu:act-24.04@${D}" >Dockerfile.act
+  run bash "${SCRIPT}" Dockerfile.act
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"classify it"* ]]
+}

@@ -161,13 +161,13 @@ run_script() { run bash "${SCRIPT}" "${REPORT}" "${CONFIG}" "backend (linux-amd6
   [[ "${output}" == *"### Grype: ti ::warning::title"* ]]
 }
 
-@test "grype-findings treats a report without matches as empty" {
+@test "grype-findings refuses a report without matches: it is not read as an empty one" {
   config high true
   echo '{}' >"${REPORT}"
   run_script
-  [ "${status}" -eq 0 ]
-  [[ "${output}" == *"- total: 0"* ]]
-  [[ "${output}" == *"only-fixed: true): none" ]]
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"is not a JSON Grype report"* ]]
+  [[ "${output}" != *"total:"* ]]
 }
 
 @test "-h and --help print the header on stdout and exit 0" {
@@ -248,9 +248,9 @@ path_with() {
   [[ "${output}" == *"yq"* && "${output}" != *"jq"* ]]
 }
 
-@test "the help says a report without matches is empty and a matches that is no array fails" {
+@test "the help says a report without a matches array fails, and that the script is no gate" {
   run bash "${SCRIPT}" --help
-  [[ "${output}" == *"present and not an array"* ]]
-  [[ "${output}" == *"a report with no \`matches\` is empty"* ]]
+  [[ "${output}" == *"without a \`matches\` array"* ]]
+  [[ "${output}" == *"not a gate"* ]]
 }
 

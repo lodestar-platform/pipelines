@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # grype-findings.sh — print a Grype report as Markdown: the severity counts and the table of the findings
-# the gate blocks on, for the job log and the run's Summary page.
+# the gate blocks on, for the job log and the run's Summary page. It is a summary, not a gate: it exits 0
+# whatever the findings are; the scan itself (scan-vulnerabilities.sh) decides.
 #
 # Usage: grype-findings.sh [-h|--help] REPORT CONFIG TITLE
 #   REPORT  a Grype JSON report (<id>.image.vuln.grype.json); a missing file prints "no report produced"
@@ -8,8 +9,8 @@
 #   TITLE   the heading text, e.g. "backend (linux-amd64)"
 # Env: PROJECT_ROOT (default: the current folder); relative paths count from it.
 # Needs jq and yq. Only the Markdown goes to stdout (the job summary); every message goes to stderr.
-# Exit codes: 0 on success or a missing report; 1 for a report that is not a JSON object, or whose `matches` is
-# present and not an array (a report with no `matches` is empty), or a config that cannot be read;
+# Exit codes: 0 on success or a missing report; 1 for a report that is not a JSON object or is
+# without a `matches` array, or a config that cannot be read;
 # 2 wrong arguments or a PROJECT_ROOT that is no folder; 127 jq or yq is missing.
 set -Eeuo pipefail
 
@@ -43,8 +44,8 @@ if [[ ! -f "${report}" ]]; then
   exit 0
 fi
 need_tool jq yq
-# An object whose `matches`, when it has one, is an array. (A report without the key counts as empty.)
-if ! jq -e 'type == "object" and ((has("matches") | not) or (.matches | type == "array"))' "${report}" >/dev/null 2>&1; then
+# An object with a `matches` array: anything else is no Grype report, not an empty one.
+if ! jq -e 'type == "object" and (.matches | type == "array")' "${report}" >/dev/null 2>&1; then
   die "grype-findings: ${report} is not a JSON Grype report"
 fi
 

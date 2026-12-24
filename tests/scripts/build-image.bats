@@ -31,6 +31,9 @@ setup() {
   GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.org \
     GIT_AUTHOR_DATE="2024-01-02T03:04:05Z" GIT_COMMITTER_DATE="2024-01-02T03:04:05Z" \
     git -C "${R}" commit -q --allow-empty -m init
+  mkdir "${R}/ctx"
+  for f in Dockerfile.backend Dockerfile.x; do echo "FROM scratch" >"${R}/${f}"; done
+  git -C "${R}" add .
   REF="$(git -C "${R}" rev-parse HEAD)"
   cd "${R}" || return 1
   export SOURCE_URL=https://example.org/o/r VCS_REF="${REF}" VCS_BRANCH=main

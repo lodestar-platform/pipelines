@@ -600,6 +600,8 @@ check_file() {
   fi
   [[ -n "${parsed}" ]] || return 0
   while IFS=$'\t' read -r file num ref; do
+    # The reference is the project's text and goes into the log: no control character passes.
+    ref="${ref//[[:cntrl:]]/?}"
     if [[ "${ref}" == '?nofrom' ]]; then
       cant "${file}: no FROM found, so no image was checked"; continue
     fi

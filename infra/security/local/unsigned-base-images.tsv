@@ -6,4 +6,3 @@ golang	Docker Official Image: no cosign signature or attestation is published (c
 node	Docker Official Image: no cosign signature or attestation is published (cosign tree finds none)
 envoyproxy/envoy	the project publishes no cosign signature for its images (cosign tree finds none)
 ghcr.io/astral-sh/uv	Astral publishes no registry signature or attestation for the image (cosign tree and verify-attestation find none; its GitHub attestation needs `gh attestation verify` and a token)
-ghcr.io/catthehacker/ubuntu	The community act runner image for local CI replay: the project publishes no vendor signature that this check knows; it is pinned by digest, built and used on a developer machine only, never shipped

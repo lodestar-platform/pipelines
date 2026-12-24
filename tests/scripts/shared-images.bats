@@ -29,6 +29,8 @@ build_env() {
     git -C "${P}" commit -q --allow-empty -m init
   VCS_REF="$(git -C "${P}" rev-parse HEAD)"
   export VCS_REF
+  echo "FROM scratch" >"${P}/Dockerfile"
+  git -C "${P}" add Dockerfile
   stub docker 'pwd >>"$STUB_LOG"'
 }
 
@@ -79,7 +81,6 @@ build_env() {
 
 @test "build-image builds in the project folder" {
   build_env
-  echo "FROM scratch" >"${P}/Dockerfile"
   build '{"dockerfile":"Dockerfile","context":"."}' img:t
   [ "${status}" -eq 0 ]
   grep -qx "${P}" "${STUB_LOG}"
@@ -104,6 +105,9 @@ build_env() {
 
 # manifest EXTRA: the project's manifest with one image and EXTRA lines of it.
 manifest() {
+  git -C "${P}" init -q
+  echo "FROM scratch" >"${P}/Dockerfile"
+  git -C "${P}" add Dockerfile
   printf '%s\n' 'runners: {linux/amd64: ubuntu-24.04}' 'images:' '  - id: a' '    repository: r' \
     '    dockerfile: Dockerfile' "$@" >"${P}/.github/container-images.yml"
 }

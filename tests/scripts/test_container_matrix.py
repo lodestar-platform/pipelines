@@ -71,6 +71,7 @@ class Result:
 def run(tmp_path: Path) -> Runner:
     (tmp_path / ".github").mkdir()
     (tmp_path / ".github" / "container-images.yml").write_text(MANIFEST)
+    project(tmp_path)
     out_file = tmp_path / "out.txt"
 
     def _run(
@@ -104,6 +105,16 @@ def run(tmp_path: Path) -> Runner:
         return Result(proc, out_file)
 
     return _run
+
+
+def project(root: Path, *files: str) -> None:
+    """A git project with the tracked Dockerfiles the manifests of these tests name."""
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    for name in ("Dockerfile", "Dockerfile.backend", "Dockerfile.web", *files):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("FROM scratch\n")
+        subprocess.run(["git", "-C", str(root), "add", "-f", name], check=True)
 
 
 def refused(res: Result, needle: str) -> None:
@@ -279,56 +290,71 @@ def test_deploy_matrix_requires_select(run: Runner) -> None:
     [
         ("images: [", "manifest"),
         (
-            "images:\n  - {id: a, repository: r, dockerfile: Dockerfile, platforms: []}\n",
+            "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, platforms: []}\n",
             "platforms",
         ),
         (
-            "images:\n  - {id: a, repository: r, dockerfile: Dockerfile, platforms: [arm64]}\n",
+            "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, platforms: [arm64]}\n",
             "platforms",
         ),
         (
-            "images:\n  - {id: a, repository: r, dockerfile: Dockerfile, platforms: x}\n",
+            "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, platforms: x}\n",
             "platforms",
         ),
         (
-            "images:\n  - {id: a, repository: r, dockerfile: Dockerfile, platforms: [linux/s390x]}\n",
-            "no runner for 'linux/s390x'",
+            "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, platforms: [linux/s390x]}\n",
+            "platforms",
         ),
         ("- just\n- a list\n", "manifest"),
         ("schema_version: 1\n", "images"),
         ("images: []\n", "images"),
-        ("surprise: 1\nimages:\n  - {id: a, repository: r, dockerfile: Dockerfile}\n", "surprise"),
-        ("images:\n  - {id: a, repository: r, dockerfile: Dockerfile, colour: red}\n", "colour"),
+        (
+            "surprise: 1\nimages:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile}\n",
+            "surprise",
+        ),
+        (
+            "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, colour: red}\n",
+            "colour",
+        ),
         (
             (
-                "images:\n  - {id: a, repository: r, dockerfile: Dockerfile}\n"
-                "  - {id: a, repository: r, dockerfile: Dockerfile}\n"
+                "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile}\n"
+                "  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile}\n"
             ),
             "duplicate",
         ),
-        ("images:\n  - {id: Bad_ID, repository: r, dockerfile: Dockerfile}\n", "Bad_ID"),
-        ("images:\n  - {id: a, repository: r}\n", "dockerfile"),
+        (
+            "images:\n  - {id: Bad_ID, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile}\n",
+            "Bad_ID",
+        ),
+        ("images:\n  - {id: a, repository: ghcr.io/acme-org/r}\n", "dockerfile"),
         ("images:\n  - {id: a, repository: '${NOPE}/x', dockerfile: Dockerfile}\n", "NOPE"),
         (
-            "images:\n  - {id: a, repository: r, dockerfile: Dockerfile, build_args: [x]}\n",
+            "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, build_args: [x]}\n",
             "build_args",
         ),
         (
-            "images:\n  - {id: a, repository: r, dockerfile: Dockerfile, distroless: yes please}\n",
+            "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, distroless: yes please}\n",
             "distroless",
         ),
-        ("images:\n  - {id: a, repository: r, dockerfile: Dockerfile, run_env: [x]}\n", "run_env"),
         (
-            "images:\n  - {id: a, repository: r, dockerfile: Dockerfile, run_env: {K: 1}}\n",
+            "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, run_env: [x]}\n",
             "run_env",
         ),
-        ("images:\n  - {id: a, repository: r, dockerfile: Dockerfile, run_args: x}\n", "run_args"),
         (
-            "images:\n  - {id: waf, repository: r, dockerfile: Dockerfile, healthcheck_exempt: true}\n",
+            "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, run_env: {K: 1}}\n",
+            "run_env",
+        ),
+        (
+            "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, run_args: x}\n",
+            "run_args",
+        ),
+        (
+            "images:\n  - {id: waf, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, healthcheck_exempt: true}\n",
             "healthcheck_exempt",
         ),
         (
-            "images:\n  - {id: waf, repository: r, dockerfile: Dockerfile, healthcheck_exempt: '  '}\n",
+            "images:\n  - {id: waf, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, healthcheck_exempt: '  '}\n",
             "healthcheck_exempt",
         ),
     ],
@@ -340,7 +366,7 @@ def test_bad_manifest_refused(run: Runner, manifest: str, needle: str) -> None:
 @pytest.mark.parametrize("image_id", ["backend", "frontend", "a"])
 def test_only_listed_images_may_be_exempt_from_the_healthcheck(run: Runner, image_id: str) -> None:
     manifest = (
-        f"images:\n  - {{id: {image_id}, repository: r, dockerfile: Dockerfile,"
+        f"images:\n  - {{id: {image_id}, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile,"
         " healthcheck_exempt: flaky}\n"
     )
     refused(run("--matrix", manifest=manifest), "healthcheck_exempt")
@@ -348,7 +374,7 @@ def test_only_listed_images_may_be_exempt_from_the_healthcheck(run: Runner, imag
 
 def test_image_check_settings_are_accepted_and_not_rendered(run: Runner) -> None:
     manifest = (
-        "images:\n  - {id: waf, repository: r, dockerfile: Dockerfile, distroless: true,"
+        "images:\n  - {id: waf, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, distroless: true,"
         " run_env: {K: v}, run_args: ['--read-only'],"
         " healthcheck_exempt: probed by Kubernetes only}\n"
     )
@@ -391,13 +417,13 @@ def _forbidden_pairs() -> list[tuple[str, str]]:
 @pytest.mark.parametrize(("flag", "form"), _forbidden_pairs())
 def test_run_args_that_widen_the_container_are_refused(run: Runner, flag: str, form: str) -> None:
     args = {"separate": [flag, "x"], "equals": [f"{flag}=x"], "attached": [f"{flag}x"]}[form]
-    manifest = f"images:\n  - {{id: a, repository: r, dockerfile: Dockerfile, run_args: {json.dumps(args)}}}\n"
+    manifest = f"images:\n  - {{id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, run_args: {json.dumps(args)}}}\n"
     refused(run("--matrix", manifest=manifest), "run_args")
 
 
 def test_harmless_run_args_are_accepted(run: Runner) -> None:
     manifest = (
-        "images:\n  - {id: a, repository: r, dockerfile: Dockerfile,"
+        "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile,"
         " run_args: ['--read-only', '--tmpfs', '/tmp']}\n"
     )
     assert run("--matrix", manifest=manifest).code == 0
@@ -443,26 +469,24 @@ def test_the_switch_adds_arm64_on_its_native_runner(run: Runner) -> None:
 
 
 def test_arm64_output_is_true_only_when_an_arm64_leg_is_rendered(run: Runner) -> None:
-    manifest = "images:\n  - {id: a, repository: r, dockerfile: Dockerfile}\n"
+    manifest = "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile}\n"
     res = run("--matrix", manifest=manifest, env={"BUILD_ARM64": "true"})
     assert res.outputs["arm64"] == "false"  # the switch is on, but no image lists linux/arm64
     assert {e["platform"] for e in _platform_matrix(res)} == {"linux/amd64"}
 
 
 def test_a_missing_runners_map_is_refused(run: Runner) -> None:
-    manifest = "images:\n  - {id: a, repository: r, dockerfile: Dockerfile}\n"
+    manifest = "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile}\n"
     refused(run("--matrix", manifest=manifest, with_runners=False), "runners")
 
 
 def test_an_image_without_amd64_cannot_build_with_the_switch_unset(run: Runner) -> None:
-    manifest = (
-        "images:\n  - {id: a, repository: r, dockerfile: Dockerfile, platforms: [linux/arm64]}\n"
-    )
+    manifest = "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile, platforms: [linux/arm64]}\n"
     refused(run("--matrix", manifest=manifest), "linux/amd64")
     assert run("--matrix", manifest=manifest, env={"BUILD_ARM64": "true"}).code == 0
 
 
-ONE = "images:\n  - {id: a, repository: r, dockerfile: Dockerfile%s}\n"
+ONE = "images:\n  - {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile%s}\n"
 
 
 @pytest.mark.parametrize(
@@ -473,6 +497,22 @@ ONE = "images:\n  - {id: a, repository: r, dockerfile: Dockerfile%s}\n"
         (", context: 'https://example.org/x.git'", "context"),
         (", context: '-'", "context"),
         (", context: out", "leads out"),
+        (", context: github.com/evil/repo", "existing folder"),
+        (", context: Dockerfile", "existing folder"),
+        (", dockerfile_context: nowhere", "existing folder"),
+        (", build_args: {TARGETARCH: x}", "may not set TARGETARCH"),
+        (", build_args: {targetplatform: x}", "may not set targetplatform"),
+        (", build_args: {TARGET: x}", "may not set TARGET"),
+        (", build_args: {BUILDPLATFORM: x}", "may not set BUILDPLATFORM"),
+        (", build_args: {buildos: x}", "may not set buildos"),
+        (", build_args: {BuildArch: x}", "may not set BuildArch"),
+        (", build_args: {BUILDVARIANT: x}", "may not set BUILDVARIANT"),
+        (", build_args: {buildkit_syntax: evil/frontend}", "may not set buildkit_syntax"),
+        (', run_args: ["--tmpfs", "/x\\n--privileged"]', "run_args"),
+        (', run_args: ["--tmpfs=/x\\n--privileged"]', "run_args"),
+        (', run_args: ["--tmpfs="]', "run_args"),
+        (', run_args: ["--tmpfs", ""]', "run_args"),
+        (", platforms: [linux/s390x]", "platforms"),
         (", dockerfile_context: ../x", "dockerfile_context"),
         (", build_args: {BUILDKIT_SYNTAX: evil/frontend}", "BUILDKIT_SYNTAX"),
         (", build_args: {'A B': x}", "build_args"),
@@ -497,7 +537,9 @@ def test_input_of_a_pull_request_is_refused(run: Runner, tmp_path: Path, extra, 
     ["../Dockerfile", "/tmp/Dockerfile", "ci/build.txt", "Dockerfile.md", "tests/Dockerfile", "-f"],
 )
 def test_a_dockerfile_the_base_image_check_would_not_read_is_refused(run: Runner, dockerfile):
-    manifest = f"images:\n  - {{id: a, repository: r, dockerfile: '{dockerfile}'}}\n"
+    manifest = (
+        f"images:\n  - {{id: a, repository: ghcr.io/acme-org/r, dockerfile: '{dockerfile}'}}\n"
+    )
     refused(run("--matrix", manifest=manifest), "dockerfile")
 
 
@@ -549,6 +591,7 @@ def test_no_images_beside_a_manifest_with_images_is_refused(run: Runner) -> None
 def test_the_project_is_project_root(tmp_path: Path) -> None:
     (tmp_path / ".github").mkdir()
     (tmp_path / ".github" / "container-images.yml").write_text(MANIFEST)
+    project(tmp_path)
     env = {**BASE_ENV, "PATH": "/usr/bin:/bin", "PROJECT_ROOT": str(tmp_path)}
 
     def matrix() -> subprocess.CompletedProcess[str]:
@@ -559,3 +602,162 @@ def test_the_project_is_project_root(tmp_path: Path) -> None:
     env["PROJECT_ROOT"] = str(tmp_path / "none")
     proc = matrix()
     assert proc.returncode == 2 and "not a folder" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "dockerfile",
+    ["sub/Dockerfile", "Dockerfile.untracked", "linked/Dockerfile", "Dockerfile.link",
+     "./Dockerfile", "module/Dockerfile"],
+)  # fmt: skip
+def test_a_dockerfile_not_tracked_at_that_path_is_refused(run: Runner, tmp_path, dockerfile):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "dockerfile").write_text("FROM evil\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "sub"], check=True)
+    (tmp_path / "Dockerfile.untracked").write_text("FROM evil\n")
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "Dockerfile").write_text("FROM evil\n")
+    (tmp_path / "linked").symlink_to("real")
+    (tmp_path / "Dockerfile.link").symlink_to("Dockerfile")
+    module = tmp_path / "module"
+    project(module)
+    git = ["git", "-C", str(module), "-c", "user.name=t", "-c", "user.email=t@example.org"]
+    subprocess.run([*git, "commit", "-qm", "i"], check=True)
+    for name in ("real", "linked", "Dockerfile.link", "module"):
+        subprocess.run(["git", "-C", str(tmp_path), "add", name], check=True, capture_output=True)
+    manifest = f"images:\n  - {{id: a, repository: ghcr.io/acme-org/r, dockerfile: {dockerfile}}}\n"
+    refused(run("--matrix", manifest=manifest), "dockerfile")
+
+
+def test_every_dockerfile_the_matrix_accepts_is_one_the_base_image_check_reads(tmp_path: Path):
+    names = [
+        "Dockerfile", "Dockerfile.a.b", "Containerfile", "Containerfile.prod", "x.Dockerfile",
+        "x.dockerfile", "a b/Dockerfile", "d/é.dockerfile", "Dockerfile.md", "Dockerfile.txt",
+        "x.DockerFile", "dockerfile", "DOCKERFILE", "MyDockerfile", "Dockerfile-dev",
+        "tests/Dockerfile", "a/tests/b/Dockerfile", "mytests/Dockerfile", "Dockerfile.MD",
+        "build.txt", ".dockerfile", "Dockerfile.",
+    ]  # fmt: skip
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for name in names:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("FROM evil/unpinned:latest\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-f", "."], check=True)
+    env = {"PATH": "/usr/bin:/bin", "PROJECT_ROOT": str(tmp_path)}
+    check = REPO_ROOT / "infra" / "security" / "local" / "verify-base-images.sh"
+    read = subprocess.run(
+        ["bash", str(check)], env=env, capture_output=True, text=True, check=False
+    )
+    accepted = []
+    for name in names:
+        # a name PATH_RE refuses is not accepted, which is fine
+        entry = json.dumps({"dockerfile": name, "context": "."})
+        cmd = [sys.executable, str(SCRIPT), "--entry", entry]
+        if subprocess.run(cmd, env=env, capture_output=True, check=False).returncode == 0:
+            accepted.append(name)
+    assert {"Dockerfile", "x.dockerfile", "Containerfile.prod", "mytests/Dockerfile"} <= set(
+        accepted
+    )
+    assert read.returncode == 1
+    for name in accepted:
+        assert f"::error::{name}:1: " in read.stderr, name
+
+
+def test_a_yaml_error_prints_the_problem_and_the_line_and_nothing_of_the_project(run: Runner):
+    res = run("--matrix", manifest='images:\n  - "\r::set-output name=x::y\n')
+    assert res.code == 2
+    assert "::set-output" not in res.stderr and "line " in res.stderr
+    assert res.stderr.count("\n") == 1
+    res = run("--matrix", manifest="images: *secretword\n")
+    assert res.code == 2 and "secretword" not in res.stderr and "line " in res.stderr
+
+
+@pytest.mark.parametrize("label", ["self-hosted", "ubuntu-22.04", "x y"])
+def test_a_runner_the_caller_did_not_allow_is_refused(run: Runner, label: str) -> None:
+    manifest = f'runners: {{linux/amd64: "{label}"}}\n' + ONE % ""
+    refused(run("--matrix", manifest=manifest), "runner")
+
+
+def test_the_caller_chooses_the_runners(run: Runner) -> None:
+    manifest = "runners: {linux/amd64: self-hosted}\n" + ONE % ""
+    res = run("--matrix", manifest=manifest, env={"ALLOWED_RUNNERS": "self-hosted big"})
+    assert res.code == 0, res.stderr
+
+
+@pytest.mark.parametrize(
+    "repository",
+    ["ghcr.io/acme-org-evil/a", "ghcr.io/other/a", "docker.io/acme-org/a", "ghcr.io/acme-org", "a"],
+)
+def test_a_repository_outside_the_callers_prefix_is_refused(run: Runner, repository) -> None:
+    manifest = f"images:\n  - {{id: a, repository: {repository}, dockerfile: Dockerfile}}\n"
+    refused(run("--matrix", manifest=manifest), "repository")
+
+
+@pytest.mark.parametrize("prefix", ["registry.example/team/", "registry.example/team"])
+def test_the_caller_chooses_the_prefix_and_it_ends_at_a_slash(run: Runner, prefix) -> None:
+    env = {"ALLOWED_REPOSITORY_PREFIX": prefix}
+    ok = "images:\n  - {id: a, repository: registry.example/team/a, dockerfile: Dockerfile}\n"
+    assert run("--matrix", env=env, manifest=ok).code == 0
+    refused(run("--matrix", env=env, manifest=ok.replace("team/", "team-evil/")), "repository")
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("GITHUB_REPOSITORY_OWNER", "a b"),
+        ("GITHUB_REPOSITORY", "a/b c"),
+        ("GITHUB_REPOSITORY", "a/.."),
+    ],
+)
+def test_an_owner_or_repository_name_with_other_characters_is_refused(run: Runner, name, value):
+    refused(run("--matrix", env={name: value}), f"{name} does not give a valid name")
+
+
+def test_a_control_character_in_an_exemption_reason_is_refused(run: Runner) -> None:
+    manifest = ONE.replace("id: a", "id: waf") % ', healthcheck_exempt: "x\\n::warning::y"'
+    refused(run("--matrix", manifest=manifest), "healthcheck_exempt")
+
+
+def test_dump_prints_only_the_images(run: Runner) -> None:
+    res = run("--dump", manifest="version: 2026-01-01\n" + ONE % "")
+    assert res.code == 0, res.stderr
+    assert list(json.loads(res.stdout)) == ["images"]
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "1: x\nsurprise: y\n" + ONE % "",
+        "images:\n  - {1: x, colour: red}\n",
+        "version: &a [*a]\n" + ONE % "",
+        "images: &a [*a]\n",
+        "&a {images: *a}\n",
+        "images: " + "[" * 3000 + "]" * 3000 + "\n",
+    ],
+)
+def test_mixed_or_self_referencing_input_ends_in_a_clean_error_or_a_clean_dump(run, manifest):
+    res = run("--dump", manifest=manifest)
+    assert "Traceback" not in res.stderr
+    assert res.code in (0, 2), res.stderr
+    if res.code == 0:
+        assert list(json.loads(res.stdout)) == ["images"]
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "images: []\n" + ONE % "",
+        ONE % ", dockerfile: Dockerfile.web",
+        ONE % ", run_env: {A: x, A: y}",
+    ],
+)
+def test_a_key_given_twice_is_refused(run: Runner, manifest: str) -> None:
+    refused(run("--matrix", manifest=manifest), "duplicate key")
+
+
+def test_a_merge_key_may_still_be_overridden(run: Runner) -> None:
+    manifest = (
+        "images:\n  - &i {id: a, repository: ghcr.io/acme-org/r, dockerfile: Dockerfile}\n"
+        "  - {<<: *i, id: b}\n"
+    )
+    res = run("--matrix", manifest=manifest)
+    assert res.code == 0, res.stderr

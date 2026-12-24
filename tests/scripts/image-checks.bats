@@ -18,6 +18,10 @@ setup() {
   SCRIPT="${REPO_ROOT}/scripts/ci/image-checks.sh"
   export IMAGE_CHECKS_POLL=0.05
   export HEALTHCHECK_EXEMPT_IDS=waf
+  export PROJECT_ROOT="${BATS_TEST_TMPDIR}/project" GIT_CEILING_DIRECTORIES="${BATS_TEST_TMPDIR}"
+  git init -q "${PROJECT_ROOT}"
+  for f in slim full waf sneaky; do echo "FROM scratch" >"${PROJECT_ROOT}/Dockerfile.${f}"; done
+  git -C "${PROJECT_ROOT}" add .
   export STUB_LOG="${BATS_TEST_TMPDIR}/docker.log"
   : >"${STUB_LOG}"
   export IMAGE_CHECKS_MANIFEST="${BATS_TEST_TMPDIR}/images.yml"
