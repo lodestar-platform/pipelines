@@ -15,6 +15,14 @@ setup() {
   # from) and just prepend the stub dir, so the stubs resolve first but yq/jq
   # are still found.
   BASE_PATH="${PATH}"
+  # stand-ins of the pinned framework files
+  export TOOLS_DIR="${BATS_TEST_TMPDIR}/tools" PINS="${BATS_TEST_TMPDIR}/pins.tsv"
+  for name in nsa mitre inputs; do
+    mkdir -p "${TOOLS_DIR}/opt/kubescape-${name}-v1"
+    printf '{"name":"%s","settings":{"postureControlInputs":{"a":["b"]}}}' "${name}" >"${TOOLS_DIR}/opt/kubescape-${name}-v1/kubescape-${name}"
+    printf 'kubescape-%s\tv1\tany\thttps://h.example/x\t%s\n' "${name}" \
+      "$(sha256sum "${TOOLS_DIR}/opt/kubescape-${name}-v1/kubescape-${name}" | cut -d' ' -f1)" >>"${PINS}"
+  done
 }
 
 # _stub_kubescape EXIT — a stub kubescape: append its argv to $KUBESCAPE_ARGV,
@@ -728,7 +736,65 @@ EOF
   _refused "k/out.yaml is a link out of the project"
   rm "${root}/k/out.yaml"
   echo 'resources: [../../outside]' >"${root}/k/kustomization.yaml"
-  _refused "not a file of the project"
+  _refused "../../outside is outside the project"
+  rm "${root}/k/kustomization.yaml" "${root}/c/Chart.yaml"
+  printf 'name: c\n' >"${root}/c/meta.yaml"
+  ln -s meta.yaml "${root}/c/Chart.yaml"
+  _refused "c/Chart.yaml is a link out of its chart, or a linked Chart.yaml"
+  rm "${root}/Chart.yaml" "${root}/k/pod.yaml" # the linked one is the only sign of Kubernetes
+  _refused "c/Chart.yaml is a link out of its chart, or a linked Chart.yaml"
+}
+
+@test "a kustomization is refused before Kubescape: another spelling of a key, a folder named like a host, node_modules" {
+  root="$(_repo)"
+  mkdir -p "${root}/k/github.com/o/r" "${root}/node_modules/x"
+  echo 'resources: []' | tee "${root}/k/github.com/o/r/kustomization.yaml" >"${root}/node_modules/x/kustomization.yaml"
+  for text in 'Resources: [github.com/o/r]' 'Resources: [../../outside]' 'resources: [github.com/o/r]' 'resources: [../node_modules/x]' 'unknown: 1'; do
+    echo "${text}" >"${root}/k/kustomization.yaml"
+    _stub_kubescape 0
+    PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+    echo "${text}: ${status} ${output}"
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"k/kustomization.yaml: "* ]]
+    [ ! -s "${KUBESCAPE_ARGV}" ]
+  done
+}
+
+@test "Kubescape runs without a network: closed proxies, and a call of git or another fetching program refuses the result" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  sed -i '2i env >"${KUBESCAPE_ARGV}.env"; [ -z "${CALLS:-}" ] || "${CALLS}" fetch https://h.example || true' "${BATS_TEST_TMPDIR}/bin/kubescape"
+  NO_PROXY='*' no_proxy='*' HTTPS_PROXY=http://h.example PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  for name in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; do grep -qx "${name}=http://127.0.0.1:9" "${KUBESCAPE_ARGV}.env"; done
+  for name in NO_PROXY no_proxy; do grep -qx "${name}=" "${KUBESCAPE_ARGV}.env"; done
+  for tool in git ssh curl wget hg helm; do
+    CALLS="${tool}" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"${tool} was called: this scan has no network"*"this result does not count"* ]]
+    [ "$(jq -r .status "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = ERROR ]
+  done
+}
+
+@test "the frameworks come from the pinned files; a missing one is exit 127, another content exit 2, never a scan" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  sed -i '2i p=""; for a in "$@"; do [ "$p" != --use-artifacts-from ] || cp -R "$a" "${KUBESCAPE_ARGV}.d"; p="$a"; done' "${BATS_TEST_TMPDIR}/bin/kubescape"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  [[ "$(cat "${KUBESCAPE_ARGV}")" == *" --keep-local "* ]]
+  [ "$(jq -r .name "${KUBESCAPE_ARGV}.d/nsa.json" "${KUBESCAPE_ARGV}.d/mitre.json" | xargs)" = "nsa mitre" ]
+  [ "$(jq -c . "${KUBESCAPE_ARGV}.d/controls-inputs.json")" = '{"a":["b"]}' ]
+  : >"${KUBESCAPE_ARGV}"
+  echo x >>"${TOOLS_DIR}/opt/kubescape-mitre-v1/kubescape-mitre"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 2 ]
+  [[ "${output}" == *"kubescape-mitre does not match its pin"* ]]
+  rm "${TOOLS_DIR}/opt/kubescape-mitre-v1/kubescape-mitre"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 127 ]
+  [[ "${output}" == *"scripts/tools.sh kubescape"* ]]
+  [ ! -s "${KUBESCAPE_ARGV}" ]
 }
 
 @test "a chart or a nested kustomization that only the log says does not render is INCOMPLETE and named" {

@@ -40,11 +40,11 @@ need_scanner() {
 # reads as a command become spaces.
 clean_log() { LC_ALL=C sed -e 's/[[:cntrl:]]/ /g' -e 's/:::*/ /g' -e 's/###*\[/ /g'; }
 
-# refuse_chart_links DIR: stop when the chart DIR holds a link that leaves it.
+# refuse_chart_links DIR: stop when the chart DIR holds a link that leaves it, or its Chart.yaml is one.
 refuse_chart_links() {
   local link
   link="$(chart::link_out "$1")"
-  [[ -z "${link}" ]] || die "$(clean_log <<<"${link#"${REPO_ROOT}"/}") is a link out of its chart: Helm would read what it leads to. Put the file in the chart"
+  [[ -z "${link}" ]] || die "$(clean_log <<<"${link#"${REPO_ROOT}"/}") is a link out of its chart, or a linked Chart.yaml: Helm would read what it leads to. Put the file in the chart"
 }
 
 # vendored_files: a JSON list of {path, reason}, one for each node_modules folder with files that git tracks. No scanner

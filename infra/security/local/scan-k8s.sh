@@ -19,7 +19,8 @@
 #   - a .kubescapeignore at its root (gitignore syntax): the files it names are not scanned; the log counts and names
 #     the patterns. A link is refused.
 #   - a kubescape.io/skip-controls annotation: nothing (--honor-inline-exceptions=false).
-#   - a kustomization that names a remote resource, or one outside the project: refused, Kubescape would fetch or read it.
+#   - a kustomization that names anything but a plain path of a file of the project: refused (kustomization_paths.py).
+#     Behind that, Kubescape runs without a network: the frameworks are pinned files.
 #   - a link out of its chart, or a manifest that is a link out of the project: refused, Kubescape would read it.
 #
 # Usage: scan-k8s.sh [SEC_OUTPUT_DIR]   (through ../run.sh)
@@ -45,7 +46,8 @@ left out; SKIPPED nothing to scan.
 
 Exit codes: 0 GREEN; 1 RED (with SCAN_ADVISORY=1: 0, or 3 when something was left out) or ERROR; 2 misuse, a resource
 outside the project in a kustomization, a link out of a chart or the project, or a .kubescapeignore that is a link; 3
-INCOMPLETE or SKIPPED; 127 no kubescape, jq or yq.
+INCOMPLETE or SKIPPED; 127 no kubescape,
+jq, python3 or yq, or no framework files.
 
   SEC_OUTPUT_DIR  security output dir  (default: config.yaml output.base)
 USAGE
@@ -54,6 +56,11 @@ USAGE
 case "${1:-}" in -h | --help) usage ;; esac
 # shellcheck source=infra/security/local/scan_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/scan_common.sh"
+# shellcheck source=scripts/lib/sha256.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/lib/sha256.sh"
+own="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+PINS="${PINS:-${own}/tools/pins.tsv}"
+TOOLS_DIR="${TOOLS_DIR:-${own}/.tools}"
 
 # ---------- Defaults ----------
 SEC_OUTPUT_DIR="${1:-${SEC_OUTPUT_DIR:-}}"
@@ -99,6 +106,7 @@ lib_banner "scan-k8s" "Kubernetes workload/posture scan (Kubescape)"
 
 need_scanner jq
 need_scanner yq
+need_scanner python3
 need_scanner kubescape
 cfg '.exceptions.kubescape // [] | .[].id' | jq -Rn '[inputs | {name: "exceptions.kubescape \(.)", policyType: "postureExceptionPolicy",
   actions: ["disable"], resources: [{designatorType: "Attributes", attributes: {kind: ".*"}}], posturePolicies: [{controlID: .}]}]' >"${exceptions}"
@@ -110,7 +118,7 @@ has_k8s=0
 # Each test reads a captured value, never a pipe: a reader that stops early could kill a still-
 # writing find with SIGPIPE under pipefail. The first find stops at its first hit (-print -quit);
 # the fallback greps the files in batches (-exec ... {} +) and its whole output is captured.
-if [[ -n "$(find "${REPO_ROOT}" -type f \( -name 'Chart.yaml' -o -name 'kustomization.yaml' -o -name 'kustomization.yml' \) \
+if [[ -n "$(find "${REPO_ROOT}" \( -name 'Chart.yaml' -o -name 'kustomization.yaml' -o -name 'kustomization.yml' -o -name 'Kustomization' \) \
   -not -path '*/node_modules/*' -not -path '*/.git/*' -print -quit 2>/dev/null)" ]]; then
   has_k8s=1
 elif [[ -n "$(find "${REPO_ROOT}" -type f -not -path '*/node_modules/*' -not -path '*/.git/*' \
@@ -133,28 +141,41 @@ done < <(find "${REPO_ROOT}" -type l \( -name '*.yaml' -o -name '*.yml' -o -name
   -not -path '*/node_modules/*' -not -path '*/.git/*' -print0)
 while IFS= read -r -d '' _c; do refuse_chart_links "${_c%/*}"; done < <(find "${REPO_ROOT}" -name Chart.yaml \
   -not -path '*/node_modules/*' -not -path '*/.git/*' -print0)
-# A resource, base or component is a path; one that is not there is an address, which Kubescape fetches without a word
-# when that fails. Kustomize trims a line end before it runs git fetch, so a block scalar is an address too. Every
-# other field takes a URL only with its scheme.
-while IFS= read -r -d '' _k; do
-  if ! _remote="$(yq -o=json -I=0 '.' "${_k}" 2>/dev/null | jq -r '
-      ([.resources, .bases, .components, .generators, .transformers, .validators, .crds, .configurations] | .[] | arrays | .[] | strings
-        | "path\t" + gsub("[\n\t]"; "\u0001")),
-      (del(.commonAnnotations, .commonLabels, .labels, .patches[]?.patch, .configMapGenerator[]?.literals, .secretGenerator[]?.literals)
-        | .. | strings | sub("^\\s+"; "") | sub("\\s+$"; "") | select(contains("://") and (contains("\n") | not)) | "url\t")' 2>/dev/null)"; then
-    die "a kustomization cannot be read: $(clean_log <<<"${_k#"${REPO_ROOT}"/}")"
-  fi
-  while IFS=$'\t' read -r _kind _path; do
-    [[ -n "${_kind}" ]] || continue
-    _real=""
-    [[ "${_kind}" != path || ! -e "${_k%/*}/${_path}" ]] || _real="$(realpath -- "${_k%/*}/${_path}")"
-    [[ "${_real}/" == "${REPO_ROOT%/}"/* ]] ||
-      die "$(clean_log <<<"${_k#"${REPO_ROOT}"/}") names a resource that is not a file of the project: Kubescape would fetch or read it. Vendor it"
-  done <<<"${_remote}"
-done < <(find "${REPO_ROOT}" \( -name kustomization.yaml -o -name kustomization.yml -o -name Kustomization \) \
-  -not -path '*/node_modules/*' -not -path '*/.git/*' -print0)
+# What a kustomization may load. Kubescape renders each one it finds, and Kustomize fetches without a word.
+if ! _why="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/kustomization_paths.py" "${REPO_ROOT}")"; then
+  die "refused, Kubescape would fetch or read something else than the project's files: $(clean_log <<<"${_why:-the kustomizations cannot be checked}")"
+fi
+
+# ---------- The frameworks ---------------------------------------------------
+# Pinned files (tools/pins.tsv, scripts/tools.sh kubescape), so that the scan needs no network.
+artifacts="$(mktemp -d)"
+lib_cleanup_register "${artifacts}"
+for _n in nsa mitre inputs; do
+  read -r _version _sha < <(awk -F'\t' -v n="kubescape-${_n}" '$1 == n {print $2, $5; exit}' "${PINS}") || true
+  _file="${TOOLS_DIR}/opt/kubescape-${_n}-${_version:-}/kubescape-${_n}"
+  [[ -f "${_file}" ]] || {
+    error "Kubescape's framework file ${_file} is missing (bash scripts/tools.sh kubescape): nothing was scanned"
+    exit 127
+  }
+  [[ "$(sha256::hash "${_file}")" == "${_sha:-}" ]] || die "${_file} does not match its pin: install it again (bash scripts/tools.sh kubescape)"
+  cp "${_file}" "${artifacts}/${_n}.json"
+done
+jq -e '.settings.postureControlInputs | objects' "${artifacts}/inputs.json" >"${artifacts}/controls-inputs.json" ||
+  die "the pinned kubescape-inputs has no control inputs"
 
 # ---------- Scan (offline workload scan, NSA + MITRE frameworks) -------------
+# The second layer behind the check above: Kubescape runs without a working network. The programs that Kustomize could
+# call are stand-ins that fail and leave a mark, and every proxy is a closed port. Go asks no proxy for an address of
+# this machine itself: that one only the check above refuses.
+standins="$(mktemp -d)"
+lib_cleanup_register "${standins}"
+for _t in git ssh curl wget hg helm; do
+  # shellcheck disable=SC2016 # the stand-in expands it
+  printf '%s\n' '#!/bin/sh' ': >"${0%/*}/called"' 'echo "${0##*/} was called: this scan has no network" >&2' 'exit 1' >"${standins}/${_t}"
+  chmod +x "${standins}/${_t}"
+done
+no_network=(env "PATH=${standins}:${PATH}" NO_PROXY="" no_proxy="")
+for _v in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; do no_network+=("${_v}=http://127.0.0.1:9"); done
 # One invocation writes both the SARIF and the JSON. Kubescape exits 0 whether or not it
 # found anything; the exit code is captured (an `if`, so `set -e`/ERR does not abort first)
 # and only a code other than 0 is an error.
@@ -182,7 +203,7 @@ if [ -f "${REPO_ROOT%/}/.kubescapeignore" ]; then
 fi
 # shellcheck disable=SC2054 # sarif,json is one word
 scan=(kubescape scan framework "${KUBESCAPE_FRAMEWORKS}" "${REPO_ROOT}" "${ks_verbose[@]}" "${KUBESCAPE_EXCLUDE[@]}"
-  --honor-inline-exceptions=false --exceptions "${exceptions}" --format sarif,json --output "${base}")
+  --use-artifacts-from "${artifacts}" --keep-local --honor-inline-exceptions=false --exceptions "${exceptions}" --format sarif,json --output "${base}")
 _show_run "${scan[@]}"
 if [[ "${DRY_RUN}" == "true" ]]; then
   run "${scan[@]}"
@@ -192,7 +213,9 @@ fi
 ks_rc=0
 ks_log="$(mktemp)"
 lib_cleanup_register "${ks_log}"
-run "${scan[@]}" 2>&1 | tee "${ks_log}" | clean_log || ks_rc=$?
+run "${no_network[@]}" "${scan[@]}" 2>&1 | tee "${ks_log}" | clean_log || ks_rc=$?
+[[ ! -e "${standins}/called" ]] ||
+  die "Kubescape called a program that reaches the network (its line is above) for a file of the project: refused, this result does not count"
 
 # ---------- Errors: a tool error is never a verdict ---------------------------
 [ "${ks_rc}" -eq 0 ] || ks_error "${ks_rc}" "kubescape exited ${ks_rc}: its own error is above. Fix what it names. A file that is not a Kubernetes manifest can be left out with a .kubescapeignore file at the repository root (gitignore syntax; Kubescape reads it by itself)."

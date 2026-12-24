@@ -13,9 +13,9 @@
 #   - an inline skip (a checkov:skip comment, a checkov.io/skip annotation): it holds for its one resource, and the log
 #     counts and names them.
 #   - a chart's ci/scan-iac.yaml: the values for its render; the log names the file and the keys it sets.
-#   - a chart with a link that leaves it: refused, Helm would read what it leads to.
-#   - a hidden folder, which Checkov does not read: a file in it with apiVersion and kind, a template or a Terraform file is
-#     listed as not scanned. So are .tofu and .tf.json files, and tracked files in node_modules.
+#   - a chart with a link that leaves it, or whose Chart.yaml is a link: refused, Helm would read what it leads to.
+#   - a hidden folder, which Checkov does not read: a file in it with apiVersion and kind, or that is no YAML, a template or
+#     a Terraform file is listed as not scanned. So are .tofu and .tf.json files, and tracked files in node_modules.
 #
 # Usage: scan-iac.sh [SEC_OUTPUT_DIR]   (through ../run.sh)
 # -----------------------------------------------------------------------------
@@ -120,8 +120,8 @@ except re.error as e:
 # Each of them must show in Checkov's records, or it was not read.
 # shellcheck disable=SC2016
 _py() {
-  python3 -I -c '
-import json, os, re, sys, urllib.parse
+  YQ_BIN="${YQ_BIN}" python3 -I -c '
+import json, os, re, subprocess, sys, urllib.parse
 mode, root, tmp, pats = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 # the subcharts below a chart. Not [^/]+: Checkov 3.4 joins the characters of the skip-path
 # list into one regex, so a generated path holds no "]".
@@ -184,11 +184,28 @@ def template(body):
     res = d.get("Resources")
     return "AWSTemplateFormatVersion" in d or (isinstance(res, dict) and any(
         isinstance(r, dict) and isinstance(r.get("Type"), str) and "::" in r["Type"] for r in res.values()))
+def manifest(body):
+    # a mapping, at any depth, with apiVersion and kind; also what cannot be parsed. As parsed: a key can be quoted or
+    # escaped. JSON is YAML too.
+    try:
+        done = subprocess.run([os.environ["YQ_BIN"], "-o=json", "-I=0", "explode(.)"], input=body, capture_output=True, check=True)
+        docs = [json.loads(line) for line in done.stdout.splitlines()]
+    except (OSError, ValueError, RecursionError, subprocess.CalledProcessError):
+        return True
+    while docs:
+        d = docs.pop()
+        if isinstance(d, dict) and {"apiVersion", "kind"} <= set(d):
+            return True
+        docs += d.values() if isinstance(d, dict) else d if isinstance(d, list) else []
+    return False
 def out(*items):
     sys.stdout.write("".join(i + "\0" for i in items))
 if mode == "prep":
     files = [f for f in sys.stdin.read().split("\0") if f]
     known = [f for f in files if os.path.isfile(os.path.join(root, f)) and not os.path.islink(os.path.join(root, f))]
+    # not known as a chart: neither rendered nor checked for links
+    open(os.path.join(tmp, "linked"), "w").write("".join(
+        f + "\0" for f in files if f.split("/")[-1] == "Chart.yaml" and f not in known and os.path.islink(os.path.join(root, f)) and not skipped(f)))
     open(os.path.join(tmp, "known"), "w").write("".join(f + "\0" for f in known))
     dirs = [f[: -len("Chart.yaml")] for f in known if f.split("/")[-1] == "Chart.yaml"]
     with open(os.path.join(tmp, "chartlist"), "w") as c:
@@ -204,8 +221,8 @@ if mode == "prep":
         body = None
         if hidden(f):
             body = read(f)
-            if f.endswith((".tf", ".tf.json", ".tofu", ".tofu.json")) or (f.endswith((".yaml", ".yml", ".json", ".template")) and (
-                    template(body) or all(re.search(rb"[\"\x27]?\b" + k + rb"[\"\x27]?\s*:", body) for k in (b"apiVersion", b"kind")))):
+            if f.lower().endswith((".tf", ".tf.json", ".tofu", ".tofu.json")) or (
+                    f.lower().endswith((".yaml", ".yml", ".json", ".template")) and (template(body) or manifest(body))):
                 unseen.append((f, "in a hidden folder, which Checkov does not read"))
         elif f.endswith((".tf.json", ".tofu", ".tofu.json")):
             unseen.append((f, "Checkov does not read this kind of Terraform file"))
@@ -266,10 +283,13 @@ if git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   git_prefix="$(git -C "${REPO_ROOT}" rev-parse --show-prefix)"
   git -C "${REPO_ROOT}" ls-files -z >"${tmp}/listed"
 else
-  find "${REPO_ROOT}" -type f -not -path '*/node_modules/*' -not -path '*/.git/*' -print0 | LC_ALL=C sort -z |
+  find "${REPO_ROOT}" \( -type f -o -type l \) -not -path '*/node_modules/*' -not -path '*/.git/*' -print0 | LC_ALL=C sort -z |
     while IFS= read -r -d '' _f; do printf '%s\0' "${_f#"${REPO_ROOT}"/}"; done >"${tmp}/listed"
 fi
 _py prep "${REPO_ROOT}" "${tmp}" <"${tmp}/listed" >"${tmp}/prep"
+if IFS= read -r -d '' _f <"${tmp}/linked"; then
+  die "$(clean_log <<<"${_f}") is a link: its chart would not be scanned. Make it a file"
+fi
 {
   IFS= read -r -d '' has_iac
   IFS= read -r -d '' raw_k8s

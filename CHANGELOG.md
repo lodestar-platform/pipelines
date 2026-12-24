@@ -32,4 +32,6 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   fail unless the caller sets `SCAN_ADVISORY`; a scan that did not run, or not completely, never passes. A project takes
   something out only with an id or path and a reason under `exceptions`, and the output names it. What a scanner leaves
   out by itself is listed, and then `SCAN_ADVISORY` does not pass and no SARIF run is written. Checkov and GuardDog
-  are installed from lock files with hashes (`scripts/tools.sh checkov`, `guarddog`).
+  are installed from lock files with hashes (`scripts/tools.sh checkov`, `guarddog`). Kubescape runs without a network,
+  with pinned framework files (`scripts/tools.sh kubescape`), and only when every kustomization names plain paths of
+  the project's files.

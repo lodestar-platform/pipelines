@@ -5,7 +5,7 @@
 # and always removes the container, also after a signal.
 #
 # DAST_TARGET_RUNNING=true scans a target that is already up instead of starting one; DAST_ZAP_CONTAINER names the ZAP
-# container, removed by name.
+# container. Each container is removed by the id that docker gave it.
 #
 # What a file of the project can do: name the path of the health check (dast.health_path), a path of plain characters.
 # The image, the address, the port and the ZAP image come from the caller's environment, never from a file.

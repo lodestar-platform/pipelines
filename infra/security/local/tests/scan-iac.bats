@@ -1977,6 +1977,21 @@ EOF
   done
 }
 
+@test "a chart whose Chart.yaml is a link stops the scan before Helm, also inside the chart and in a git checkout" {
+  root="$(_repo)"
+  _stub_checkov 0
+  mv "${root}/charts/my-app/Chart.yaml" "${root}/charts/my-app/meta.yaml"
+  ln -s meta.yaml "${root}/charts/my-app/Chart.yaml"
+  for _ in folder checkout; do
+    PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"charts/my-app/Chart.yaml is a link"* ]]
+    [ ! -s "${HELM_ARGV}" ]
+    git -C "${root}" init -q
+    git -C "${root}" add .
+  done
+}
+
 @test "Helm sees nothing of the caller's environment" {
   root="$(_repo)"
   _stub_checkov 0
@@ -2033,9 +2048,14 @@ STUB
   printf '%s\n' '{"apiVersion": "v1", "kind": "List", "items": []}' >"${root}/.h/list.json"
   printf '%s\n' '{apiVersion: v1, kind: Pod}' >"${root}/deploy/.flow.yaml"
   printf '%s\n' 'apiVersion: 1' 'mankind: x' >"${root}/.h/no.yaml"
+  printf '%s\n' '"\x61piVersion": v1' 'kind: Pod' >"${root}/.h/escaped.yaml"
+  printf '%s\n' 'a: [' >"${root}/.h/broken.yaml"
+  printf '%s\n' 'note: |' '  apiVersion: v1' '  kind: Pod' >"${root}/.h/text.yaml"
+  printf '%s\n' 'apiVersion: v1' 'kind: Pod' | tee "${root}/.h/upper.YAML" >"${root}/.h/upper.YML"
+  : >"${root}/.h/upper.TF"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
   [ "${status}" -eq 3 ]
-  [ "$(jq -r '[.unscanned[].path] | sort | join(" ")' "${BATS_TEST_TMPDIR}/out/iac/report.json")" = ".h/list.json .h/quoted.yaml .h/role.yaml .h/single.yml deploy/.flow.yaml" ]
+  [ "$(jq -r '[.unscanned[].path] | sort | join(" ")' "${BATS_TEST_TMPDIR}/out/iac/report.json")" = ".h/broken.yaml .h/escaped.yaml .h/list.json .h/quoted.yaml .h/role.yaml .h/single.yml .h/upper.TF .h/upper.YAML .h/upper.YML deploy/.flow.yaml" ]
 }
 
 @test "a tracked file in node_modules is listed as not scanned; an exception for its folder leaves it out" {

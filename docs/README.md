@@ -130,7 +130,7 @@ PROJECT_ROOT=../service bash infra/security/run.sh sbom-generate.sh -q
 | `verify-image-digest.sh` | an image reference has the digest captured at build | none |
 | `scan-osv.sh` | known vulnerabilities and malicious packages in the lockfiles | osv-scanner, jq |
 | `scan-iac.sh` | misconfigurations in Terraform, CloudFormation, Kubernetes files and rendered Helm charts | checkov, helm, jq, python3 |
-| `scan-k8s.sh` | manifests and charts against the NSA-CISA and MITRE frameworks | kubescape, jq, yq |
+| `scan-k8s.sh` | manifests and charts against the NSA-CISA and MITRE frameworks, without a network | kubescape and its framework files, jq, python3, yq |
 | `scan-malware-heuristic.sh` | direct dependencies whose name imitates a known package | guarddog, git, jq, python3, yq |
 | `scan-dast.sh` | the OWASP ZAP baseline against a running app | Docker, curl, jq |
 
@@ -157,12 +157,20 @@ bash scripts/tools.sh checkov
 bash scripts/tools.sh guarddog
 ```
 
+Kubescape's frameworks and control inputs are three pinned files (`kubescape-*` in `tools/pins.tsv`, one release of its
+regolibrary). `scan-k8s.sh` checks their sha256 at every run; a missing file is exit 127, another content exit 2:
+
+```bash
+bash scripts/tools.sh kubescape
+```
+
 A script that uses syft, grype, grant, osv-scanner, checkov, kubescape or guarddog runs only when the one on `PATH`
 reports the pinned version, else exit 127 with both versions (also with `DRY_RUN=true`: the scripts scan all the same).
 
 Renovate raises the pins in `config.yaml` (the two regex managers in `renovate.json`). No checksum of these tools is
 in this repository: `tools-install.sh` reads the release's own checksum file, so a version bump needs no second edit.
-The DAST image's digest changes with its tag, by Renovate. A new version of Checkov or GuardDog needs its lock file
+The DAST image's digest changes with its tag, by Renovate. For a new regolibrary release Renovate raises the version in
+`tools/pins.tsv`; put it into the three addresses and write the three new sha256 by hand. A new version of Checkov or GuardDog needs its lock file
 compiled again; a test compares the two:
 
 ```bash
@@ -197,7 +205,7 @@ that did not happen, or not completely, never passes.
 - OSV: a lockfile that it cannot read, and a link with the name of a lockfile
 - Checkov: files that it drops, `.tofu` and `.tf.json` files, `.tf` files with a resource when it wrote no Terraform
   result (it also writes none when it has no check for any of the resources), and in a hidden folder Terraform files,
-  templates and every file with `apiVersion` and `kind`
+  templates and every YAML or JSON file with `apiVersion` and `kind`, or that does not parse
 - Kubescape: files that it cannot read, a chart or a nested kustomization that does not render
 - GuardDog: a package that is not from the registry, and every setting in a manifest that could bring in another one
 
@@ -205,7 +213,7 @@ that did not happen, or not completely, never passes.
 |---|---|---|
 | `SCAN_ADVISORY` | findings of a complete scan exit 0 | off |
 | `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY` | OSV's database | `.tools/cache/osv` of this repository |
-| `KS_CACHE_DIR` | Kubescape's frameworks | `.tools/cache/kubescape` of this repository |
+| `KS_CACHE_DIR` | Kubescape's own cache; the frameworks do not come from it | `.tools/cache/kubescape` of this repository |
 | `KUBESCAPE_VERBOSE` | `1` prints the failed controls of each resource | off |
 | `SECURITY_GUARDDOG_TIMEOUT_SECONDS` | time limit per package | `120` |
 | `DAST_TARGET_IMAGE` | the app image that `scan-dast.sh` starts | none: SKIPPED |
@@ -223,10 +231,31 @@ What a file of the project can do to each scan:
 | Scan | Allowed, and named in the output | Refused (exit 2) or without effect |
 |---|---|---|
 | OSV | `exceptions.osv` | an `osv-scanner.toml` is refused; a `.gitignore` hides nothing; a `pom.xml`'s registries are not asked |
-| Checkov | `exceptions.checkov`, `exceptions.checkov_paths`, inline skips, a chart's `ci/scan-iac.yaml` with the keys it sets | a `.checkov.yaml` or `.yml` at the root is refused: it can run code. A chart with a link that leaves it is refused: Helm would read the file |
-| Kubescape | `exceptions.kubescape`, a `.kubescapeignore` at the root | a kustomization with a resource outside the project, a chart with a link that leaves it, a manifest that is a link out of the project and a `.kubescapeignore` that is a link are refused; skip annotations have no effect |
-| GuardDog | nothing | another package index, a URL, a path, a Git source, a pip option that is not known as harmless and a quoted `.npmrc` key are listed as not scanned; pnpm's and npm's overrides are not read |
+| Checkov | `exceptions.checkov`, `exceptions.checkov_paths`, inline skips, a chart's `ci/scan-iac.yaml` with the keys it sets | a `.checkov.yaml` or `.yml` at the root is refused: it can run code. A chart with a link that leaves it, or whose `Chart.yaml` is a link, is refused: Helm would read the file |
+| Kubescape | `exceptions.kubescape`, a `.kubescapeignore` at the root | a kustomization that names anything but a plain path of a file of the project (below), a chart with a link that leaves it or whose `Chart.yaml` is a link, a manifest that is a link out of the project and a `.kubescapeignore` that is a link are refused; skip annotations have no effect |
+| GuardDog | nothing | another package index, a URL, a path, a Git source, a pip option that is not known as harmless, a requirements file in another encoding than UTF-8 and a quoted `.npmrc` key are listed as not scanned; pnpm's and npm's overrides are not read |
 | ZAP | `dast.health_path`, a plain path | the image, the address and the ports are the caller's only |
+
+**A chart that shares files through a link** (`charts/common -> ../../common`) is refused with exit 2, by both scans and
+by the chart gate. Make the shared chart a dependency in `Chart.yaml` instead, and commit the package that
+`helm dependency update` writes to `charts/`:
+
+```yaml
+dependencies:
+  - {name: common, version: 1.0.0, repository: "file://../common"}
+```
+
+**A kustomization** is checked before Kubescape starts, since Kustomize fetches a git address or a URL wherever it takes
+a path:
+
+- Every path is a plain relative one, of a file or folder that is there, in the project and outside `node_modules`. No
+  address, `?`, `:`, `//` or `.git`.
+- A first part with a dot is a host name for Kustomize, also when there is such a folder: write `./v1.2/base`.
+- A key that the check does not know, a key given twice, a merge key (`<<`), a linked kustomization file and a folder
+  under `generators`, `transformers` or `validators` are refused.
+
+Behind this check, Kubescape runs with `git`, `ssh`, `curl`, `wget`, `hg` and `helm` replaced by programs that fail, and
+with every proxy set to a closed port. A call of one of them refuses the whole result.
 
 Exceptions are lists in the project's `infra/security/config.yaml`. Each entry has an exact id or path, and a reason:
 
