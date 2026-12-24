@@ -14,6 +14,9 @@
 # relative to PROJECT_ROOT).
 # Exit codes: 0 both flavours pass; 1 no chart folder, a render failed, holds no rule group, or there is no unit test
 # file; promtool's own status when it fails; 2 an argument or a PROJECT_ROOT that is no folder; 127 a tool is missing.
+# RULES_TEST_RELEASE and RULES_TEST_NAMESPACE (default svc, app): the render that the test files' series use.
+# CHART_RULES_SET and CHART_GMP_SET: the helm --set flags (k=v,k=v) that turn the rules on and choose the gmp flavour
+# (defaults: the template chart's; empty: none).
 set -Eeuo pipefail
 
 own="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -56,8 +59,8 @@ extract() {
   shift 2
   mkdir -p "${dir}"
   # ci/identity.yaml: the host and the runbook link values.yaml does not hold.
-  helm template svc "${CHART}" -n app -f "${CHART}/ci/identity.yaml" --set monitoring.prometheusRule=true \
-    --set monitoring.alerts.certificateExpiry.enabled=true "$@" >"${dir}/render.yaml" ||
+  helm template "${RULES_TEST_RELEASE:-svc}" "${CHART}" -n "${RULES_TEST_NAMESPACE:-app}" -f "${CHART}/ci/identity.yaml" \
+    ${rules_set[@]+"${rules_set[@]}"} "$@" >"${dir}/render.yaml" ||
     die "rules-test: ${flavour}: the render failed"
   yq ea "[select(${kinds}) | .spec.groups[]] | {\"groups\": .}" "${dir}/render.yaml" >"${dir}/rules.yaml"
   [[ "$(yq '.groups | length' "${dir}/rules.yaml")" -gt 0 ]] || die "rules-test: ${flavour}: the render holds no rule group"
@@ -70,8 +73,14 @@ extract() {
   count=$((count + ${#tests[@]} + ${#own[@]}))
 }
 
+rules_set=() gmp_set=()
+value="${CHART_RULES_SET-monitoring.prometheusRule=true,monitoring.alerts.certificateExpiry.enabled=true}"
+[[ -z "${value}" ]] || rules_set=(--set "${value}")
+value="${CHART_GMP_SET-monitoring.flavour=gmp,monitoring.gmp.clusterRules.enabled=true}"
+[[ -z "${value}" ]] || gmp_set=(--set "${value}")
+
 count=0
 extract prometheus-operator '.kind == "PrometheusRule"'
 extract gmp '.kind == "Rules" or .kind == "ClusterRules"' \
-  --set monitoring.flavour=gmp --set monitoring.gmp.clusterRules.enabled=true
+  ${gmp_set[@]+"${gmp_set[@]}"}
 echo "rules-test: the rules of both flavours pass promtool check and ${count} unit-test file runs"

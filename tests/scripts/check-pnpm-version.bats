@@ -9,9 +9,12 @@ setup() {
   P="${BATS_TEST_TMPDIR}/my project"
   mkdir -p "${P}" "${BATS_TEST_TMPDIR}/bin" "${BATS_TEST_TMPDIR}/elsewhere"
   cd "${BATS_TEST_TMPDIR}/elsewhere" || return 1
-  printf '#!/bin/sh\necho "${STUB_PNPM:-12.0.1}"\n' >"${BATS_TEST_TMPDIR}/bin/pnpm"
+  # Like pnpm: unless told to ignore it, it runs the version that packageManager names.
+  printf '%s\n' '#!/bin/sh' 'if [ "$pnpm_config_pm_on_fail" = ignore ]; then echo "${STUB_PNPM:-12.0.1}"' \
+    'else sed -n "s/.*pnpm@\([0-9.]*\).*/\1/p" package.json; fi' >"${BATS_TEST_TMPDIR}/bin/pnpm"
   chmod +x "${BATS_TEST_TMPDIR}/bin/pnpm"
   export PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" PROJECT_ROOT="${P}"
+  unset PINNED_PNPM_VERSION pnpm_config_pm_on_fail
   echo '{"packageManager": "pnpm@12.0.1"}' >"${P}/package.json"
 }
 
@@ -60,4 +63,16 @@ setup() {
 @test "started through a link it still checks" {
   ln -s "${SCRIPT}" "${BATS_TEST_TMPDIR}/link.mjs"
   STUB_PNPM=11.0.0 run -1 node "${BATS_TEST_TMPDIR}/link.mjs"
+}
+
+@test "the pinned pnpm is asked, not the one packageManager would switch to" {
+  echo '{"packageManager": "pnpm@11.0.0"}' >"${P}/package.json"
+  run -1 node "${SCRIPT}"
+  [[ "${output}" == *"pnpm 12.0.1 is running but packageManager names pnpm@11.0.0"* ]]
+}
+
+@test "packageManager that differs from the pin fails, with both versions" {
+  PINNED_PNPM_VERSION=12.0.1 run -0 node "${SCRIPT}"
+  STUB_PNPM=12.0.1 PINNED_PNPM_VERSION=12.5.0 run -1 node "${SCRIPT}"
+  [[ "${output}" == *"packageManager names pnpm@12.0.1 but mise.toml pins pnpm 12.5.0"* ]]
 }

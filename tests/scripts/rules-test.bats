@@ -29,6 +29,7 @@ setup() {
   : >"${CHART}/tests/rules/a.test.yaml"
   : >"${CHART}/tests/rules/gmp/g.test.yaml"
   export CHART
+  unset RULES_TEST_RELEASE RULES_TEST_NAMESPACE CHART_RULES_SET CHART_GMP_SET
 }
 
 @test "a missing tool is named with the install hint, exit 127" {
@@ -65,8 +66,8 @@ setup() {
   run bash "${SCRIPT}"
   [ "${status}" -eq 0 ]
   [ "${lines[-1]}" = "rules-test: the rules of both flavours pass promtool check and 3 unit-test file runs" ]
-  stub_called "helm template svc ${CHART} -n app -f ${CHART}/ci/identity.yaml --set monitoring.prometheusRule=true --set monitoring.alerts.certificateExpiry.enabled=true"
-  stub_called "--set monitoring.flavour=gmp --set monitoring.gmp.clusterRules.enabled=true"
+  stub_called "helm template svc ${CHART} -n app -f ${CHART}/ci/identity.yaml --set monitoring.prometheusRule=true,monitoring.alerts.certificateExpiry.enabled=true"
+  stub_called "--set monitoring.flavour=gmp,monitoring.gmp.clusterRules.enabled=true"
   [ "$(grep -c '^helm template' "${STUB_LOG}")" -eq 2 ]
   [ "$(grep -c '^promtool check rules ' "${STUB_LOG}")" -eq 2 ]
   grep -q '^promtool test rules ./a.test.yaml$' "${STUB_LOG}"
@@ -156,4 +157,11 @@ if [[ "$*" == *"groups | length"* ]]; then echo 2; else echo "groups: []"; fi'
   run -0 bash "${SCRIPT}"
   [[ "${output}" == *"pinned-promtool"* ]]
   run ! stub_called "promtool"
+}
+
+@test "the release, the namespace and the chart flags are settings" {
+  RULES_TEST_RELEASE=rel RULES_TEST_NAMESPACE=space CHART_RULES_SET=a.r=1 CHART_GMP_SET="" run -0 bash "${SCRIPT}"
+  stub_called "helm template rel ${CHART} -n space "
+  stub_called "--set a.r=1"
+  run ! stub_called "monitoring."
 }

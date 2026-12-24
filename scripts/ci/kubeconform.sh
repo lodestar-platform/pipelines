@@ -24,10 +24,16 @@
 #   CLOUDFLARED_DIR   the folder of the tunnel connector's manifests (default deploy/cloudflared)
 #   RENDER_FLOOR      the least resources of the default render (default 27)
 #   DEPLOY_RELEASE    the release name (default: the name in project.yaml)
-# A folder or file that is missing fails, a default one too.
+#   BOOTSTRAP_GMP_ENV the environment of the bootstrap with the GMP ClusterRules (default prod)
+#   K8S_VERSION       the Kubernetes version, N.N.N; tools/pins.tsv must hold its spec (default: the pinned one)
+#   CHART_MONITOR_SET, CHART_GMP_SET, CHART_FEATURE_SET, CHART_PROXY_SET
+#                     the helm --set flags (k=v,k=v) for the monitors, the gmp flavour, every optional object and the
+#                     Cloud SQL proxy (defaults: the template chart's; empty: none)
+# SECRETSTORE_DIR or CLOUDFLARED_DIR given empty turns that folder off. Else a folder or file that is missing fails,
+# a default one too, and so does a render or a manifest without a resource.
 # Exit codes: 0 every render valid; 1 no chart folder, a render or a validation failed, a canary validated, the render
 # is below its floor, or the pin row or the spec is missing or wrong; 2 an argument, a PROJECT_ROOT that is no folder or
-# an unreadable project.yaml; 127 a tool is missing.
+# an unreadable project.yaml or a K8S_VERSION of another form; 127 a tool is missing.
 set -Eeuo pipefail
 
 own="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -57,8 +63,14 @@ PROJECT_ROOT="$(CDPATH='' cd -- "${PROJECT_ROOT}" && pwd)"
 in_project() { [[ "$1" == /* ]] && printf '%s\n' "$1" || printf '%s\n' "${PROJECT_ROOT}/$1"; }
 CHART="$(in_project "${CHART:-charts/app}")"
 BOOTSTRAP="$(in_project "${BOOTSTRAP_SCRIPT:-scripts/k8s-bootstrap.sh}")"
-SECRETSTORES="$(in_project "${SECRETSTORE_DIR:-deploy/external-secrets}")"
-CLOUDFLARED="$(in_project "${CLOUDFLARED_DIR:-deploy/cloudflared}")"
+# Unset is the default folder; empty turns it off.
+SECRETSTORES="${SECRETSTORE_DIR-deploy/external-secrets}"
+CLOUDFLARED="${CLOUDFLARED_DIR-deploy/cloudflared}"
+[[ -z "${SECRETSTORES}" ]] || SECRETSTORES="$(in_project "${SECRETSTORES}")"
+[[ -z "${CLOUDFLARED}" ]] || CLOUDFLARED="$(in_project "${CLOUDFLARED}")"
+if [[ -n "${K8S_VERSION:-}" && ! "${K8S_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  fail "kubeconform: K8S_VERSION must be N.N.N, not ${K8S_VERSION}"; exit 2
+fi
 TOOLS_DIR="${own}/.tools"
 export PATH="${TOOLS_DIR}/bin:${PATH}"
 [[ -d "${CHART}" ]] || die "kubeconform: no chart folder ${CHART}"
@@ -72,8 +84,10 @@ exit_hook_add rm -rf "${WORK}"
 
 # The pinned Kubernetes OpenAPI spec (the chart's kubeVersion floor), checked against its pin.
 # No row: read fails at once, so `|| true` lets the next line say why.
-read -r KUBERNETES_VERSION SPEC_SHA < <(awk -F'\t' '$1 == "k8s-openapi" {print $2, $5}' "${own}/tools/pins.tsv") || true
-[[ -n "${KUBERNETES_VERSION:-}" ]] || die "kubeconform: tools/pins.tsv has no k8s-openapi row"
+read -r KUBERNETES_VERSION SPEC_SHA < <(awk -F'\t' -v v="${K8S_VERSION:-}" \
+  '$1 == "k8s-openapi" && (v == "" || $2 == v) {print $2, $5; exit}' "${own}/tools/pins.tsv") || true
+[[ -n "${KUBERNETES_VERSION:-}" ]] ||
+  die "kubeconform: tools/pins.tsv has no k8s-openapi row${K8S_VERSION:+ for ${K8S_VERSION}}"
 SPEC="${TOOLS_DIR}/opt/k8s-openapi-${KUBERNETES_VERSION}/k8s-openapi"
 [[ -f "${SPEC}" ]] || die "kubeconform: ${SPEC} is missing: run make tools"
 [[ "$(sha256::hash "${SPEC}")" == "${SPEC_SHA:-}" ]] || die "kubeconform: ${SPEC} does not match its pin; reinstall it"
@@ -109,6 +123,11 @@ check() {
     cat "${WORK}/render.err"
     failed+=("${name}"); return 0
   fi
+  # Nothing to validate is valid to kubeconform, so it is refused here.
+  if ! grep -q '^kind:' "${out}"; then
+    echo "FAIL ${name}: no resource (no line starts with kind:)"
+    failed+=("${name}"); return 0
+  fi
   if summary="$(kubeconform "${KUBECONFORM_ARGS[@]}" "${out}" 2>&1)"; then
     echo "ok   ${name}: ${summary##*- }"
   else
@@ -140,22 +159,31 @@ identity=(-f "${CHART}/ci/identity.yaml")
 helm template "${RELEASE}" "${CHART}" "${identity[@]}" | "${own}/scripts/ci/render-floor.sh" "${DEFAULT_RENDER_FLOOR}" "the default render" ||
   die "kubeconform: the default render is below its resource floor"
 
-monitors=(--set monitoring.serviceMonitor=true --set monitoring.prometheusRule=true)
+# One --set list each; an empty one gives no flag.
+monitors=() gmp=() features=() proxy=()
+value="${CHART_MONITOR_SET-monitoring.serviceMonitor=true,monitoring.prometheusRule=true}"
+[[ -z "${value}" ]] || monitors=(--set "${value}")
+value="${CHART_GMP_SET-monitoring.flavour=gmp,monitoring.gmp.clusterRules.enabled=true}"
+[[ -z "${value}" ]] || gmp=(--set "${value}")
 # The secret sources are exclusive: the ExternalSecret replaces the preview's existingSecret, and the
 # in-cluster database takes its password from a named Secret here (the environments' own renders
 # above sync it through a second ExternalSecret instead).
-features=(
-  --set waf.enabled=true --set edge.gateway.gke.enabled=true --set rbac.create=true
-  --set namespaces.create=true --set externalDatabase.manageSecret=true
-  --set secrets.externalSecret.enabled=true --set secrets.existingSecret=
-  --set postgresql.existingSecret=pg-credentials --set observability.tracing.enabled=true
-  --set observability.tracing.endpoint=http://collector.monitoring.svc:4318
-  --set monitoring.dashboards.enabled=true --set monitoring.dashboards.folder=Services "${monitors[@]}"
-)
-proxy=(
-  --set postgresql.enabled=false --set config.DB_SSLMODE=disable --set cloudSqlProxy.enabled=true
-  --set "cloudSqlProxy.egressCIDRs[0]=199.36.153.8/30" "${monitors[@]}"
-)
+default_features=waf.enabled=true,edge.gateway.gke.enabled=true,rbac.create=true
+default_features+=,namespaces.create=true,externalDatabase.manageSecret=true
+default_features+=,secrets.externalSecret.enabled=true,secrets.existingSecret=
+default_features+=,postgresql.existingSecret=pg-credentials
+default_features+=,observability.tracing.enabled=true
+default_features+=,observability.tracing.endpoint=http://collector.monitoring.svc:4318
+default_features+=,monitoring.dashboards.enabled=true,monitoring.dashboards.folder=Services
+value="${CHART_FEATURE_SET-${default_features}}"
+[[ -z "${value}" ]] || features=(--set "${value}")
+default_proxy='postgresql.enabled=false,config.DB_SSLMODE=disable,cloudSqlProxy.enabled=true'
+default_proxy+=',cloudSqlProxy.egressCIDRs[0]=199.36.153.8/30'
+value="${CHART_PROXY_SET-${default_proxy}}"
+[[ -z "${value}" ]] || proxy=(--set "${value}")
+# Both renders have the monitors on.
+features+=(${monitors[@]+"${monitors[@]}"})
+proxy+=(${monitors[@]+"${monitors[@]}"})
 envs=()
 for f in "${CHART}"/values.*.yaml; do
   env="${f##*/values.}"
@@ -170,12 +198,11 @@ done
 for env in "${envs[@]}"; do
   t=(helm template "${RELEASE}" "${CHART}" -n "${RELEASE}-${env}" "${identity[@]}" -f "${CHART}/values.${env}.yaml")
   for mode in "${modes[@]}"; do
-    check "${env} ${mode} prometheus-operator" "${t[@]}" -f "${CHART}/ci/${mode}-values.yaml" "${monitors[@]}"
-    check "${env} ${mode} gmp" "${t[@]}" -f "${CHART}/ci/${mode}-values.yaml" "${monitors[@]}" \
-      --set monitoring.flavour=gmp --set monitoring.gmp.clusterRules.enabled=true
+    check "${env} ${mode} prometheus-operator" "${t[@]}" -f "${CHART}/ci/${mode}-values.yaml" ${monitors[@]+"${monitors[@]}"}
+    check "${env} ${mode} gmp" "${t[@]}" -f "${CHART}/ci/${mode}-values.yaml" ${monitors[@]+"${monitors[@]}"} ${gmp[@]+"${gmp[@]}"}
   done
-  check "${env} every optional object" "${t[@]}" -f "${CHART}/ci/gateway-values.yaml" "${features[@]}"
-  check "${env} cloud sql proxy" "${t[@]}" "${proxy[@]}"
+  check "${env} every optional object" "${t[@]}" -f "${CHART}/ci/gateway-values.yaml" ${features[@]+"${features[@]}"}
+  check "${env} cloud sql proxy" "${t[@]}" ${proxy[@]+"${proxy[@]}"}
   check "${env} bootstrap" "${BOOTSTRAP}" "${env}"
 done
 printf 'gmpClusterRules: true\n' >"${WORK}/bootstrap-gmp.yaml"
@@ -183,9 +210,21 @@ printf 'gmpClusterRules: true\n' >"${WORK}/bootstrap-gmp.yaml"
 # ClusterRules with the placeholder one.
 printf 'monitoring: {flavour: gmp, runbookUrl: "git.svc.test/ops/runbook.md"}\n' \
   >"${WORK}/chart-gmp.yaml"
-check "prod bootstrap with the gmp ClusterRules" "${BOOTSTRAP}" prod \
+gmp_env="${BOOTSTRAP_GMP_ENV:-prod}"
+check "${gmp_env} bootstrap with the gmp ClusterRules" "${BOOTSTRAP}" "${gmp_env}" \
   --values "${WORK}/bootstrap-gmp.yaml" --chart-values "${WORK}/chart-gmp.yaml"
-for f in "${SECRETSTORES}"/secretstore-*.yaml "${CLOUDFLARED}"/*.yaml; do
+manifests=()
+if [[ -n "${SECRETSTORES}" ]]; then
+  manifests+=("${SECRETSTORES}"/secretstore-*.yaml)
+else
+  echo "off  SECRETSTORE_DIR is empty: no secretstore manifest is checked"
+fi
+if [[ -n "${CLOUDFLARED}" ]]; then
+  manifests+=("${CLOUDFLARED}"/*.yaml)
+else
+  echo "off  CLOUDFLARED_DIR is empty: no tunnel manifest is checked"
+fi
+for f in ${manifests[@]+"${manifests[@]}"}; do
   check "manifest ${f#"${PROJECT_ROOT}"/}" cat "${f}"
 done
 

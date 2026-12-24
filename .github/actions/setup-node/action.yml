@@ -25,19 +25,24 @@ runs:
       run: |
         version="$(awk -F'"' '$2=="core:node"{print $4}' mise.toml)"
         [[ -n "$version" ]] || { echo "::error::mise.toml has no \"core:node\" version"; exit 1; }
+        pnpm="$(awk -F'"' '$2=="aqua:pnpm/pnpm"{print $4}' mise.toml)"
+        [[ -n "$pnpm" ]] || { echo "::error::mise.toml has no \"aqua:pnpm/pnpm\" version"; exit 1; }
         echo "node-version=$version" >> "$GITHUB_OUTPUT"
+        echo "pnpm-version=$pnpm" >> "$GITHUB_OUTPUT"
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ steps.pin.outputs.node-version }}
         package-manager-cache: false
     # The caller's later steps run pnpm, so .tools/bin goes on GITHUB_PATH: a fixed directory of this checkout, holding
     # only links that tools.sh made to checksum-verified installs; nothing from the event reaches the line.
+    # pnpm would fetch and run whatever version packageManager names; the caller's later steps must not either.
     - name: Install the pinned pnpm
       shell: bash
       working-directory: ${{ inputs.project-root }}
       run: | # zizmor: ignore[github-env]
         scripts/tools.sh install pnpm
         echo "$PWD/.tools/bin" >> "$GITHUB_PATH"
+        echo "pnpm_config_pm_on_fail=ignore" >> "$GITHUB_ENV"
     # One script for every project: it checks the package.json of PROJECT_ROOT, here the directory it runs in.
     - name: Check the pnpm version
       shell: bash
@@ -45,6 +50,8 @@ runs:
       env:
         CHECK: ${{ github.action_path }}/../../../scripts/ci/check-pnpm-version.mjs
         PROJECT_ROOT: "."
+        PINNED_PNPM_VERSION: ${{ steps.pin.outputs.pnpm-version }}
+        pnpm_config_pm_on_fail: ignore
       run: node "$CHECK"
     # The store is the projects' shared storeDir (see pnpm-workspace.yaml). Restored everywhere, saved only from a push
     # to main (never from a pull request or a tag).
@@ -56,6 +63,8 @@ runs:
     - name: Install the dependencies
       shell: bash
       working-directory: ${{ inputs.project-root }}/${{ inputs.directory }}
+      env:
+        pnpm_config_pm_on_fail: ignore
       run: pnpm install --frozen-lockfile
     - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

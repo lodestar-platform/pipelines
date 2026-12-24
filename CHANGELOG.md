@@ -17,3 +17,5 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 - The setup actions `setup-python` and `setup-node`, for a project at the repository root or below it.
 - The retry helper and the chart gate (`scripts/ci/`): render floor, rule tests, kubeconform and its schema
   generator, and the pnpm version check, with helm, kubeconform, promtool, Node and the Kubernetes OpenAPI spec pinned.
+- Settings of the chart gate (manifest folders, Kubernetes version, chart flags, release, namespace, bootstrap
+  environment); it refuses an input without a resource, and the pinned pnpm never switches to another version.

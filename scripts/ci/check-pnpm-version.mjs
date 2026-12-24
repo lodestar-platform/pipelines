@@ -4,7 +4,9 @@
 // document for GitHub's dependency graph), so this check is what enforces it: every CI job and the image build run it
 // before they install (tests/supply_chain/test_pnpm_config.py).
 // Usage: node check-pnpm-version.mjs. The project is PROJECT_ROOT (default: the current folder), the folder that holds
-// the package.json. Exit codes: 0 the versions match; 1 they differ or a file cannot be read; 2 PROJECT_ROOT is no folder.
+// the package.json. PINNED_PNPM_VERSION, when set, is the pnpm that mise.toml pins: packageManager must name it too.
+// pnpm is asked with pnpm_config_pm_on_fail=ignore, else it would fetch and run the version packageManager names.
+// Exit codes: 0 the versions match; 1 they differ or a file cannot be read; 2 PROJECT_ROOT is no folder.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,11 +41,19 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   const { packageManager } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   let actual = '';
   try {
-    actual = execFileSync('pnpm', ['--version'], { cwd: root, encoding: 'utf8' });
+    actual = execFileSync('pnpm', ['--version'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, pnpm_config_pm_on_fail: 'ignore' },
+    });
   } catch {
     actual = '(none on PATH)';
   }
-  const error = checkPnpmVersion(packageManager, actual);
+  const pin = process.env.PINNED_PNPM_VERSION;
+  const error =
+    pin && String(packageManager) !== `pnpm@${pin}`
+      ? `packageManager names ${packageManager} but mise.toml pins pnpm ${pin}; they must be the same version`
+      : checkPnpmVersion(packageManager, actual);
   if (error) {
     console.error(`check-pnpm-version: ${error}`);
     process.exit(1);

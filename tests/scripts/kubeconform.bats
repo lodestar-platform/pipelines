@@ -26,11 +26,12 @@ setup() {
   cp "${BATS_TEST_TMPDIR}/spec" "${OWN}/.tools/opt/k8s-openapi-1.0.0/k8s-openapi"
   printf 'k8s-openapi\t1.0.0\tany\thttps://example.invalid/x\t%s\n' "${ABC}" >"${OWN}/tools/pins.tsv"
   export PROJECT_ROOT="${P}"
-  unset CHART BOOTSTRAP_SCRIPT SECRETSTORE_DIR CLOUDFLARED_DIR RENDER_FLOOR DEPLOY_RELEASE
+  unset CHART BOOTSTRAP_SCRIPT SECRETSTORE_DIR CLOUDFLARED_DIR RENDER_FLOOR DEPLOY_RELEASE K8S_VERSION BOOTSTRAP_GMP_ENV
+  unset CHART_MONITOR_SET CHART_GMP_SET CHART_FEATURE_SET CHART_PROXY_SET
   : >"${P}/charts/app/values.dev.yaml"
   : >"${P}/charts/app/ci/edge-values.yaml"
-  : >"${P}/deploy/external-secrets/secretstore-a.yaml"
-  : >"${P}/deploy/cloudflared/c.yaml"
+  echo 'kind: SecretStore' >"${P}/deploy/external-secrets/secretstore-a.yaml"
+  echo 'kind: Deployment' >"${P}/deploy/cloudflared/c.yaml"
   printf '#!/usr/bin/env bash\necho "kind: ConfigMap"\n' >"${P}/scripts/k8s-bootstrap.sh"
   chmod +x "${P}/scripts/k8s-bootstrap.sh"
   # helm: 30 kinds (the floor is 27); fails when its arguments hold $STUB_HELM_FAIL_WHEN; adds a bad document
@@ -38,9 +39,11 @@ setup() {
   stub helm '[[ -z "${STUB_HELM_FAIL_WHEN:-}" || "$*" != *"$STUB_HELM_FAIL_WHEN"* ]] || { echo "boom from helm" >&2; exit 1; }
 for _ in $(seq 30); do echo "kind: ConfigMap"; done
 [[ -z "${STUB_HELM_BAD:-}" || "$*" != *"$STUB_HELM_BAD"* ]] || echo "# BADDOC"'
-  # kubeconform: the canaries (unknownField, Widget) fail unless $STUB_CANARY_PASS; a BADDOC fails
+  # kubeconform: each canary (core, crd, schema) fails unless $STUB_CANARY_PASS names it; a BADDOC fails
   stub kubeconform 'f="${@: -1}"
-if grep -qE "unknownField|Widget" "$f"; then [[ -z "${STUB_CANARY_PASS:-}" ]] || exit 0; echo "canary rejected"; exit 1; fi
+canary=""
+if grep -q Widget "$f"; then canary=schema; elif grep -q unknownField "$f"; then canary=core; ! grep -q HTTPRoute "$f" || canary=crd; fi
+if [[ -n "$canary" ]]; then [[ "${STUB_CANARY_PASS:-}" != "$canary" ]] || exit 0; echo "canary rejected"; exit 1; fi
 if grep -q BADDOC "$f"; then echo "bad document"; exit 1; fi
 echo "Summary: 30 resources found parsing stdin - Valid: 30, Invalid: 0, Errors: 0, Skipped: 0"'
   stub yq ':'
@@ -86,10 +89,24 @@ path_without() {
   [[ "${stderr}" == *"kubeconform: 1 of 8 renders failed: dev cloud sql proxy"* ]]
 }
 
-@test "a canary that validates ends the run at once, before any render" {
-  STUB_CANARY_PASS=1 run --separate-stderr bash "${SCRIPT}"
+@test "a core kind canary that validates ends the run at once, before any render" {
+  STUB_CANARY_PASS=core run --separate-stderr bash "${SCRIPT}"
   [ "${status}" -eq 1 ]
   [[ "${stderr}" == *"kubeconform: the core kind canary validated; the schemas are not strict"* ]]
+  run ! stub_called "helm"
+}
+
+@test "a CRD canary that validates ends the run at once, before any render" {
+  STUB_CANARY_PASS=crd run --separate-stderr bash "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${stderr}" == *"kubeconform: the CRD canary validated; the schemas are not strict"* ]]
+  run ! stub_called "helm"
+}
+
+@test "a missing schema canary that validates ends the run at once, before any render" {
+  STUB_CANARY_PASS=schema run --separate-stderr bash "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${stderr}" == *"kubeconform: the missing schema canary validated; the schemas are not strict"* ]]
   run ! stub_called "helm"
 }
 
@@ -279,4 +296,59 @@ nosha() {
   printf 'x' >>"${OWN}/.tools/opt/k8s-openapi-1.0.0/k8s-openapi"
   run -1 bash "${SCRIPT}"
   [[ "${output}" == *"does not match its pin"* ]]
+}
+
+@test "a manifest without any resource fails and is named: empty, or comments only" {
+  : >"${P}/deploy/cloudflared/c.yaml"
+  printf '# kind: none\n---\n' >"${P}/deploy/external-secrets/secretstore-a.yaml"
+  run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"FAIL manifest deploy/cloudflared/c.yaml: no resource"* ]]
+  [[ "${output}" == *"FAIL manifest deploy/external-secrets/secretstore-a.yaml: no resource"* ]]
+  [[ "${output}" == *"2 of 8 renders failed"* ]]
+}
+
+@test "a bootstrap that prints nothing and exits 0 fails" {
+  printf '#!/usr/bin/env bash\nexit 0\n' >"${P}/scripts/k8s-bootstrap.sh"
+  run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"FAIL dev bootstrap: no resource"* ]]
+  [[ "${output}" == *"FAIL prod bootstrap with the gmp ClusterRules: no resource"* ]]
+}
+
+@test "a manifest folder setting given empty turns the folder off, and says so" {
+  rm -r "${P}/deploy"
+  SECRETSTORE_DIR="" CLOUDFLARED_DIR="" run -0 bash "${SCRIPT}"
+  [[ "${output}" == *"off  SECRETSTORE_DIR is empty: no secretstore manifest is checked"* ]]
+  [[ "${output}" == *"off  CLOUDFLARED_DIR is empty: no tunnel manifest is checked"* ]]
+  [[ "${output}" == *"all 6 renders valid"* ]]
+}
+
+@test "K8S_VERSION picks the pinned spec; without a pin or with another form it fails" {
+  mkdir -p "${OWN}/.tools/opt/k8s-openapi-2.0.0"
+  cp "${BATS_TEST_TMPDIR}/spec" "${OWN}/.tools/opt/k8s-openapi-2.0.0/k8s-openapi"
+  printf 'k8s-openapi\t2.0.0\tany\thttps://example.invalid/y\t%s\n' "${ABC}" >>"${OWN}/tools/pins.tsv"
+  K8S_VERSION=2.0.0 run -0 bash "${SCRIPT}"
+  [[ "${output}" == *"Kubernetes 2.0.0)"* ]]
+  K8S_VERSION=3.0.0 run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"no k8s-openapi row for 3.0.0"* ]]
+  local v
+  for v in 1.0 v1.0.0 1.0.0-rc.1 latest; do
+    K8S_VERSION="${v}" run -2 bash "${SCRIPT}"
+    [[ "${output}" == *"K8S_VERSION must be N.N.N, not ${v}"* ]]
+  done
+}
+
+@test "the chart flags and the bootstrap environment are settings" {
+  run -0 bash "${SCRIPT}"
+  stub_called "--set monitoring.serviceMonitor=true,monitoring.prometheusRule=true"
+  stub_called "--set monitoring.flavour=gmp,monitoring.gmp.clusterRules.enabled=true"
+  stub_called "--set waf.enabled=true,"
+  stub_called "--set postgresql.enabled=false,"
+  : >"${STUB_LOG}"
+  CHART_MONITOR_SET=a.m=1 CHART_GMP_SET=a.g=1 CHART_FEATURE_SET=a.f=1 CHART_PROXY_SET="" BOOTSTRAP_GMP_ENV=live \
+    run -0 bash "${SCRIPT}"
+  [[ "${output}" == *"ok   live bootstrap with the gmp ClusterRules"* ]]
+  stub_called "--set a.m=1 --set a.g=1"
+  stub_called "--set a.f=1 --set a.m=1"
+  run ! stub_called "monitoring."
+  run ! stub_called "waf."
 }

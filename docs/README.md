@@ -34,11 +34,35 @@ on `PATH`, so a project's copy never replaces them.
 | `check-secrets.sh` | Secret templates hold only placeholders (`check_secrets.py`). With no secret file it skips with exit 0, on purpose | none | `PROJECT_ROOT` | 0 clean or skipped; 1 a real value, an unreadable file or a failed run; 2 misuse; 127 no python3 | python3 |
 | `lighthouse-assert.sh` | Lighthouse budgets: misses are warnings, no report or a tool error fails. `PROJECT_ROOT` is the frontend folder, after `lhci collect` | `[CONFIG]` (`lighthouserc.json`) | `PROJECT_ROOT`, `LIGHTHOUSE_REPORTS_ARTIFACT` (`lighthouse-reports`), `GITHUB_STEP_SUMMARY` | 0 met or findings only; 1 no report or unreadable results; 2 misuse; 127 missing tool; else lhci's | jq, pnpm with the project's `lhci` |
 | `retry.sh` | runs one command again, with a time limit for each try. It reads nothing of a project | `ATTEMPTS DELAY TIMEOUT COMMAND [ARG...]` | none | the command's; 2 misuse; 143 or 130 on a signal | timeout |
-| `check-pnpm-version.mjs` | the `pnpm` on `PATH` (the project's) is the one in `package.json`'s `packageManager`. `PROJECT_ROOT` is the folder with that file | none | `PROJECT_ROOT` | 0 same; 1 differs or unreadable; 2 misuse | node, pnpm |
+| `check-pnpm-version.mjs` | the `pnpm` on `PATH` (the project's) is the one in `package.json`'s `packageManager`. `PROJECT_ROOT` is the folder with that file | none | `PROJECT_ROOT`, `PINNED_PNPM_VERSION` | 0 same; 1 differs or unreadable; 2 misuse | node, pnpm |
 | `render-floor.sh` | a render on stdin has at least `MIN` resources. It reads nothing of a project | `MIN [NAME]` | none | 0 enough; 1 too few; 2 misuse or unreadable | grep |
-| `rules-test.sh` | the chart's alert and recording rules pass `promtool check rules` and the unit tests in `<chart>/tests/rules`, in both monitoring flavours. The chart holds `ci/identity.yaml` | none | `PROJECT_ROOT`, `CHART` (`charts/app`) | 0 passed; 1 no chart, render, rules or tests; 2 misuse; 127 missing tool; else promtool's | helm, promtool, yq |
-| `kubeconform.sh` | every render of the chart, the bootstrap and the two manifest folders is valid, strictly and offline. The CRD schemas are the chart's `ci/crds` | none | `PROJECT_ROOT`, `CHART` (`charts/app`), `BOOTSTRAP_SCRIPT` (`scripts/k8s-bootstrap.sh`), `SECRETSTORE_DIR` (`deploy/external-secrets`), `CLOUDFLARED_DIR` (`deploy/cloudflared`), `RENDER_FLOOR` (`27`), `DEPLOY_RELEASE` (`project.yaml`'s name) | 0 valid; 1 a render, a schema or a missing folder; 2 misuse or unreadable `project.yaml`; 127 missing tool | helm, kubeconform, yq, python3 |
+| `rules-test.sh` | the chart's alert and recording rules pass `promtool check rules` and the unit tests in `<chart>/tests/rules`, in both monitoring flavours. The chart holds `ci/identity.yaml` | none | `PROJECT_ROOT`, `CHART` (`charts/app`), and those below | 0 passed; 1 no chart, render, rules or tests; 2 misuse; 127 missing tool; else promtool's | helm, promtool, yq |
+| `kubeconform.sh` | every render of the chart, the bootstrap and the two manifest folders is valid, strictly and offline. The CRD schemas are the chart's `ci/crds` | none | `PROJECT_ROOT`, `CHART` (`charts/app`), `BOOTSTRAP_SCRIPT` (`scripts/k8s-bootstrap.sh`), `SECRETSTORE_DIR` (`deploy/external-secrets`), `CLOUDFLARED_DIR` (`deploy/cloudflared`), `RENDER_FLOOR` (`27`), `DEPLOY_RELEASE`, and those below | 0 valid; 1 a render, a schema or a missing folder; 2 misuse or unreadable `project.yaml`; 127 missing tool | helm, kubeconform, yq, python3 |
 | `kube_schemas.py` | `core`: schemas from the OpenAPI spec. `crds fetch`, `generate`, `check`: the CRD schemas in `<chart>/ci/crds` match the sources in its `sources.tsv` | `core SPEC OUTDIR` or `crds fetch\|generate\|check` | `PROJECT_ROOT`, `CHART` (`charts/app`), `CRD_DIR`, `CRD_SOURCES`, `CRD_CACHE` (`.tools/crd-sources` here) | 0 done; 1 difference, no or bad source, failed download; 2 misuse | python3; PyYAML for `generate` and `check` |
+
+### Settings of the chart gate
+
+Paths are relative to `PROJECT_ROOT`. A `..._SET` value is one `helm --set` list (`k=v,k=v`); given empty, it adds no flag.
+
+| Setting | Script | Default | What it is |
+|---|---|---|---|
+| `CHART` | kubeconform, rules-test, kube_schemas | `charts/app` | the chart's folder |
+| `BOOTSTRAP_SCRIPT` | kubeconform | `scripts/k8s-bootstrap.sh` | the admin bootstrap, run with an environment's name |
+| `BOOTSTRAP_GMP_ENV` | kubeconform | `prod` | the environment of the bootstrap with the GMP ClusterRules |
+| `SECRETSTORE_DIR` | kubeconform | `deploy/external-secrets` | the `secretstore-*.yaml` manifests; given empty: off, and the output says so |
+| `CLOUDFLARED_DIR` | kubeconform | `deploy/cloudflared` | the tunnel's manifests; given empty: off, and the output says so |
+| `RENDER_FLOOR` | kubeconform | `27` | the least resources of the default render |
+| `DEPLOY_RELEASE` | kubeconform | the name in `project.yaml` | the release name |
+| `K8S_VERSION` | kubeconform | the pinned one | `N.N.N`; `tools/pins.tsv` must hold its `k8s-openapi` row (today only the default has one) |
+| `CHART_MONITOR_SET` | kubeconform | `monitoring.serviceMonitor=true,monitoring.prometheusRule=true` | turns the monitors on |
+| `CHART_GMP_SET` | kubeconform, rules-test | `monitoring.flavour=gmp,monitoring.gmp.clusterRules.enabled=true` | chooses the gmp flavour |
+| `CHART_FEATURE_SET` | kubeconform | the template chart's optional objects (in the script) | the render with every optional object |
+| `CHART_PROXY_SET` | kubeconform | the Cloud SQL Auth Proxy values (in the script) | the proxy render |
+| `CHART_RULES_SET` | rules-test | `monitoring.prometheusRule=true,monitoring.alerts.certificateExpiry.enabled=true` | turns the rules on |
+| `RULES_TEST_RELEASE` | rules-test | `svc` | the release the test files' series use |
+| `RULES_TEST_NAMESPACE` | rules-test | `app` | their namespace |
+
+A render, a manifest or a bootstrap output without any resource fails.
 
 `scripts/lib/` holds what the scripts source.
 
@@ -51,14 +75,20 @@ Both are composite actions, used as `$/.github/actions/<name>` from a workflow o
 | `setup-python` | Python, the project's pinned uv, `uv lock --check` and `uv sync --locked` into `.venv`; caches the uv cache by `uv.lock` | `python-version` (`3.13`), `project-root` (`.`) | none |
 | `setup-node` | the Node version of `mise.toml`, the project's pinned pnpm, a check of that version and `pnpm install --frozen-lockfile`; caches the pnpm store by the lockfile | `directory` (`frontend-nextjs`), `project-root` (`.`) | `node-version` |
 
+The pinned pnpm always runs: `setup-node` sets `pnpm_config_pm_on_fail=ignore` for its own steps and, through
+`GITHUB_ENV`, for the job's later steps. Without it pnpm fetches and runs the version that `packageManager` or
+`devEngines` names.
+
 A cache is restored everywhere and saved only on a push to `main`.
 
 The project is the contract. Below `project-root` it holds:
 
 - `scripts/tools.sh`, whose `install uv` and `install pnpm` put verified copies into `.tools/bin`.
-- `mise.toml` with a line `"core:node" = "<version>"`, and `mise.lock` for pnpm's checksum.
+- `mise.toml` with the lines `"core:node" = "<version>"` and `"aqua:pnpm/pnpm" = "<version>"`, and `mise.lock` for
+  pnpm's checksum.
 - `uv.lock` (and `pyproject.toml`) for `setup-python`.
-- in `<directory>`: `package.json` with `packageManager: pnpm@<version>`, and `pnpm-lock.yaml`.
+- in `<directory>`: `package.json` with `packageManager: pnpm@<version>`, the same version as in `mise.toml` (the
+  check fails otherwise), and `pnpm-lock.yaml`.
 - a pnpm store in `.tools/pnpm/store` (`storeDir` in `pnpm-workspace.yaml`).
 
 ## Rules for workflows and actions
