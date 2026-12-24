@@ -182,15 +182,24 @@ final_check.py --plan plan.json --needs needs.json --jobs jobs.json
 ```
 
 `needs.json` is `toJSON(needs)`. `jobs.json` names every job and the gates it runs, for example
-`{"backend": ["lint", "unit-tests"], "plan": []}`. It passes only when:
+`{"backend": ["lint", "unit-tests"], "plan": []}`. A job with gates is a call of a workflow. Its output `report` is a
+JSON object with each of its gates and the real result of that gate's jobs (`success`, `failure`, `cancelled`,
+`skipped`), because GitHub calls a call with a skipped job a success. The check passes only when:
 
 - `needs` and the job map name the same jobs;
 - every gate in the map is in the plan, the plan holds every gate, and every gate that is not `off` has a job;
-- a job with a required gate ended in `success`;
+- a call ended in `success` and reports each of its gates and no other;
+- a required gate reports `success`, and a gate reports `skipped` only when the plan has it `off`;
 - every floor gate that runs in the plan's context is `required` (only `signed-images` may be off, for
   `no-images`);
-- a skipped job has only gates that are `off`;
+- a skipped call has only gates that are `off`;
 - a job without gates ended in `success`.
 
-A job with only advisory or off gates that failed or was cancelled is a warning. Everything else fails.
-Exit 1 on a problem, 2 on a file that cannot be read.
+An advisory or off gate that reports `failure` or `cancelled` is a warning. Everything else fails. Exit 1 on a
+problem, 2 on a file that cannot be read.
+
+## Modes inside a called workflow
+
+A called workflow has one boolean input for each gate, `required-<gate id>` (`required` when it has one gate). Its
+jobs set `continue-on-error: ${{ !inputs.required... }}`, and GitHub then calls the call a success although a job
+failed. So each job notes its own failure and the workflow's last job reports it.

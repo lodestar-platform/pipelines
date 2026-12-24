@@ -50,6 +50,19 @@ def make_plan(context="main", **modes):
     return plan
 
 
+def reported(needs, jobs):
+    """Each gated job that names no outputs of its own reports its result for each of its gates."""
+    if not (isinstance(needs, dict) and isinstance(jobs, dict)):
+        return needs
+    full = dict(needs)
+    for job, gates in jobs.items():
+        cell = full.get(job)
+        if isinstance(cell, dict) and "outputs" not in cell and isinstance(gates, list) and gates:
+            found = {str(gate): cell.get("result") for gate in gates}
+            full[job] = {**cell, "outputs": {"report": json.dumps(found)}}
+    return full
+
+
 @pytest.fixture
 def run(tmp_path, capsys):
     def check(plan, needs, jobs, floor=True):
@@ -63,6 +76,7 @@ def run(tmp_path, capsys):
             if isinstance(jobs, dict) and jobs:
                 needs = {**needs, "floor": {"result": "success"}}
                 jobs = {**jobs, "floor": names}
+        needs = reported(needs, jobs)
         argv = []
         for name, value in (("plan", plan), ("needs", needs), ("jobs", jobs)):
             path = tmp_path / f"{name}.json"
@@ -76,14 +90,15 @@ def run(tmp_path, capsys):
 
 
 def results(**found):
-    return {job: {"result": result, "outputs": {}} for job, result in found.items()}
+    return {job: {"result": result} for job, result in found.items()}
 
 
-# What each mode makes of each result: ok, warn or fail.
+# What each mode makes of each result of a call and its report. An advisory gate that failed leaves
+# the call successful and is only named in the report (below).
 MATRIX = {
     "required": {"success": "ok", "failure": "fail", "cancelled": "fail", "skipped": "fail"},
-    "advisory": {"success": "ok", "failure": "warn", "cancelled": "warn", "skipped": "fail"},
-    "off": {"success": "ok", "failure": "warn", "cancelled": "warn", "skipped": "ok"},
+    "advisory": {"success": "ok", "failure": "fail", "cancelled": "fail", "skipped": "fail"},
+    "off": {"success": "ok", "failure": "fail", "cancelled": "fail", "skipped": "ok"},
 }
 
 
@@ -112,7 +127,7 @@ def test_a_job_with_two_gates_takes_the_stricter_answer(run, mode, other, result
     code, out, _ = run(plan, results(a=result), {"a": ["lint", "docs"]})
     order = ["ok", "warn", "fail"]
     expected = max(MATRIX[mode][result], MATRIX[other][result], key=order.index)
-    # A skip passes only when all are off; a failure warns when nothing is required.
+    # A skip passes only when all are off.
     assert verdict(code, out) == expected
 
 
@@ -282,3 +297,85 @@ def test_a_gate_in_two_jobs_with_one_skipped(run, mode, expected):
     code, out, _ = run(make_plan(lint=mode), results(a="success", b="skipped"), jobs)
     assert code == expected
     assert code == 0 or ("`b`" in out and "`a`" not in out)
+
+
+def call(result="success", report=None, text=None):
+    """What `needs` holds of a call: its result and the report of its last job."""
+    outputs = {} if report is None and text is None else {"report": text or json.dumps(report)}
+    return {"a": {"result": result, "outputs": outputs}}
+
+
+JOBS = {"a": ["lint", "unit-tests"]}
+
+
+def two(lint="required", unit="required"):
+    return make_plan(lint=lint, unit_tests=unit)
+
+
+def test_a_call_with_a_report_of_every_gate_passes(run):
+    code, out, _ = run(two(), call(report={"lint": "success", "unit-tests": "success"}), JOBS)
+    assert code == 0, out
+    assert "warning" not in out
+
+
+@pytest.mark.parametrize("mode", ["required", "advisory"])
+def test_an_inner_job_skipped_by_a_wrong_condition_fails(run, mode):
+    found = {"lint": "success", "unit-tests": "skipped"}
+    code, out, _ = run(two(unit=mode), call(report=found), JOBS)
+    assert code == 1 and "unit-tests" in out and "skipped" in out
+
+
+def test_an_inner_job_of_an_off_gate_may_be_skipped(run):
+    found = {"lint": "success", "unit-tests": "skipped"}
+    assert run(two(unit="off"), call(report=found), JOBS)[0] == 0
+
+
+@pytest.mark.parametrize("mode", ["required", "advisory", "off"])
+def test_a_report_without_a_gate_fails(run, mode):
+    code, out, _ = run(two(unit=mode), call(report={"lint": "success"}), JOBS)
+    assert code == 1 and "unit-tests" in out and "not reported" in out
+
+
+def test_a_report_naming_a_gate_of_no_job_fails(run):
+    found = {"lint": "success", "unit-tests": "success", "lnt": "success"}
+    code, out, _ = run(two(), call(report=found), JOBS)
+    assert code == 1 and "lnt" in out
+
+
+@pytest.mark.parametrize("result", ["success", "failure"])
+@pytest.mark.parametrize("text", [None, "", "{", "[]", '"x"', '{"lint": "success", "lint": "x"}'])
+def test_a_call_without_a_readable_report_fails(run, result, text):
+    needs = {"a": {"result": result, "outputs": {} if text is None else {"report": text}}}
+    code, out, _ = run(two(), needs, JOBS)
+    assert code == 1 and "report" in out
+
+
+@pytest.mark.parametrize("value", ["neutral", "", None, 1])
+def test_an_unknown_result_in_a_report_fails(run, value):
+    found = {"lint": value, "unit-tests": "success"}
+    code, out, _ = run(two(), call(report=found), JOBS)
+    assert code == 1 and "lint" in out
+
+
+@pytest.mark.parametrize("mode", ["required", "advisory"])
+def test_a_call_that_never_ran_fails(run, mode):
+    code, out, _ = run(two(lint=mode, unit="off"), call("skipped"), JOBS)
+    assert code == 1 and "skipped" in out
+
+
+def test_a_call_with_every_gate_off_may_be_skipped(run):
+    assert run(two("off", "off"), call("skipped"), JOBS)[0] == 0
+
+
+@pytest.mark.parametrize("mode", ["advisory", "off"])
+def test_an_advisory_failure_passes_and_is_named(run, mode):
+    found = {"lint": "success", "unit-tests": "failure"}
+    code, out, _ = run(two(unit=mode), call(report=found), JOBS)
+    assert code == 0, out
+    assert "warning:" in out and "unit-tests" in out and "failure" in out
+
+
+def test_a_required_failure_in_a_report_fails_although_the_call_succeeded(run):
+    found = {"lint": "failure", "unit-tests": "success"}
+    code, out, _ = run(two(), call(report=found), JOBS)
+    assert code == 1 and "lint" in out

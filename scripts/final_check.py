@@ -4,7 +4,8 @@
 Usage: final_check.py --plan FILE --needs FILE --jobs FILE
   --plan   the JSON of gate_planner.py plan
   --needs  toJSON(needs) of the final job
-  --jobs   {"<job>": ["<gate>", ...], ...}; [] is a job that must simply succeed
+  --jobs   {"<job>": ["<gate>", ...], ...}; [] is a job that must simply succeed.
+           A job with gates is a call of a workflow, and its output `report` says what each gate did
 
 Exit codes: 0 passed, 1 problems (one line each), 2 a file that cannot be read.
 """
@@ -68,6 +69,40 @@ def read_plan(path: Path) -> dict[str, str]:
     return {gate: cell["mode"] for gate, cell in gates.items()}
 
 
+def read_report(cell: dict) -> dict | None:
+    """The report of a called workflow: `needs.<job>.outputs.report`, gate to result."""
+    try:
+        data = json.loads(cell["outputs"]["report"], object_pairs_hook=no_repeats)
+    except (KeyError, TypeError, ValueError, RecursionError, PlanError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def check_report(modes: dict, where: str, gates: list, report: dict | None) -> tuple[list, list]:
+    """Each gate by what its own jobs did: GitHub calls a call with a skipped job a success."""
+    if report is None:
+        return [f"{where}: no readable report of its gates"], []
+    problems = [
+        f"{where}: the report names a gate of no job: {g!r}" for g in set(report) - set(gates)
+    ]
+    warnings = []
+    for gate in gates:
+        mode, found = modes.get(gate, "required"), report.get(gate)
+        if gate not in report:
+            problems.append(f"{where}: gate {gate}: not reported")
+        elif found not in RESULTS:
+            problems.append(f"{where}: gate {gate}: unknown result {found!r}")
+        elif found == "success" or (found == "skipped" and mode == "off"):
+            continue
+        elif found == "skipped":
+            problems.append(f"{where}: gate {gate} ({mode}): its job was skipped")
+        elif mode == "required":
+            problems.append(f"{where}: gate {gate} ({mode}): {found}")
+        else:
+            warnings.append(f"{where}: gate {gate} ({mode}): {found}")
+    return problems, warnings
+
+
 def check(modes: dict[str, str], needs: dict, jobs: dict) -> tuple[list[str], list[str]]:
     problems, warnings = [], []
     for job in sorted(set(needs) - set(jobs)):
@@ -80,20 +115,21 @@ def check(modes: dict[str, str], needs: dict, jobs: dict) -> tuple[list[str], li
             problems.append(f"{where}: in the job map but not in needs")
             continue
         result = needs[job].get("result") if isinstance(needs[job], dict) else None
-        found = {modes.get(gate, "required") for gate in gates}
         if result not in RESULTS:
             problems.append(f"{where}: unknown result {result!r}")
-        elif result == "success":
-            continue
         elif not gates:
-            problems.append(f"{where}: ended in {result}, and it must succeed")
+            if result != "success":
+                problems.append(f"{where}: ended in {result}, and it must succeed")
         elif result == "skipped":
-            if found != {"off"}:
+            if {modes.get(gate, "required") for gate in gates} != {"off"}:
                 problems.append(f"{where}: skipped, but its gates are not all off")
-        elif "required" in found:
-            problems.append(f"{where}: ended in {result}")
         else:
-            warnings.append(f"{where}: ended in {result}")
+            # An advisory failure leaves a call successful, so a failed call is something else.
+            if result != "success":
+                problems.append(f"{where}: ended in {result}")
+            found, noted = check_report(modes, where, gates, read_report(needs[job]))
+            problems += found
+            warnings += noted
     run_by = {gate for gates in jobs.values() for gate in gates}
     problems += [
         f"gate {gate} ({mode}): no job runs it"
