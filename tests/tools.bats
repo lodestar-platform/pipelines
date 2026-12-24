@@ -81,3 +81,19 @@ setup() {
   [ "${status}" -eq 0 ]
   [ "${output}" = "lock --platform linux-x64 token=none config=mise.toml" ]
 }
+
+@test "tools only installs mise and the named tools" {
+  unset PINS
+  run bash "${script}" --dry-run only jq yq
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"==> mise "* && "${output}" == *"==> jq "* && "${output}" == *"==> yq "* ]]
+  [[ "${output}" != *"==> helm "* && "${output}" != *"==> uv "* && "${output}" != *python* ]]
+}
+
+@test "tools only refuses no name and an unknown one" {
+  run bash "${script}" --dry-run only
+  [ "${status}" -eq 2 ]
+  run bash "${script}" --dry-run only jq nope
+  [ "${status}" -eq 2 ]
+  [[ "${output}" == *nope* && "${output}" != *"==> "* ]]
+}

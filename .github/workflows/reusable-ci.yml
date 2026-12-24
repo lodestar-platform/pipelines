@@ -1,0 +1,97 @@
+# What a project's `ci` calls (docs/README.md, "Call the shared CI"): it plans the gates, calls the workflows of
+# each part and ends with `CI OK`. The inputs are the project's settings; none chooses a script, a ref, the policy
+# or a gate's mode.
+name: CI
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: The Python of the lint, migration, integration and end-to-end jobs.
+        type: string
+        default: "3.13"
+      python-versions:
+        description: A JSON list of the Pythons whose unit tests block.
+        type: string
+        default: '["3.12", "3.13"]'
+      advisory-python-versions:
+        description: A JSON list of the Pythons whose unit tests only warn; may be [].
+        type: string
+        default: '["3.14"]'
+      unit-tools:
+        description: The tools the unit tests need, installed by the project's scripts/tools.sh.
+        type: string
+        default: helm4 helm-unittest yq jq node promtool crd-sources
+      coverage-floor:
+        description: The least total coverage, 1 to 100, beside the project's own fail_under.
+        type: number
+        default: 85
+
+permissions: {}
+
+jobs:
+  plan:
+    name: Gate plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      changes: ${{ steps.plan.outputs.changes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        uses: $/.github/actions/plan-gates
+
+  backend:
+    name: Backend
+    needs: [plan]
+    if: >-
+      fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.migration-lint.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.integration-tests.mode != 'off'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-backend.yml
+    with:
+      required-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.lint.mode == 'required' }}
+      required-migration-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.migration-lint.mode == 'required' }}
+      required-unit-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode == 'required' }}
+      required-integration-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.integration-tests.mode == 'required' }}
+      python-version: ${{ inputs.python-version }}
+      python-versions: ${{ inputs.python-versions }}
+      advisory-python-versions: ${{ inputs.advisory-python-versions }}
+      unit-tools: ${{ inputs.unit-tools }}
+      coverage-floor: ${{ inputs.coverage-floor }}
+
+  pr-title:
+    name: PR title
+    needs: [plan]
+    if: fromJSON(needs.plan.outputs.plan).gates.pr-title.mode != 'off'
+    permissions: {}
+    uses: ./.github/workflows/reusable-pr-title.yml
+    with:
+      required: ${{ fromJSON(needs.plan.outputs.plan).gates.pr-title.mode == 'required' }}
+
+  # The one required check. It reads each call's report: a gate that is missing, or skipped without the plan's
+  # reason, fails it. So does a gate of the plan that no job here runs.
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [plan, backend, pr-title]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: $/.github/actions/check-gates
+        with:
+          plan: ${{ needs.plan.outputs.plan }}
+          needs: ${{ toJSON(needs) }}
+          jobs: >-
+            {"plan": [], "backend": ["lint", "migration-lint", "unit-tests", "integration-tests"],
+            "pr-title": ["pr-title"]}

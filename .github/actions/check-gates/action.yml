@@ -1,0 +1,43 @@
+name: Check the gates
+description: >-
+  The final check of a run (scripts/final_check.py): every gate of the plan ran and passed, by the report of each
+  called workflow. Advisory failures are named in the summary. Script and policy are those of this action's commit.
+inputs:
+  plan:
+    description: The JSON of the planning job.
+    required: true
+  needs:
+    description: toJSON(needs) of the final job.
+    required: true
+  jobs:
+    description: 'The job map, {"<job>": ["<gate>", ...], ...}.'
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install PyYAML
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/gate-venv"
+    - name: Require every gate
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        PLAN: ${{ inputs.plan }}
+        NEEDS: ${{ inputs.needs }}
+        JOBS: ${{ inputs.jobs }}
+      run: |
+        printf '%s' "$PLAN" >"$RUNNER_TEMP/plan.json"
+        printf '%s' "$NEEDS" >"$RUNNER_TEMP/needs.json"
+        printf '%s' "$JOBS" >"$RUNNER_TEMP/jobs.json"
+        status=0
+        "$RUNNER_TEMP/gate-venv/bin/python" "$OWN/scripts/final_check.py" --plan "$RUNNER_TEMP/plan.json" \
+          --needs "$RUNNER_TEMP/needs.json" --jobs "$RUNNER_TEMP/jobs.json" >"$RUNNER_TEMP/verdict" 2>&1 || status=$?
+        cat "$RUNNER_TEMP/verdict"
+        {
+          printf '## Final check\n\n```\n'
+          cat "$RUNNER_TEMP/verdict"
+          printf '```\n'
+        } >>"$GITHUB_STEP_SUMMARY"
+        exit "$status"

@@ -1,0 +1,18 @@
+name: Lint the migrations
+description: >-
+  Render the project's migrations offline for PostgreSQL and lint them with squawk (scripts/ci/squawk.sh). squawk,
+  its pin and the script are those of this action's commit; .squawk.toml, alembic.ini and .venv are the project's,
+  installed before (setup-python).
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned squawk
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/tools.sh" only squawk
+    - name: Migration SQL lint (squawk)
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/ci/squawk.sh"

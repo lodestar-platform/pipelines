@@ -1,0 +1,52 @@
+name: Check the settings
+description: >-
+  Check the project's settings of reusable-backend before a job uses one (scripts/backend_settings.py).
+inputs:
+  python-version:
+    description: 'One version, 3.N.'
+    required: true
+  python-versions:
+    description: A JSON list of versions whose unit tests block.
+    required: true
+  advisory-python-versions:
+    description: A JSON list of versions whose unit tests only warn.
+    required: true
+  unit-tools:
+    description: Names for the project's scripts/tools.sh install.
+    required: true
+  coverage-floor:
+    description: A whole number from 1 to 100.
+    required: true
+outputs:
+  python-version:
+    description: Checked.
+    value: ${{ steps.settings.outputs.python-version }}
+  python-versions:
+    description: Checked.
+    value: ${{ steps.settings.outputs.python-versions }}
+  advisory-python-versions:
+    description: Checked.
+    value: ${{ steps.settings.outputs.advisory-python-versions }}
+  unit-tools:
+    description: Checked.
+    value: ${{ steps.settings.outputs.unit-tools }}
+  unit-tools-key:
+    description: The tools joined for a cache key.
+    value: ${{ steps.settings.outputs.unit-tools-key }}
+  coverage-floor:
+    description: Checked.
+    value: ${{ steps.settings.outputs.coverage-floor }}
+runs:
+  using: composite
+  steps:
+    - id: settings
+      name: Check the settings
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        PYTHON_VERSION: ${{ inputs.python-version }}
+        PYTHON_VERSIONS: ${{ inputs.python-versions }}
+        ADVISORY_PYTHON_VERSIONS: ${{ inputs.advisory-python-versions }}
+        UNIT_TOOLS: ${{ inputs.unit-tools }}
+        COVERAGE_FLOOR: ${{ inputs.coverage-floor }}
+      run: python3 "$OWN/scripts/backend_settings.py"

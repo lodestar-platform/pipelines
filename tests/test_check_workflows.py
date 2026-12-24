@@ -571,3 +571,58 @@ def test_a_composite_action_is_checked_too(tmp_path, body, rule):
     action = "name: x\nruns:\n  using: composite\n  steps:\n" + lines
     result = check(tmp_path, {"actions/x/action.yml": action})
     refused(result, rule)
+
+
+# rule d: a workflow with more than one gate has one input `required-<gate id>` for each
+def named(name: str, spec: str = "type: boolean\n        default: true") -> str:
+    return f"    inputs:\n      {name}:\n        {spec}\n"
+
+
+def advisory_by(name: str) -> str:
+    return "- run: echo\n  continue-on-error: ${{ !inputs." + name + " }}"
+
+
+@pytest.mark.parametrize("name", ["required-lint", "required-unit-tests", "required-pr-title"])
+def test_d_continue_on_error_by_the_input_of_a_gate_passes(tmp_path, name):
+    passed(one(tmp_path, step(advisory_by(name), named(name))))
+
+
+def test_d_the_input_of_a_gate_must_be_declared(tmp_path):
+    result = one(tmp_path, step(advisory_by("required-lint"), named("required-docs")))
+    refused(result, "d")
+
+
+@pytest.mark.parametrize("name", ["required-lnt", "required-", "required-LINT", "required-lint-x"])
+def test_d_an_input_must_name_a_gate_of_the_policy(tmp_path, name):
+    refused(one(tmp_path, step("- run: echo", named(name))), "d")
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "type: string\n        default: true",
+        "type: boolean",
+        "type: boolean\n        default: false",
+    ],
+)
+def test_d_a_wrong_input_of_a_gate_is_refused(tmp_path, spec):
+    refused(one(tmp_path, step("- run: echo", named("required-lint", spec))), "d")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "${{ inputs.required-lint }}",
+        "${{ !inputs.required-lint || true }}",
+        "${{ !inputs.required-lint && !inputs.required-docs }}",
+    ],
+)
+def test_d_another_expression_with_the_input_of_a_gate_is_refused(tmp_path, value):
+    body = f"- run: echo\n  continue-on-error: {value}"
+    refused(one(tmp_path, step(body, named("required-lint"))), "d")
+
+
+def test_d_the_input_of_a_gate_must_be_declared_for_every_event(tmp_path):
+    text = step(advisory_by("required-lint"), named("required-lint"))
+    text = text.replace("  workflow_call:\n", "  push:\n  workflow_call:\n")
+    refused(one(tmp_path, text), "d")

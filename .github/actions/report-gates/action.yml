@@ -1,0 +1,26 @@
+name: Report the gates
+description: >-
+  The last step of a called workflow (scripts/gate_report.py): one result for each gate it holds, from the
+  results of its own jobs. The caller's final check reads it, because GitHub calls a call with a skipped job a success.
+inputs:
+  needs:
+    description: toJSON(needs) of the job.
+    required: true
+  gates:
+    description: '{"<gate>": ["<job>", ...], ...}'
+    required: true
+outputs:
+  report:
+    description: '{"<gate>": "success|failure|cancelled|skipped", ...}'
+    value: ${{ steps.report.outputs.report }}
+runs:
+  using: composite
+  steps:
+    - id: report
+      name: Report the gates
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        NEEDS: ${{ inputs.needs }}
+        GATES: ${{ inputs.gates }}
+      run: python3 "$OWN/scripts/gate_report.py"

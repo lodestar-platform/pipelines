@@ -8,9 +8,10 @@ Rules (docs/README.md says them in plain words):
      for an action that is in this repository
   b  a job's `uses:` is `./.github/workflows/<file>`, and the file exists
   c  no `uses:`, `repository:` or shell text names this repository
-  d  `continue-on-error` is only `${{ !inputs.required }}`, and only in a workflow whose every event
-     is workflow_call or workflow_dispatch and declares `required`: a boolean that states
-     `default: true` or `required: true`
+  d  `continue-on-error` is only `${{ !inputs.required }}` or `${{ !inputs.required-<gate id> }}`,
+     and only in a workflow whose every event is workflow_call or workflow_dispatch and declares
+     that input: a boolean that states `default: true` or `required: true`. A gate id is one of
+     policy/gates.yaml
   e  top-level `permissions: {}`; every job that runs has `permissions` and `timeout-minutes`
   f  an expression in `run:` names only fixed values (ALLOWED); all else goes through `env:`
 
@@ -31,7 +32,11 @@ PINNED_USES = re.compile(r"[\w.-]+/[\w.-]+(/[\w.-]+)*@[0-9a-f]{40}")
 PINNED_IMAGE = re.compile(r"docker://[^@\s]+@sha256:[0-9a-f]{64}")
 VERSION_COMMENT = re.compile(r"\s+#\s+v\d+\.\d+\.\d+(\s.*)?$")
 LOCAL_WORKFLOW = re.compile(r"\./\.github/workflows/[\w.-]+\.ya?ml")
-BY_REQUIRED = re.compile(r"\$\{\{\s*!\s*inputs\.required\s*\}\}")
+BY_REQUIRED = re.compile(r"\$\{\{\s*!\s*inputs\.(required(?:-[\w-]*)?)\s*\}\}")
+INPUT_NAME = re.compile(r"required(-.*)?")
+# The gates an input `required-<gate id>` may name: the policy beside this script.
+GATES_FILE = Path(__file__).resolve().parents[1] / "policy" / "gates.yaml"
+GATES = frozenset(g["id"] for g in yaml.safe_load(GATES_FILE.read_text(encoding="utf-8"))["gates"])
 SELF_ACTION = re.compile(r"\$/(\.github/actions(?:/[\w.-]+)+)")
 # The only contexts a `run:` script may name, besides runner.<name>. No caller chooses their text.
 ALLOWED = frozenset(
@@ -148,7 +153,7 @@ class File:
 
     def check(self) -> list[tuple[int, str, str]]:
         top = pairs(self.top)
-        has_required = self.check_inputs(top)
+        declared = self.check_inputs(top)
         if self.is_workflow:
             jobs = pairs(top.get("jobs"))
             if not jobs:
@@ -160,57 +165,64 @@ class File:
             steps = []
             for name, node in jobs.items():
                 job = pairs(node)
-                self.check_job(name, node, job, has_required)
+                self.check_job(name, node, job, declared)
                 steps += items(job.get("steps"))
         else:
             steps = items(pairs(top.get("runs")).get("steps"))
         for step in steps:
-            self.check_step(pairs(step), has_required)
+            self.check_step(pairs(step), declared)
         self.check_own_repository()
         return sorted(self.problems)
 
-    def check_inputs(self, top: dict[str, yaml.Node]) -> bool:
-        """Rule d for the input `required`; true when every event of the workflow declares it."""
+    def check_inputs(self, top: dict[str, yaml.Node]) -> set[str]:
+        """Rule d for the inputs `required...`; those that every event of the workflow declares."""
         if not self.is_workflow:
-            return False
+            return set()
         events = pairs(top.get("on"))
-        declared = bool(events)
+        declared = []
         for event, settings in events.items():
-            node = None
+            inputs = {}
             if event in ("workflow_call", "workflow_dispatch"):
-                node = pairs(pairs(settings).get("inputs")).get("required")
-            if node is None:
-                declared = False
-                continue
-            spec = pairs(node)
-            default = spec.get("default")
-            if text_of(spec.get("type")) != "boolean":
-                self.add(node, "d", "the input `required` must be a boolean")
-            if default is not None and not is_true(default):
-                self.add(default, "d", "the input `required` must default to true")
-            elif default is None and not is_true(spec.get("required")):
-                message = "the input `required` needs `default: true` or `required: true`"
-                self.add(node, "d", message)
-        return declared
+                inputs = pairs(pairs(settings).get("inputs"))
+            found = {name: node for name, node in inputs.items() if INPUT_NAME.fullmatch(name)}
+            for name, node in found.items():
+                self.check_input(name, node)
+            declared.append(set(found))
+        return set.intersection(*declared) if declared else set()
 
-    def check_continue(self, node: dict[str, yaml.Node], has_required: bool) -> None:
+    def check_input(self, name: str, node: yaml.Node) -> None:
+        spec = pairs(node)
+        default = spec.get("default")
+        if name != "required" and name.removeprefix("required-") not in GATES:
+            self.add(node, "d", f"the input `{name}` names no gate of policy/gates.yaml")
+        if text_of(spec.get("type")) != "boolean":
+            self.add(node, "d", f"the input `{name}` must be a boolean")
+        if default is not None and not is_true(default):
+            self.add(default, "d", f"the input `{name}` must default to true")
+        elif default is None and not is_true(spec.get("required")):
+            message = f"the input `{name}` needs `default: true` or `required: true`"
+            self.add(node, "d", message)
+
+    def check_continue(self, node: dict[str, yaml.Node], declared: set[str]) -> None:
         value = node.get("continue-on-error")
         if value is None:
             return
+        found = BY_REQUIRED.fullmatch(text_of(value))
         if not self.is_workflow:
             self.add(value, "d", "a composite action may not set `continue-on-error`")
-        elif not BY_REQUIRED.fullmatch(text_of(value)):
-            self.add(value, "d", "`continue-on-error` may only be `${{ !inputs.required }}`")
-        elif not has_required:
+        elif not found:
+            message = "`continue-on-error` may only be `${{ !inputs.required }}` or that of a gate"
+            self.add(value, "d", message)
+        elif found[1] not in declared:
             message = (
-                "an event of this workflow has no input `required`, so this is never red there"
+                f"an event of this workflow has no input `{found[1]}`, so this is never red there"
             )
             self.add(value, "d", message)
 
     def check_job(
-        self, name: str, node: yaml.Node, job: dict[str, yaml.Node], has_required: bool
+        self, name: str, node: yaml.Node, job: dict[str, yaml.Node], declared: set[str]
     ) -> None:
-        self.check_continue(job, has_required)
+        self.check_continue(job, declared)
         uses = job.get("uses")
         if uses is not None:
             target = text_of(uses)
@@ -224,8 +236,8 @@ class File:
         if "timeout-minutes" not in job:
             self.add(node, "e", f"job `{name}` needs `timeout-minutes`")
 
-    def check_step(self, step: dict[str, yaml.Node], has_required: bool) -> None:
-        self.check_continue(step, has_required)
+    def check_step(self, step: dict[str, yaml.Node], declared: set[str]) -> None:
+        self.check_continue(step, declared)
         uses = step.get("uses")
         if uses is not None:
             self.check_pin(uses)
