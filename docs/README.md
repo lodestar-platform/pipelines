@@ -92,7 +92,7 @@ is missing, unreadable or invalid; 127 for a missing tool (`yq` is always needed
 an empty configuration and drop rules without a word). TERM, INT, HUP and QUIT reach the script and its children. A
 script gets no terminal input.
 
-`make tools` provides `yq`, `jq`, `cosign` and PyYAML (`.tools/venv`, used for the lint); `run.sh` puts them first on
+`run.sh` needs `yq`, `jq` and `realpath`. `make tools` provides `yq`, `jq`, `cosign` and PyYAML (`.tools/venv`, used for the lint); `run.sh` puts them first on
 `PATH`. syft, grype and grant come from `tools-install.sh`, with the versions under `tools` in
 `infra/security/config.yaml`:
 
@@ -101,6 +101,13 @@ bash infra/security/run.sh tools-install.sh syft "$(yq -r .tools.syft infra/secu
 ```
 
 (Run from this repository's root, so `$PWD/.tools/bin` is the folder `run.sh` searches first.)
+
+`sbom-generate.sh`, `scan-vulnerabilities.sh` and `scan-licenses.sh` run only when syft, grype or grant on `PATH`
+reports the pinned version, else exit 127 with both versions (also with `DRY_RUN=true`: the scripts scan all the same).
+
+Renovate raises the pins in `config.yaml` (the two regex managers in `renovate.json`). No checksum of these tools is
+in this repository: `tools-install.sh` reads the release's own checksum file, so a version bump needs no second edit.
+The DAST image's digest changes with its tag, by Renovate.
 
 ### What a project may override, and what not
 
@@ -113,10 +120,42 @@ bash infra/security/run.sh tools-install.sh syft "$(yq -r .tools.syft infra/secu
 
 - `tools`, `tools_pip` (versions) and `dast.zap_image` (the image and its digest) always come from this repository.
   Another value in the project is ignored, and the output names it.
-- `run.sh` says which file it uses for each. A variable that is set must name a file, else the run fails; empty counts
-  as set. A `license.policy_file` in the configuration wins over both `grant.yaml` files.
+- `run.sh` says which file it uses for each, and every `policy` value of the project that differs from the default.
+  A variable that is set must name a file, else the run fails; empty counts as set.
+- A `license.policy_file` in the configuration wins over both `grant.yaml` files. It is one line that names a readable
+  YAML mapping inside the project, else exit 2. `GRANT_CONFIG` is always set, so licenses are never only listed
+  because of the configuration (`-L` does that).
 - The defaults name no service (`image.services`), no project folder (`paths.projects`), no health route
   (`dast.health_path`) and no excepted package. A project that scans images lists its services.
+
+### What run.sh checks in a project
+
+A pull request controls every file of the project; the workflow's variables and arguments are trusted. Each of these
+is exit 2:
+
+- A project file (configuration, policy, list, sourced file) that leads out of the project through a link or a path.
+- `image.services`: each entry has its own `name` (letters, digits, `_`), an `env_var` `<ID>_IMAGE` and, if set, a
+  `docker_env_var` `<ID>_IMAGE_DOCKER`. `<ID>` is capitals, digits and `_`, and no variable starts with `SYFT_`,
+  `GRYPE_`, `GRANT_`, `LD_`, `GIT_`, `SEC_`, `BASH_`, `DOCKER_`, `RUNNER_`, `GITHUB_` or `ACTIONS_`.
+- The files that `sbom-generate.sh` and `generate-vex.sh` source (`image.env_file`, `image.digest_file`, `-s`, `-d`,
+  their arguments, `SCAN_ENV_PATH`, `DIGEST_ENV`, else `scan.env` and `image-digests.env`) hold only blank lines,
+  `#` comments and these lines, without quotes, spaces or `export`. The message names the file and the line number.
+  A name without `/` that is also a file on `PATH` is refused.
+
+  | Line | Value (may be empty) |
+  |---|---|
+  | `<ID>_IMAGE=` | letters, digits, `@ : . _ / + -`, starting with a letter or digit |
+  | `<ID>_IMAGE_DOCKER=` | `docker:` and then the same |
+  | `<ID>_IMAGE_DIGEST=` | `sha256:` and 64 hex digits |
+
+- A Grype configuration that the project can write (its `grype.yaml`, or a relative or in-project file named by
+  `GRYPE_CONFIG` or `-c`) holds only `ignore`, `fail-on`, `only-fixed` and `add-cpes-if-none`. Each `ignore` entry
+  and a higher `fail-on` loosen the scan: that the project's file is used is named in the output.
+
+The scanners read no other configuration: Syft gets `SYFT_CONFIG` (the file `syft.yaml` here, or the caller's),
+Grype gets `GRYPE_CONFIG`, and `grant check -c` reads only its policy. A project's `.syft.yaml`, `.grype.yaml` or
+`.grant.yaml` is named as ignored. Grype's database is in `.tools/cache/grype/db` of this repository unless the caller
+sets `GRYPE_DB_CACHE_DIR`; a workflow that caches the database sets it.
 
 ### The eight are frozen
 

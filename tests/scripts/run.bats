@@ -8,6 +8,7 @@ bats_require_minimum_version 1.5.0
 CALLABLE="sbom-generate.sh scan-vulnerabilities.sh scan-licenses.sh generate-vex.sh check-ci-hardening.sh tools-install.sh verify-image-digest.sh"
 
 setup() {
+  local s
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   COPY="${BATS_TEST_TMPDIR}/pipelines"
   SEC="${COPY}/infra/security"
@@ -17,18 +18,26 @@ setup() {
   cp -R "${REPO_ROOT}/scripts/lib" "${COPY}/scripts/"
   cp -R "${REPO_ROOT}/infra" "${COPY}/"
   ln -s "$(command -v yq)" "${COPY}/.tools/bin/yq"
-  local s
+  ln -s "$(command -v jq)" "${COPY}/.tools/bin/jq"
+  for s in syft grype grant; do scanner "${s}" "$(yq -r ".tools.${s}" "${SEC}/config.yaml")"; done
   for s in ${CALLABLE}; do
     printf '%s\n' '#!/usr/bin/env bash' \
       'echo "script=${0##*/}"' 'echo "cwd=${PWD}"' 'printf "arg=%s\n" "$@"' \
-      'for v in CONFIG_FILE GRANT_CONFIG GRYPE_CONFIG VEX_NOT_AFFECTED_LIST; do echo "${v}=${!v-unset}"; done' \
+      'for v in CONFIG_FILE GRANT_CONFIG GRYPE_CONFIG VEX_NOT_AFFECTED_LIST SYFT_CONFIG GRYPE_DB_CACHE_DIR; do echo "${v}=${!v-unset}"; done' \
       'echo "path=${PATH}"' \
       '[[ -z "${PROBE_YQ:-}" ]] || echo "value=$(yq -r "${PROBE_YQ}" "${CONFIG_FILE}")"' \
       'exit "${PROBE_RC:-0}"' >"${SEC}/${s}"
   done
   export PROJECT_ROOT="${P}"
   unset CONFIG_FILE GRANT_CONFIG GRYPE_CONFIG VEX_NOT_AFFECTED_LIST PROBE_YQ PROBE_RC
+  unset SYFT_CONFIG GRYPE_DB_CACHE_DIR SCAN_ENV_PATH DIGEST_ENV DRY_RUN
   cd "${BATS_TEST_TMPDIR}/elsewhere" || return 1
+}
+
+# scanner NAME VERSION: a stand-in that reports VERSION as the real one does.
+scanner() {
+  printf '%s\n' '#!/usr/bin/env bash' "printf 'Application: $1\\nVersion:     ${2#v}\\n'" >"${COPY}/.tools/bin/$1"
+  chmod +x "${COPY}/.tools/bin/$1"
 }
 
 run_sh() { run --separate-stderr bash "${SEC}/run.sh" "$@"; }
@@ -80,7 +89,7 @@ no_temp_left() { [ -z "$(ls -A "${TMPDIR}")" ]; }
 @test "a PROJECT_ROOT that is no folder is exit 2" {
   PROJECT_ROOT="${P}/nope" run_sh sbom-generate.sh
   [ "${status}" -eq 2 ]
-  [[ "${stderr}" == *"PROJECT_ROOT is not a folder: ${P}/nope"* ]]
+  [[ "${stderr}" == *"PROJECT_ROOT is not a folder: $(printf %q "${P}/nope")"* ]]
 }
 
 @test "the pinned tools come first on PATH" {
@@ -234,12 +243,246 @@ YAML
   done
 }
 
-@test "a project's license.policy_file is left to the script, over both grant.yaml files" {
-  echo 'allow: [MIT]' >"${P}/infra/security/grant.yaml"
+@test "license.policy_file is resolved here and GRANT_CONFIG is always set" {
+  echo 'allow: [MIT]' >"${P}/legal.yaml"
   project_config <<<'license: {policy_file: legal.yaml}'
   run_sh scan-licenses.sh
-  [[ "${output}" == *"GRANT_CONFIG=unset"* ]]
-  [[ "${stderr}" == *"grant.yaml: license.policy_file of the configuration: legal.yaml"* ]]
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"GRANT_CONFIG=legal.yaml"* ]]
+  project_config <<<'license: {policy_file: null}'
+  run_sh scan-licenses.sh
+  [[ "${output}" == *"GRANT_CONFIG=${SEC}/grant.yaml"* ]]
+  echo 'allow: [ISC]' >"${P}/mine.yaml"
+  project_config <<<'license: {policy_file: legal.yaml}'
+  GRANT_CONFIG=mine.yaml run_sh scan-licenses.sh
+  [[ "${output}" == *"GRANT_CONFIG=mine.yaml"* ]]
+}
+
+@test "a license.policy_file that is no readable, valid file of the project is exit 2" {
+  echo 'allow: [MIT]' >"${P}/legal.yaml"
+  echo 'allow: [MIT]' >"${BATS_TEST_TMPDIR}/outside.yaml"
+  echo 'a: [' >"${P}/broken.yaml"
+  echo '- a' >"${P}/list.yaml"
+  : >"${P}/empty.yaml"
+  : >"${P}/null"
+  ln -s "${BATS_TEST_TMPDIR}/outside.yaml" "${P}/link.yaml"
+  local v
+  for v in '"null"' '[legal.yaml]' '"legal.yaml\nlegal.yaml"' '{a: b}' 'true' 'nope.yaml' 'infra' 'broken.yaml' \
+    'list.yaml' 'empty.yaml' 'link.yaml' "${BATS_TEST_TMPDIR}/outside.yaml" '../outside.yaml'; do
+    project_config <<<"license: {policy_file: ${v}}"
+    run_sh scan-licenses.sh
+    [ "${status}" -eq 2 ] || { echo "accepted: ${v}"; return 1; }
+    [ -z "${output}" ]
+  done
+  project_config <<<'license: legal.yaml'
+  run_sh scan-licenses.sh
+  [ "${status}" -eq 2 ]
+  GRANT_CONFIG=null run_sh scan-licenses.sh
+  [ "${status}" -eq 2 ]
+}
+
+@test "a project file that is a link out of the project is exit 2" {
+  echo 'ignore: []' >"${BATS_TEST_TMPDIR}/outside.yaml"
+  local f
+  for f in config.yaml grant.yaml grype.yaml local/vex-not-affected.json; do
+    ln -s "${BATS_TEST_TMPDIR}/outside.yaml" "${P}/infra/security/${f}"
+    run_sh sbom-generate.sh
+    [ "${status}" -eq 2 ] || { echo "${f}"; return 1; }
+    rm "${P:?}/infra/security/${f:?}"
+  done
+}
+
+@test "a changed policy of the project is named" {
+  project_config <<<'policy: {fail_level: critical, only_fixed: true}'
+  run_sh scan-vulnerabilities.sh
+  [[ "${stderr}" == *"the project's policy.fail_level "*"critical"*" applies"* ]]
+  [[ "${stderr}" != *"policy.only_fixed"* ]]
+}
+
+@test "syft reads no configuration of the project, and a project file is named as ignored" {
+  run_sh sbom-generate.sh
+  [[ "${output}" == *"SYFT_CONFIG=${SEC}/syft.yaml"* ]]
+  [ -f "${SEC}/syft.yaml" ]
+  [[ "${stderr}" != *"is ignored"* ]]
+  mkdir -p "${P}/.syft" "${P}/.grype"
+  local f
+  for f in .syft.yaml .syft.yml syft.yaml .syft/config.yaml .grype.yaml .grype/config.yaml .grant.yaml grant.yaml; do
+    : >"${P}/${f}"
+    run_sh sbom-generate.sh
+    [[ "${stderr}" == *"run.sh: ${f} is ignored"* ]] || { echo "${f}"; return 1; }
+    rm "${P:?}/${f:?}"
+  done
+  : >"${P}/mine.yaml"
+  SYFT_CONFIG=mine.yaml run_sh sbom-generate.sh
+  [[ "${output}" == *"SYFT_CONFIG=mine.yaml"* ]]
+  for f in nope.yaml ""; do
+    SYFT_CONFIG="${f}" run_sh sbom-generate.sh
+    [ "${status}" -eq 2 ]
+  done
+}
+
+DIGEST="sha256:$(printf 'a%.0s' {1..64})"
+
+# refused SCRIPT [ARG...]: exit 2, and the script does not run.
+refused() {
+  run_sh "$@"
+  [ "${status}" -eq 2 ] && [ -z "${output}" ]
+}
+
+@test "the files the scripts source may hold image references and digests, nothing else" {
+  printf '# built by CI\n\n  \nBACKEND_IMAGE=ghcr.io/o/r/backend:v1.0+2\nBACKEND_IMAGE_DOCKER=docker:o/r:v1\nCS_IMAGE=\n' >"${P}/scan.env"
+  printf 'BACKEND_IMAGE_DIGEST=%s' "${DIGEST}" >"${P}/image-digests.env"
+  run_sh sbom-generate.sh
+  [ "${status}" -eq 0 ] || { echo "${stderr}"; return 1; }
+  local line
+  # shellcheck disable=SC1003 # a trailing backslash is one of the refused lines
+  for line in 'BACKEND_IMAGE=$(id)' 'BACKEND_IMAGE=`id`' 'BACKEND_IMAGE=a b' 'BACKEND_IMAGE=a;id' 'BACKEND_IMAGE="a"' \
+    'BACKEND_IMAGE=~' 'BACKEND_IMAGE=a\' 'BACKEND_IMAGE=-q' 'export BACKEND_IMAGE=a' ' BACKEND_IMAGE=a' 'BACKEND_IMAGE+=a' \
+    'PATH=/tmp' 'IFS=a' 'BASH_ENV=x' 'LD_PRELOAD=x' 'SYFT_X_IMAGE=a' 'GIT_X_IMAGE=a' 'SEC_OUTPUT_DIR=a' 'DRY_RUN=true' \
+    'GRYPE_CONFIG=a' 'backend_image=a' 'id' 'BACKEND_IMAGE_DIGEST=latest' 'BACKEND_IMAGE_DOCKER=dir:/etc' $'BACKEND_IMAGE=a\r'; do
+    printf '# ok\n%s\n' "${line}" >"${P}/scan.env"
+    refused sbom-generate.sh || { echo "accepted: ${line}"; return 1; }
+    [[ "${stderr}" == *"scan.env"*"line 2"* ]]
+  done
+  echo 'BACKEND_IMAGE=quartz secret' >"${P}/scan.env"
+  refused sbom-generate.sh
+  [[ "${stderr}" != *quartz* ]]
+  printf 'BACKEND_IMAGE=a\0b\n' >"${P}/scan.env"
+  refused sbom-generate.sh
+}
+
+@test "every way to name a sourced file is checked" {
+  echo 'id' >"${P}/bad.env"
+  refused sbom-generate.sh -s bad.env
+  refused sbom-generate.sh -q -dbad.env
+  SCAN_ENV_PATH=bad.env refused sbom-generate.sh
+  DIGEST_ENV=bad.env refused sbom-generate.sh
+  refused generate-vex.sh out bad.env
+  refused generate-vex.sh out nope.env bad.env
+  SCAN_ENV_PATH=bad.env refused generate-vex.sh
+  cp "${P}/bad.env" "${P}/image-digests.env"
+  refused generate-vex.sh
+  refused sbom-generate.sh
+  rm "${P:?}/image-digests.env"
+  project_config <<<'image: {env_file: bad.env}'
+  refused sbom-generate.sh
+  project_config <<<'image: {digest_file: bad.env}'
+  refused sbom-generate.sh
+  cp "${P}/bad.env" "${P}/null"
+  project_config <<<'image: {env_file: null}'
+  refused sbom-generate.sh
+  # the scripts that source nothing do not read these files
+  run_sh scan-licenses.sh
+  [ "${status}" -eq 0 ]
+}
+
+@test "a sourced file outside the project, or one that PATH would find first, is exit 2" {
+  echo 'X_IMAGE=a' >"${BATS_TEST_TMPDIR}/outside.env"
+  ln -s "${BATS_TEST_TMPDIR}/outside.env" "${P}/scan.env"
+  refused sbom-generate.sh
+  rm "${P:?}/scan.env"
+  project_config <<<"image: {env_file: ${BATS_TEST_TMPDIR}/outside.env}"
+  refused sbom-generate.sh
+  rm "${P:?}/infra/security/config.yaml"
+  echo 'X_IMAGE=a' >"${P}/jq"
+  refused sbom-generate.sh -s jq
+}
+
+@test "service names and their variables must be image names" {
+  local s
+  for s in '{name: "a[$(id)]", env_var: A_IMAGE}' '{name: "a\n", env_var: A_IMAGE}' '{name: a-b, env_var: A_IMAGE}' \
+    '{name: a, env_var: PATH}' '{name: a, env_var: "a[$(id)]"}' '{name: a, env_var: "A_IMAGE\n"}' '{name: a}' \
+    '{name: a, env_var: LD_IMAGE}' '{name: a, env_var: A_IMAGE, docker_env_var: BASH_ENV}' \
+    '{name: a, env_var: A_IMAGE}, {name: a, env_var: B_IMAGE}' 'a'; do
+    project_config <<<"image: {services: [${s}]}"
+    refused sbom-generate.sh || { echo "accepted: ${s}"; return 1; }
+  done
+  project_config <<<'image: {services: [{name: frontend_astro, env_var: FRONTEND_ASTRO_IMAGE, docker_env_var: FRONTEND_ASTRO_IMAGE_DOCKER, match: x}]}'
+  run_sh sbom-generate.sh
+  [ "${status}" -eq 0 ]
+}
+
+@test "grype's database is in a folder of this repository unless the caller names one" {
+  run_sh scan-vulnerabilities.sh
+  [[ "${output}" == *"GRYPE_DB_CACHE_DIR=${COPY}/.tools/cache/grype/db"* ]]
+  GRYPE_DB_CACHE_DIR=/srv/db run_sh scan-vulnerabilities.sh
+  [[ "${output}" == *"GRYPE_DB_CACHE_DIR=/srv/db"* ]]
+  GRYPE_DB_CACHE_DIR="" refused scan-vulnerabilities.sh
+}
+
+@test "a grype configuration of the project holds only allowed keys" {
+  local f="${P}/infra/security/grype.yaml" body
+  printf '%s\n' 'fail-on: high' 'only-fixed: true' 'add-cpes-if-none: false' 'ignore: [{vulnerability: X}]' >"${f}"
+  run_sh scan-vulnerabilities.sh
+  [ "${status}" -eq 0 ]
+  for body in 'db: {auto-update: false}' 'DB: {}' 'registry: {}' 'external-sources: {}' 'exclude: []' \
+    $'x: &x {db: {}}\n<<: *x'; do
+    printf '%s\n' "${body}" >"${f}"
+    refused scan-vulnerabilities.sh || { echo "accepted: ${body}"; return 1; }
+    [[ "${stderr}" == *"not allowed"* ]]
+  done
+  rm "${f:?}"
+  printf 'db: {}\n' >"${P}/mine.yaml"
+  refused scan-vulnerabilities.sh -c mine.yaml
+  refused scan-vulnerabilities.sh -q -cmine.yaml
+  GRYPE_CONFIG=mine.yaml refused scan-vulnerabilities.sh
+  GRYPE_CONFIG="${P}/mine.yaml" refused scan-vulnerabilities.sh
+  [[ "${stderr}" == *"keys not allowed"*db* ]]
+  # a file of the caller, outside the project, is the caller's business
+  cp "${P}/mine.yaml" "${BATS_TEST_TMPDIR}/callers.yaml"
+  GRYPE_CONFIG="${BATS_TEST_TMPDIR}/callers.yaml" run_sh scan-vulnerabilities.sh
+  [ "${status}" -eq 0 ]
+}
+
+@test "the scanner on PATH has the pinned version, else exit 127 with both" {
+  local pair s tool want dry
+  for pair in sbom-generate.sh:syft scan-vulnerabilities.sh:grype scan-licenses.sh:grant; do
+    s="${pair%:*}" tool="${pair#*:}"
+    want="$(yq -r ".tools.${tool}" "${SEC}/config.yaml")"
+    scanner "${tool}" v0.0.1
+    for dry in false true; do
+      DRY_RUN="${dry}" run -127 --separate-stderr bash "${SEC}/run.sh" "${s}"
+      [[ "${stderr}" == *"0.0.1"* && "${stderr}" == *"${want#v}"* ]]
+      [ -z "${output}" ]
+    done
+    run_sh "${s}" -h
+    [ "${status}" -eq 0 ]
+    printf '#!/usr/bin/env bash\nexit 1\n' >"${COPY}/.tools/bin/${tool}"
+    run -127 --separate-stderr bash "${SEC}/run.sh" "${s}"
+    scanner "${tool}" "${want}"
+    run_sh "${s}"
+    [ "${status}" -eq 0 ]
+  done
+}
+
+@test "no text of the project starts a line of the log with ::" {
+  project_config <<'YAML'
+tools: {"a\n::error::x": "b\n::add-mask::y"}
+policy: {"c\n::stop-commands::z": 1}
+YAML
+  GITHUB_ACTIONS=true run_sh sbom-generate.sh
+  [ "${status}" -eq 0 ]
+  run ! grep -E '^::' <<<"${stderr}"
+  local body
+  for body in 'license: {policy_file: "x\n::error::y"}' 'image: {env_file: "x\n::error::y"}' \
+    'image: {services: [{name: "x\n::error::y", env_var: A_IMAGE}]}' $'a: [\n::error::y'; do
+    printf '%s\n' "${body}" >"${P}/infra/security/config.yaml"
+    GITHUB_ACTIONS=true run_sh sbom-generate.sh
+    [ "${status}" -eq 2 ] || { echo "${body}"; return 1; }
+    [ "$(grep -c '^::' <<<"${stderr}")" -eq 1 ]
+    grep -q '^::error::run.sh: ' <<<"${stderr}"
+  done
+  rm "${P:?}/infra/security/config.yaml"
+  printf '"x\\n::error::y": 1\n' >"${P}/infra/security/grype.yaml"
+  GITHUB_ACTIONS=true run_sh sbom-generate.sh
+  [ "$(grep -c '^::' <<<"${stderr}")" -le 1 ]
+  rm "${P:?}/infra/security/grype.yaml"
+  # a file name is text of the project too
+  local name=$'x\n::error::y.env'
+  echo 'id' >"${P}/${name}"
+  GITHUB_ACTIONS=true run_sh sbom-generate.sh -s "${name}"
+  [ "${status}" -eq 2 ]
+  [ "$(grep -c '^::' <<<"${stderr}")" -eq 1 ]
 }
 
 @test "a caller's explicit file must exist and be a file; set but empty fails too" {
@@ -307,3 +550,4 @@ signal_case() {
 @test "TERM reaches the script and what it started" { signal_case TERM; }
 @test "INT reaches the script and what it started" { signal_case INT; }
 @test "HUP reaches the script and what it started" { signal_case HUP; }
+@test "QUIT reaches the script and what it started" { signal_case QUIT; }

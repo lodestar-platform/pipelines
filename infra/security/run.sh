@@ -9,6 +9,8 @@
 # CONFIG_FILE is the default config.yaml with the project's infra/security/config.yaml over it (or the caller's
 # CONFIG_FILE in its place); tools, tools_pip and dast.zap_image always come from here. GRANT_CONFIG, GRYPE_CONFIG
 # and VEX_NOT_AFFECTED_LIST name the caller's file, else the project's, else the default: a file as a whole.
+# A pull request controls the project's files, so project_checks.sh checks what they say before a script runs, and
+# Syft reads no configuration of the project (SYFT_CONFIG).
 #
 # Exit codes: the script's; 2 misuse, a PROJECT_ROOT that is no folder, or a configuration file that is missing,
 # unreadable or invalid; 127 a tool is missing. TERM, INT, HUP and QUIT are passed on to the script and its children.
@@ -19,12 +21,10 @@ own="$(CDPATH='' cd -- "${sec}/../.." && pwd)"
 # shellcheck source=/dev/null
 source "${own}/scripts/lib/common.sh"
 
+# shellcheck source=infra/security/project_checks.sh
+source "${sec}/project_checks.sh"
+
 usage() { sed -n '/^# Usage:/,/^#           tools-install/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
-bad() {
-  err "$@"
-  exit 2
-}
-say() { printf 'run.sh: %s\n' "$*" >&2; }
 
 case "${1-}" in
   -h | --help)
@@ -33,7 +33,7 @@ case "${1-}" in
   sbom-generate.sh | scan-vulnerabilities.sh | scan-licenses.sh | generate-vex.sh) ;;
   check-ci-hardening.sh | tools-install.sh | verify-image-digest.sh) ;;
   *)
-    err "unknown script: ${1-}"
+    err "unknown script: $(q "${1-}")"
     usage >&2; exit 2
     ;;
 esac
@@ -41,7 +41,7 @@ script="$1"
 shift
 
 PROJECT_ROOT="${PROJECT_ROOT:-.}"
-[[ -d "${PROJECT_ROOT}" ]] || bad "PROJECT_ROOT is not a folder: ${PROJECT_ROOT}"
+[[ -d "${PROJECT_ROOT}" ]] || bad "PROJECT_ROOT is not a folder: $(q "${PROJECT_ROOT}")"
 export PATH="${own}/.tools/bin:${PATH}"
 # The lint needs PyYAML, which make tools puts into the venv here.
 if [[ "${script}" == check-ci-hardening.sh && -d "${own}/.tools/venv/bin" ]]; then
@@ -49,29 +49,13 @@ if [[ "${script}" == check-ci-hardening.sh && -d "${own}/.tools/venv/bin" ]]; th
 fi
 # Without yq the scripts read an empty configuration, which turns rules off without a word.
 need_tool yq
+need_tool jq realpath
 CDPATH='' cd -- "${PROJECT_ROOT}"
 root="${PWD}"
+root_real="$(pwd -P)"
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
-
-# there PATH: something has this name, also a folder or a link to nothing.
-there() { [[ -e "$1" || -L "$1" ]]; }
-readable() { [[ -f "$1" && -r "$1" ]] || bad "$2 is not a readable file: $1"; }
-
-# check_yaml FILE [TAG...]: one YAML document without a doubled key, and of one of the TAGs when any is given.
-check_yaml() {
-  local file="$1" docs tag doubled
-  shift
-  docs="$(yq ea '[.] | length' "${file}")" || bad "invalid YAML: ${file}"
-  [[ "${docs}" == [01] ]] || bad "more than one YAML document: ${file}"
-  doubled="$(yq '[.. | select(tag == "!!map") | keys | select(length != (unique | length))] | length' "${file}")" ||
-    bad "invalid YAML: ${file}"
-  [[ "${doubled:-0}" == 0 ]] || bad "a key is written twice: ${file}"
-  (($#)) || return 0
-  tag="$(yq '. | tag' "${file}")" || bad "invalid YAML: ${file}"
-  [[ " $* " == *" ${tag:-!!null} "* ]] || bad "not a mapping of settings: ${file}"
-}
 
 # The configuration.
 defaults="${sec}/config.yaml"
@@ -82,7 +66,7 @@ if [[ -n "${CONFIG_FILE+x}" ]]; then
   readable "${project}" CONFIG_FILE
 elif there infra/security/config.yaml; then
   project=infra/security/config.yaml
-  readable "${project}" "the project's configuration"
+  project_file "${project}" "the project's configuration"
 fi
 if [[ -z "${project}" ]]; then
   cp "${defaults}" "${work}/config.yaml"
@@ -93,22 +77,33 @@ else
   # shellcheck disable=SC2016 # $d and $p are yq's
   yq -n 'load(strenv(RUN_DEFAULTS)) as $d | ((load(strenv(RUN_PROJECT)) // {}) | explode(.)) as $p
     | ($d * $p) | .tools = $d.tools | .tools_pip = $d.tools_pip | .dast.zap_image = $d.dast.zap_image' \
-    >"${work}/config.yaml" || bad "cannot merge ${project} into the default configuration"
-  # Name every value of the project that is not used.
-  pinned='explode(.) | ((.tools // {} | to_entries | .[] | "tools." + .key + "\t" + (.value | @json)),
-    (.tools_pip // {} | to_entries | .[] | "tools_pip." + .key + "\t" + (.value | @json)),
-    (.dast.zap_image // "" | select(. != "") | "dast.zap_image\t" + @json))'
-  yq -r "${pinned}" "${defaults}" >"${work}/pinned"
-  yq -r "${pinned}" "${project}" >"${work}/asked" ||
-    bad "tools, tools_pip and dast must be mappings: ${project}"
+    >"${work}/config.yaml" 2>/dev/null || bad "cannot merge $(q "${project}") into the default configuration"
+  # Name every value of the project that is not used, and every policy value it changes. @tsv keeps one line each.
+  listed='(. // {}) | [
+    (.tools // {} | to_entries[] | ["tools." + .key, .value]),
+    (.tools_pip // {} | to_entries[] | ["tools_pip." + .key, .value]),
+    (.dast.zap_image // empty | ["dast.zap_image", .]),
+    (.policy // {} | to_entries[] | ["policy." + .key, .value])
+  ] | .[] | [.[0], (.[1] | tojson)] | @tsv'
+  yq -o=json -I=0 '.' "${defaults}" | jq -r "${listed}" >"${work}/pinned"
+  yq -o=json -I=0 'explode(.)' "${project}" 2>/dev/null | jq -r "${listed}" >"${work}/asked" 2>/dev/null ||
+    bad "tools, tools_pip, dast and policy must be mappings: $(q "${project}")"
   while IFS=$'\t' read -r key value; do
-    [[ -z "${key}" ]] || grep -qxF -- "${key}"$'\t'"${value}" "${work}/pinned" ||
-      say "config.yaml: the project's ${key} ${value} is ignored: it comes from pipelines"
+    [[ -n "${key}" ]] || continue
+    ! grep -qxF -- "${key}"$'\t'"${value}" "${work}/pinned" || continue
+    if [[ "${key}" == policy.* ]]; then
+      say "config.yaml: the project's $(q "${key}") $(q "${value}") applies"
+    else
+      say "config.yaml: the project's $(q "${key}") $(q "${value}") is ignored: it comes from pipelines"
+    fi
   done <"${work}/asked"
-  say "config.yaml: the default, with ${project} over it"
+  say "config.yaml: the default, with $(q "${project}") over it"
   unset RUN_DEFAULTS RUN_PROJECT
 fi
 export CONFIG_FILE="${work}/config.yaml"
+yq -o=json -I=0 '.' "${CONFIG_FILE}" >"${work}/config.json" 2>/dev/null || bad "cannot read the merged configuration"
+check_services "${work}/config.json"
+check_names "${work}/config.json"
 
 # policy VARIABLE NAME FILE: export VARIABLE as the caller's file, else the project's infra/security/FILE, else ours.
 policy() {
@@ -116,10 +111,10 @@ policy() {
   if [[ -n "${!var+x}" ]]; then
     [[ -n "${!var}" ]] || bad "${var} is set but empty"
     readable "${!var}" "${var}"
-    say "${name}: ${!var} (${var})"
+    say "${name}: $(q "${!var}") (${var})"
   elif there "infra/security/${file}"; then
-    readable "infra/security/${file}" "the project's ${name}"
-    check_yaml "infra/security/${file}"
+    project_file "infra/security/${file}" "the project's ${name}"
+    check_yaml "infra/security/${file}" "${@:4}"
     export "${var}=infra/security/${file}"
     say "${name}: the project's infra/security/${file}"
   else
@@ -127,15 +122,47 @@ policy() {
     say "${name}: the default"
   fi
 }
-# scan-licenses.sh reads license.policy_file itself, when GRANT_CONFIG is not set.
-license="$(yq -r '.license.policy_file // ""' "${CONFIG_FILE}")"
+# license.policy_file is resolved here: scan-licenses.sh would list licenses and enforce nothing for a value it takes
+# for unset, so GRANT_CONFIG is always set.
+[[ "${GRANT_CONFIG-}" != null ]] || bad "GRANT_CONFIG must name a file, not null"
+jq -e '.license == null or (.license | type == "object" and (.policy_file == null or
+  (.policy_file | type == "string" and . != "null" and (test("[[:cntrl:]]") | not))))' "${work}/config.json" >/dev/null ||
+  bad "license.policy_file must be one line that names a file"
+license="$(jq -r '.license.policy_file // ""' "${work}/config.json")"
 if [[ -z "${GRANT_CONFIG+x}" && -n "${license}" ]]; then
-  say "grant.yaml: license.policy_file of the configuration: ${license}"
+  project_file "${license}" "license.policy_file"
+  check_yaml "${license}" '!!map'
+  export GRANT_CONFIG="${license}"
+  say "grant.yaml: license.policy_file of the configuration: $(q "${license}")"
 else
-  policy GRANT_CONFIG grant.yaml grant.yaml
+  policy GRANT_CONFIG grant.yaml grant.yaml '!!map'
 fi
-policy GRYPE_CONFIG grype.yaml grype.yaml
+policy GRYPE_CONFIG grype.yaml grype.yaml '!!map' '!!null'
 policy VEX_NOT_AFFECTED_LIST vex-not-affected.json local/vex-not-affected.json
+[[ "${script}" != scan-vulnerabilities.sh ]] || grype_files "$@"
+
+# Syft would take a configuration file of the project, which can leave packages out. SYFT_CONFIG stops the search, as
+# GRYPE_CONFIG does for Grype; `grant check -c` reads no other file.
+if [[ -n "${SYFT_CONFIG+x}" ]]; then
+  [[ -n "${SYFT_CONFIG}" ]] || bad "SYFT_CONFIG is set but empty"
+  readable "${SYFT_CONFIG}" SYFT_CONFIG
+  say "syft: $(q "${SYFT_CONFIG}") (SYFT_CONFIG)"
+else
+  export SYFT_CONFIG="${sec}/syft.yaml"
+fi
+for file in .syft.yaml .syft.yml .syft/config.yaml .syft/config.yml syft.yaml .grype.yaml .grype.yml .grype/config.yaml \
+  .grype/config.yml grype.yaml .grant.yaml .grant.yml .grant/config.yaml grant.yaml; do
+  ! there "${file}" || say "${file} is ignored: the scanners get their configuration from run.sh"
+done
+# A database of the project would hide every finding.
+if [[ -n "${GRYPE_DB_CACHE_DIR+x}" ]]; then
+  [[ -n "${GRYPE_DB_CACHE_DIR}" ]] || bad "GRYPE_DB_CACHE_DIR is set but empty"
+else
+  export GRYPE_DB_CACHE_DIR="${own}/.tools/cache/grype/db"
+fi
+
+check_sourced "${script}" "$@"
+check_version "${script}" "$@"
 
 # Without a root the lint would check the repository it lies in: this one, not the project.
 if [[ "${script}" == check-ci-hardening.sh ]]; then

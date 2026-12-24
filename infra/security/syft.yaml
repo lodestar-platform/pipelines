@@ -1,0 +1,3 @@
+# The Syft configuration of run.sh (SYFT_CONFIG): with it Syft searches no configuration file of the project, which
+# could leave packages out of an SBOM.
+check-for-app-update: false

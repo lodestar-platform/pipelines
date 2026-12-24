@@ -1,5 +1,7 @@
 """The repository's own settings: the actionlint ignores and the tool pins."""
 
+import json
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -69,3 +71,22 @@ def test_every_tool_is_locked_for_both_platforms():
 def test_ci_ok_needs_every_other_job():
     jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
     assert sorted(jobs["ci-ok"]["needs"]) == sorted(set(jobs) - {"ci-ok"})
+
+
+def test_renovate_updates_every_pin_of_the_scanner_configuration():
+    path = "infra/security/config.yaml"
+    text = (ROOT / path).read_text()
+    found = {}
+    for manager in json.loads((ROOT / "renovate.json").read_text())["customManagers"]:
+        patterns = [p.strip("/") for p in manager["managerFilePatterns"]]
+        if not any(re.search(p, path) for p in patterns):
+            continue
+        for expression in manager["matchStrings"]:
+            for match in re.finditer(expression.replace("(?<", "(?P<"), text):
+                found[match["depName"]] = match["currentValue"]
+    config = yaml.safe_load(text)
+    pins = {**config["tools"], **config["tools_pip"]}
+    image, tag = config["dast"]["zap_image"].split("@")[0].rsplit(":", 1)
+    assert sorted(found.values()) == sorted([*pins.values(), tag])
+    assert image in found
+    assert {name.rsplit("/", 1)[-1] for name in found} >= set(pins)
