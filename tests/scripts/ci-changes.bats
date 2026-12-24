@@ -128,6 +128,17 @@ switches() {
   [ "$(answer backend)" = false ]
 }
 
+@test "a file moved out of a folder starts that folder's job" {
+  put src/app.py
+  changes_for
+  mkdir -p "${WORK}/attic"
+  git -C "${WORK}" mv src/app.py attic/app.txt
+  commit_all HEAD2
+  run --separate-stderr bash "${SCRIPT}" "${HEAD}" "${HEAD2}"
+  [ "${status}" -eq 0 ]
+  [ "$(answer backend)" = true ]
+}
+
 @test "a renamed file starts the docs job" {
   put old.txt
   changes_for

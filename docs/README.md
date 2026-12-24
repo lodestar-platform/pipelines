@@ -92,7 +92,7 @@ docs:
 ```
 
 A name is `[a-z][a-z0-9_]*`. A pattern is a `grep -E` pattern, matched against each changed path as a whole (a newline in
-a name does not split it). A renamed file counts with its new name. The file is read from `BASE`. A diff that touches it,
+a name does not split it). A moved file counts with both names. The file is read from `BASE`. A diff that touches it,
 or a `BASE` without it, answers true for every name of `HEAD`'s file and of `BASE`'s.
 
 ### The allow-list of `nested-actions-check.sh`

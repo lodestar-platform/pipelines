@@ -146,9 +146,9 @@ if ((touched == 1)) || ! has_filters "${base}"; then
 fi
 
 load "${base}" "${work}/base" || exit 1
-diff=(git diff -z --name-only --find-renames --no-relative --ignore-submodules=none)
+diff=(git diff -z --name-only --no-renames --no-relative --ignore-submodules=none)
 "${diff[@]}" "${base}" "${head}" >"${work}/changed" || die_with 1 "git diff failed"
-"${diff[@]}" --diff-filter=DR "${base}" "${head}" >"${work}/gone" || die_with 1 "git diff failed"
+"${diff[@]}" --diff-filter=D "${base}" "${head}" >"${work}/gone" || die_with 1 "git diff failed"
 
 # A path is one NUL-ended record (-z), so a newline in it neither splits it nor hides it; LC_ALL=C matches any byte.
 mapfile -d '' -t rec <"${work}/base"
