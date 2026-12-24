@@ -119,10 +119,11 @@ fetch_file() {
   esac
 }
 
+# A file name follows `--`: a folder of the project can be named like an option of yq.
 # yaml_ok FILE LABEL: one YAML document that yq can read; otherwise a message naming LABEL, status 1.
 yaml_ok() {
   local docs
-  docs="$(yq 'document_index' "$1" 2>"${TMP}/yq.err")" || {
+  docs="$(yq 'document_index' -- "$1" 2>"${TMP}/yq.err")" || {
     say "error: $2 cannot be read as YAML: $(head -n 1 "${TMP}/yq.err")"
     return 1
   }
@@ -144,7 +145,7 @@ uses_values() {
   else
     expr='explode(.) | .runs.steps[] | select(has("uses")) | .uses'
   fi
-  yq -o=json -I=0 "${expr}" "${file}" 2>"${TMP}/yq.err" || {
+  yq -o=json -I=0 "${expr}" -- "${file}" 2>"${TMP}/yq.err" || {
     say "error: ${label}: cannot read its uses: $(head -n 1 "${TMP}/yq.err")"
     return 1
   }

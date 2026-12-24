@@ -703,6 +703,30 @@ step() {
   [[ "${output}" == *" x/action.yml uses evil/unlisted, which is not in the Actions allow-list"* ]]
 }
 
+@test "a folder named like an option is read, not taken as an option" {
+  local name
+  for name in --lua-prefix=x -n; do
+    step "${name}"
+    local_action "./${name}" $'runs:\n  using: composite\n  steps:\n    - uses: evil/unlisted@'"${SHA_B}"
+    fixture evil/unlisted 'runs: {using: node24, main: index.js}'
+    run "${SCRIPT}" < <(:)
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"${name}/action.yml uses evil/unlisted, which is not in the Actions allow-list"* ]]
+  done
+}
+
+@test "a line break in the name of a local action's folder fails" {
+  local dir=$'.github/actions/a\nb'
+  uses actions/checkout
+  fixture actions/checkout 'runs: {using: node24, main: index.js}'
+  printf '      - uses: "./.github/actions/a\\nb"\n' >>"${T}/.github/workflows/w.yml"
+  local_action "${dir}" $'runs:\n  using: composite\n  steps:\n    - uses: evil/unlisted@'"${SHA_B}"
+  local_action b 'runs: {using: node24, main: index.js}'
+  printf 'runs: {using: node24, main: index.js}\n' >"${T}/.github/actions/a"
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+}
+
 @test "a local action that is not there fails" {
   step sub/module
   run "${SCRIPT}"
