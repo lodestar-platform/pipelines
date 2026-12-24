@@ -1,0 +1,58 @@
+name: Release please
+
+# On every push to main, release-please (release-please-config.json, .release-please-manifest.json) opens or updates
+# the release pull request. Merging it makes the vX.Y.Z tag and a draft GitHub Release. The token is the release
+# GitHub App's: a pull request made with GITHUB_TOKEN triggers no workflow. The App's client id is the repository
+# variable RELEASE_APP_ID and its private key the `release` environment secret RELEASE_APP_PRIVATE_KEY. Without the
+# variable the run stays green and a notice says release-please was skipped.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# One release-please run at a time, never cancelled mid-way (it may be creating a tag and a release).
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  notice:
+    name: Release please status
+    if: vars.RELEASE_APP_ID == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Say why release-please was skipped
+        run: |
+          msg="vars.RELEASE_APP_ID is not set (no release GitHub App configured), so release-please was skipped"
+          echo "::notice::${msg}"
+          echo "- ${msg}" >> "$GITHUB_STEP_SUMMARY"
+
+  release-please:
+    name: Release please
+    if: vars.RELEASE_APP_ID != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The App's private key is a secret of this environment; its branch policy allows main only.
+    environment: release
+    # The job's own GITHUB_TOKEN is unused: every API call goes through the App's token.
+    permissions:
+      contents: read
+    steps:
+      - name: Mint the release App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: Open the release pull request, or tag and draft the release
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+        with:
+          token: ${{ steps.app.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
