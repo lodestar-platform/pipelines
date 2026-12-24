@@ -38,8 +38,12 @@ FILES = {"file", "files"}  # in a generator also NAME=PATH
 LOADS = FILES | set(
     "path paths env envs valuesfile additionalvaluesfiles charthome confighome".split()
 )
-# Stops at a !!binary value: Kustomize decodes it, yq prints its base64.
-YQ = 'with(select([.. | select(tag == "!!binary")] | length > 0); error("binary"))'
+# Stops at what yq prints otherwise than Kustomize reads it: a !!binary value (yq leaves its base64)
+# and a merge key (yq lets it win over a key that is there).
+YQ = (
+    'with(select([... | select(tag == "!!binary" or tag == "!!merge" or . == "<<")] | length > 0);'
+    ' error("refused"))'
+)
 
 
 class Refused(Exception):
@@ -51,8 +55,6 @@ def pairs(items):
     folded = {}
     for key, value in items:
         key = key.casefold()
-        if key == "<<":
-            raise Refused("it has a merge key (<<)")
         if key in folded:
             raise Refused(f"the key {key} is given twice")
         folded[key] = value
@@ -64,7 +66,7 @@ def parse(text):
     command = ["yq", "-o=json", "-I=0", YQ]
     done = subprocess.run(command, input=text, capture_output=True, check=False)
     if done.returncode:
-        raise Refused("it cannot be read")
+        raise Refused("it cannot be read, or has a merge key (<<) or a !!binary value")
     try:
         return [json.loads(line, object_pairs_hook=pairs) for line in done.stdout.splitlines()]
     except (ValueError, RecursionError):
