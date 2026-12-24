@@ -64,8 +64,7 @@ Dots separate the segments of a file name (`.tftest.hcl`, `.test.ts`, `values.pr
 | make a key pair | `keygen` | `key-create`, `generate` |
 | Kubernetes namespace | `namespace` (`NAMESPACE`) | `ns`, `NS` outside kubectl flags |
 | kubeconfig / talosconfig file | `kubeconfig`, `talosconfig` (`KUBECONFIG_FILE`) | `KC`, `KCFG`, `TC` |
-| repository root (of the script itself) | `REPO_ROOT` | `ROOT`, `<PREFIX>_ROOT` |
-| the folder of the project that a shared script checks | `PROJECT_ROOT` | `REPO_ROOT`, `ROOT` |
+| repository root | `REPO_ROOT` | `ROOT`, `PROJECT_ROOT`, `<PREFIX>_ROOT` |
 | test double | stub (`tests/stubs/`, `STUB_*`) | `fake`, `mock` for the same thing |
 
 **Abbreviations.** Use only these, and spell out everything else (`coverage`, not `cov`):
