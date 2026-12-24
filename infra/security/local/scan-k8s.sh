@@ -166,12 +166,13 @@ jq -e '.settings.postureControlInputs | objects' "${artifacts}/inputs.json" >"${
 # ---------- Scan (offline workload scan, NSA + MITRE frameworks) -------------
 # The second layer behind the check above: Kubescape runs without a working network. The programs that Kustomize could
 # call are stand-ins that fail and leave a mark, and every proxy is a closed port. Go asks no proxy for an address of
-# this machine itself: that one only the check above refuses.
+# this machine itself: that one only the check above refuses. One call is no sign of a fetch: Kubescape asks git whether
+# the project is a checkout, for the last commit's data. It gets no answer, and its findings are the same without.
 standins="$(mktemp -d)"
 lib_cleanup_register "${standins}"
 for _t in git ssh curl wget hg helm; do
   # shellcheck disable=SC2016 # the stand-in expands it
-  printf '%s\n' '#!/bin/sh' ': >"${0%/*}/called"' 'echo "${0##*/} was called: this scan has no network" >&2' 'exit 1' >"${standins}/${_t}"
+  printf '%s\n' '#!/bin/sh' '[ "${0##*/} $*" != "git rev-parse --is-inside-work-tree" ] || exit 1' ': >"${0%/*}/called"' 'echo "${0##*/} was called: this scan has no network" >&2' 'exit 1' >"${standins}/${_t}"
   chmod +x "${standins}/${_t}"
 done
 no_network=(env "PATH=${standins}:${PATH}" NO_PROXY="" no_proxy="")

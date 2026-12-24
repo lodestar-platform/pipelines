@@ -768,6 +768,12 @@ EOF
   [ "${status}" -eq 0 ]
   for name in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; do grep -qx "${name}=http://127.0.0.1:9" "${KUBESCAPE_ARGV}.env"; done
   for name in NO_PROXY no_proxy; do grep -qx "${name}=" "${KUBESCAPE_ARGV}.env"; done
+  cp "${BATS_TEST_TMPDIR}/bin/kubescape" "${BATS_TEST_TMPDIR}/fetches"
+  # what the real one does in a checkout
+  sed -i 's|fetch https://h.example|rev-parse --is-inside-work-tree|' "${BATS_TEST_TMPDIR}/bin/kubescape"
+  CALLS=git PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  cp "${BATS_TEST_TMPDIR}/fetches" "${BATS_TEST_TMPDIR}/bin/kubescape"
   for tool in git ssh curl wget hg helm; do
     CALLS="${tool}" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
     [ "${status}" -eq 2 ]
@@ -791,8 +797,7 @@ EOF
   [ "${status}" -eq 2 ]
   [[ "${output}" == *"kubescape-mitre does not match its pin"* ]]
   rm "${TOOLS_DIR}/opt/kubescape-mitre-v1/kubescape-mitre"
-  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
-  [ "${status}" -eq 127 ]
+  PROJECT_ROOT="${root}" run -127 bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
   [[ "${output}" == *"scripts/tools.sh kubescape"* ]]
   [ ! -s "${KUBESCAPE_ARGV}" ]
 }
