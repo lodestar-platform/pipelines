@@ -172,7 +172,7 @@ standins="$(mktemp -d)"
 lib_cleanup_register "${standins}"
 for _t in git ssh curl wget hg helm; do
   # shellcheck disable=SC2016 # the stand-in expands it
-  printf '%s\n' '#!/bin/sh' '[ "${0##*/} $*" != "git rev-parse --is-inside-work-tree" ] || exit 1' ': >"${0%/*}/called"' 'echo "${0##*/} was called: this scan has no network" >&2' 'exit 1' >"${standins}/${_t}"
+  printf '%s\n' '#!/bin/sh' '[ "${0##*/} $*" != "git rev-parse --is-inside-work-tree" ] || exit 1' 'echo "${0##*/}" >>"${0%/*}/called"' 'echo "${0##*/} was called: this scan has no network" >&2' 'exit 1' >"${standins}/${_t}"
   chmod +x "${standins}/${_t}"
 done
 no_network=(env "PATH=${standins}:${PATH}" NO_PROXY="" no_proxy="")
@@ -216,7 +216,7 @@ ks_log="$(mktemp)"
 lib_cleanup_register "${ks_log}"
 run "${no_network[@]}" "${scan[@]}" 2>&1 | tee "${ks_log}" | clean_log || ks_rc=$?
 [[ ! -e "${standins}/called" ]] ||
-  die "Kubescape called a program that reaches the network (its line is above) for a file of the project: refused, this result does not count"
+  die "Kubescape called $(sort -u "${standins}/called" | xargs), which reaches the network, for a file of the project: refused, this result does not count"
 
 # ---------- Errors: a tool error is never a verdict ---------------------------
 [ "${ks_rc}" -eq 0 ] || ks_error "${ks_rc}" "kubescape exited ${ks_rc}: its own error is above. Fix what it names. A file that is not a Kubernetes manifest can be left out with a .kubescapeignore file at the repository root (gitignore syntax; Kubescape reads it by itself)."

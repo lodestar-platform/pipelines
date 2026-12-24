@@ -777,7 +777,7 @@ EOF
   for tool in git ssh curl wget hg helm; do
     CALLS="${tool}" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
     [ "${status}" -eq 2 ]
-    [[ "${output}" == *"${tool} was called: this scan has no network"*"this result does not count"* ]]
+    [[ "${output}" == *"${tool} was called: this scan has no network"*"Kubescape called ${tool}, which"*"this result does not count"* ]]
     [ "$(jq -r .status "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = ERROR ]
   done
 }
