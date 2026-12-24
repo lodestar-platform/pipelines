@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""The last job of a run: did every gate run and pass, as the plan says?
+
+Usage: final_check.py --plan FILE --needs FILE --jobs FILE
+  --plan   the JSON of gate_planner.py plan
+  --needs  toJSON(needs) of the final job
+  --jobs   {"<job>": ["<gate>", ...], ...}; [] is a job that must simply succeed
+
+Exit codes: 0 passed, 1 problems (one line each), 2 a file that cannot be read.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from gate_planner import CONTEXTS, MODES, PROFILES, PlanError, clean, load_gates, need
+
+RESULTS = ("success", "failure", "cancelled", "skipped")
+
+
+def no_repeats(pairs: list) -> dict:
+    result = dict(pairs)
+    need(len(result) == len(pairs), "a repeated key")
+    return result
+
+
+def read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=no_repeats)
+    except (OSError, ValueError, RecursionError, PlanError) as error:
+        raise PlanError(f"{path}: cannot read it: {error}") from error
+    need(isinstance(data, dict) and data, f"{path}: not a filled object")
+    return data
+
+
+def read_plan(path: Path) -> dict[str, str]:
+    """The mode of every gate."""
+    plan = read_json(path)
+    missing = sorted({"profile", "context", "gates", "settings", "overrides"} - set(plan))
+    need(not missing, f"{path}: missing {', '.join(missing)}")
+    need(plan["context"] in CONTEXTS and plan["profile"] in PROFILES, f"{path}: a bad plan")
+    gates = plan["gates"]
+    need(
+        isinstance(gates, dict) and set(gates) == set(load_gates()),
+        f"{path}: the plan must hold every gate of the policy and no other",
+    )
+    rules = load_gates()
+    for gate, cell in gates.items():
+        ok = (
+            isinstance(cell, dict)
+            and cell.get("mode") in MODES
+            and isinstance(cell.get("reason"), str)
+            and cell["reason"].strip()
+        )
+        need(bool(ok), f"{path}: gate {gate} needs a known mode and a reason")
+        if rules[gate]["floor"] and plan["context"] in rules[gate]["runs"]:
+            no_images = gate == "signed-images" and (cell["mode"], cell["reason"]) == (
+                "off",
+                "no-images",
+            )
+            need(
+                cell["mode"] == "required" or no_images,
+                f"{path}: floor gate {gate} must be required",
+            )
+    return {gate: cell["mode"] for gate, cell in gates.items()}
+
+
+def check(modes: dict[str, str], needs: dict, jobs: dict) -> tuple[list[str], list[str]]:
+    problems, warnings = [], []
+    for job in sorted(set(needs) - set(jobs)):
+        problems.append(f"job `{job}` (gates unknown): in needs but not in the job map")
+    for job, gates in sorted(jobs.items()):
+        shown = ", ".join(f"{gate} {modes.get(gate, 'unknown')}" for gate in gates) or "no gate"
+        where = f"job `{job}` ({shown})"
+        problems += [f"{where}: gate {g} is not in the plan" for g in gates if g not in modes]
+        if job not in needs:
+            problems.append(f"{where}: in the job map but not in needs")
+            continue
+        result = needs[job].get("result") if isinstance(needs[job], dict) else None
+        found = {modes.get(gate, "required") for gate in gates}
+        if result not in RESULTS:
+            problems.append(f"{where}: unknown result {result!r}")
+        elif result == "success":
+            continue
+        elif not gates:
+            problems.append(f"{where}: ended in {result}, and it must succeed")
+        elif result == "skipped":
+            if found != {"off"}:
+                problems.append(f"{where}: skipped, but its gates are not all off")
+        elif "required" in found:
+            problems.append(f"{where}: ended in {result}")
+        else:
+            warnings.append(f"{where}: ended in {result}")
+    run_by = {gate for gates in jobs.values() for gate in gates}
+    problems += [
+        f"gate {gate} ({mode}): no job runs it"
+        for gate, mode in sorted(modes.items())
+        if mode != "off" and gate not in run_by
+    ]
+    return problems, warnings
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    for name in ("plan", "needs", "jobs"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        modes = read_plan(args.plan)
+        needs, jobs = read_json(args.needs), read_json(args.jobs)
+        for job, gates in jobs.items():
+            ok = isinstance(gates, list) and all(isinstance(g, str) for g in gates)
+            need(ok and len(set(gates)) == len(gates), f"{args.jobs}: {job} needs a list of gates")
+        problems, warnings = check(modes, needs, jobs)
+    except Exception as error:  # anything that cannot be judged is a failure
+        print(f"final_check: {clean(error)}", file=sys.stderr)
+        return 2
+    for line in problems:
+        print(clean(line))
+    for line in warnings:
+        print(clean(f"warning: {line}"))
+    if problems:
+        return 1
+    print(f"final_check: {len(jobs)} jobs, passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

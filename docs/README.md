@@ -2,13 +2,17 @@
 
 ## What the repository holds
 
-Reusable GitHub Actions workflows for the platform's repositories. So far it holds the foundations only:
+Reusable GitHub Actions workflows for the platform's repositories. So far it holds the foundations and the
+gates ([gates.md](gates.md): profiles, overrides, the planner and the final check;
+[gates-today.md](gates-today.md): the template's checks today beside `production`).
 
 | Path | What it is |
 |---|---|
 | `.github/workflows/` | CI, PR title, Scorecard and release-please of this repository |
 | `scripts/check_workflows.py` | the rules below |
-| `scripts/ci-ok.sh` | the final check: every job must have succeeded |
+| `scripts/ci-ok.sh` | this repository's final check: every job must have succeeded |
+| `policy/` | the gates, the three profiles and the schema of the override file |
+| `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
 

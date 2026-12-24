@@ -1,0 +1,196 @@
+# Gates
+
+A gate is one kind of check. A profile says for each gate, on a pull request and on main, whether it is
+`required` (a failure blocks), `advisory` (a failure is only reported) or `off`. The files in `policy/` are the
+policy; a test compares the table below with them.
+
+## The gates
+
+The floor gates are required wherever they run, in every profile. No profile, override or input relaxes them.
+
+| Gate | Floor | What it checks |
+|---|---|---|
+| `secret-scan` | yes | Secrets in the commits (gitleaks, push protection). |
+| `workflow-hardening` | yes | Pinned actions, workflow lint and least-privilege tokens. |
+| `dependency-review` | yes | New dependencies with known vulnerabilities. |
+| `signed-images` | yes | Images signed, with provenance. |
+| `lint` |  | Lint, format and types. |
+| `unit-tests` |  | Unit tests. |
+| `pins` |  | Tool checksums, hashed locks and the nested-actions allow-list. |
+| `container-hardening` |  | hadolint and the image checks. |
+| `shell-policy-tests` |  | shellcheck, bats and the Kyverno policy tests. |
+| `migration-lint` |  | Migration lint and release class (projects with a database). |
+| `api-compatibility` |  | OpenAPI drift and oasdiff. |
+| `accessibility` |  | Accessibility checks (axe). |
+| `lighthouse` |  | Lighthouse budgets. |
+| `integration-tests` |  | Integration, end-to-end and contract tests. |
+| `chart` |  | Chart lint and kubeconform. |
+| `kind` |  | The chart in a kind cluster. |
+| `live-suite` |  | The live suite against the full stack. |
+| `sast` |  | Static analysis (CodeQL). |
+| `iac-scan` |  | Infrastructure-as-code scan (checkov). |
+| `sbom` |  | A software bill of materials per image. |
+| `vulnerability` |  | The vulnerability gate on the images (grype). |
+| `licences` |  | Licence check (grant). |
+| `dast` |  | DAST (ZAP baseline). |
+| `advisory-scanners` |  | pip-audit, osv-scanner and guarddog. |
+| `docs` |  | Doc links, docs shell lint and the docs site. |
+| `scorecard` |  | OpenSSF Scorecard. |
+| `pr-title` |  | The pull request title is a Conventional Commit. |
+| `ai-review` |  | Review by an outside model. Never required. |
+
+## The profiles
+
+| Gate | lite PR | lite main | standard PR | standard main | production PR | production main |
+|---|---|---|---|---|---|---|
+| `secret-scan` | required | required | required | required | required | required |
+| `workflow-hardening` | required | required | required | required | required | required |
+| `dependency-review` | required | off | required | off | required | off |
+| `signed-images` | off | required | off | required | off | required |
+| `lint` | required | required | required | required | required | required |
+| `unit-tests` | required | required | required | required | required | required |
+| `pins` | required | required | required | required | required | required |
+| `container-hardening` | required | required | required | required | required | required |
+| `shell-policy-tests` | required | required | required | required | required | required |
+| `migration-lint` | required | required | required | required | required | required |
+| `api-compatibility` | advisory | advisory | required | required | required | required |
+| `accessibility` | advisory | advisory | required | required | required | required |
+| `lighthouse` | off | off | advisory | advisory | advisory | advisory |
+| `integration-tests` | off | off | required | required | required | required |
+| `chart` | off | off | advisory | required | required | required |
+| `kind` | off | off | advisory | required | required | required |
+| `live-suite` | off | off | advisory | advisory | advisory | required |
+| `sast` | advisory | advisory | required | required | required | required |
+| `iac-scan` | advisory | advisory | required | required | required | required |
+| `sbom` | off | required | off | required | off | required |
+| `vulnerability` | off | off | off | required | off | required |
+| `licences` | off | off | off | advisory | off | required |
+| `dast` | off | off | advisory | advisory | advisory | required |
+| `advisory-scanners` | advisory | advisory | advisory | advisory | advisory | advisory |
+| `docs` | off | off | required | required | required | required |
+| `scorecard` | off | off | off | advisory | off | required |
+| `pr-title` | advisory | off | required | off | required | off |
+| `ai-review` | off | off | advisory | off | advisory | off |
+
+`sbom`, `vulnerability`, `licences`, `signed-images` and `scorecard` run on main only.
+`dependency-review`, `pr-title` and `ai-review` run on pull requests only. `ai-review` is never more than
+advisory.
+
+The design puts DAST on main with the other supply-chain gates; here it also runs, advisory, on a pull request
+in `standard` and `production`, against the kind cluster, as the template does today.
+
+| Setting | lite | standard | production |
+|---|---|---|---|
+| vulnerability fail level | high | high | medium |
+| accepted findings need VEX | no | no | yes |
+| Scorecard threshold | none | none | none yet: decided later, from the score at that time |
+
+## Choose a profile
+
+Write it in the project's `project.yaml`:
+
+```yaml
+profile: production
+```
+
+Without the line, the profile is `standard`. The planner reads only `profile`. It accepts the keys `name`,
+`frontends`, `dockerfiles` and `docs_site` and refuses any other key.
+
+## Write an override
+
+`.github/gate-overrides.yaml` is a list:
+
+```yaml
+- gate: lighthouse
+  context: pull_request
+  mode: "off"
+  reason: The pages change this month and the budgets are being set again.
+  owner: web team
+  expires: 2027-02-01
+  adr: docs/adr/0007-lighthouse.md
+```
+
+- `context` is `pull_request` or `main`. `mode` is `required`, `advisory` or `"off"` (in quotes: YAML reads a
+  bare `off` as false).
+- `reason` and `owner` are one line each.
+- `expires` is the first day the override no longer holds, at most 90 days ahead.
+- `adr` is an https link or a path to a `.md` file in the repository. An override that relaxes a gate needs it.
+- One entry for each gate and context.
+
+The planner refuses an entry that names a floor gate (even to tighten it), an unknown gate or key, a context in
+which the gate does not run, or that breaks one of the rules above. The shape of the file is
+`policy/overrides.schema.json`; dates, relaxations and duplicates are checked by the planner only.
+
+## The planner
+
+```bash
+gate_planner.py plan --context pull_request --project project.yaml --overrides .github/gate-overrides.yaml \
+  --base-project base/project.yaml --base-overrides base/gate-overrides.yaml --today 2027-01-10
+```
+
+It prints one line of JSON: `profile`, `context`, `gates` (each with `mode` and `reason`), `settings`,
+`overrides` and `notes`. Exit 0 with the plan, or exit 2 with a message and no output.
+
+**A pull request cannot lower its own bar.** On a pull request the planner needs what main holds:
+
+- `--base-overrides`, always. Where main has no override file, pass a file that holds `[]`.
+- `--base-project`, or `--base-absent` where main has no `project.yaml`. Main then runs `standard`, so that is
+  the base, and a note says so.
+
+A base file that is missing, empty or not a regular file is a wiring error and ends the run. Without a project
+file, main is only ever described by `--base-absent`.
+
+**`--context`, the base files, `--base-absent` and `--not-applicable` never come from a project or from a
+caller's input.** The shared workflow sets them from what it sees itself.
+
+Each side is worked out alone, its profile first and then its overrides. For each gate and setting the
+stricter one wins. So a lower profile or a relaxing override takes effect after it is merged, and a stricter
+one at once.
+
+The pull request's side is strict: a broken file, or an invalid or expired override, ends the run.
+The base side must not block the pull request that repairs it:
+
+- a base project file that cannot be read or understood counts as `production`;
+- an invalid or expired base override is dropped, and if the file cannot be read all are dropped;
+- base entries that repeat a gate and context can tighten it and never relax it.
+
+Each case is named in `notes`. **An expired override that tightened a gate holds no longer:** the base drops
+it. While it stays in the file, main's runs and pull requests that keep it fail; once a pull request removes
+it, the gate is back at the profile's mode. Renew it to keep the gate tight.
+
+**Gates that do not apply.** `--not-applicable GATE=REASON` turns a gate off. `policy/gates.yaml` lists the
+reasons for each gate (`not_applicable`); any other pair is refused. `paths-unchanged` is for pull requests only.
+
+| Reason | Gates it may switch off |
+|---|---|
+| `no-backend` | `api-compatibility`, `integration-tests`, `dast` |
+| `no-database` | `migration-lint` |
+| `no-frontend` | `accessibility`, `lighthouse` |
+| `no-chart` | `chart`, `kind` |
+| `no-images` | `signed-images`, `container-hardening`, `live-suite`, `sbom`, `vulnerability`, `licences`, `dast` |
+| `no-docs` | `docs` |
+| `paths-unchanged` | `lint`, `unit-tests`, `container-hardening`, `shell-policy-tests`, `migration-lint`, `api-compatibility`, `accessibility`, `lighthouse`, `integration-tests`, `chart`, `kind`, `live-suite`, `iac-scan`, `dast`, `docs` |
+
+`gate_planner.py summary` turns the plan on stdin into Markdown for the run's summary. Text from the project is
+shown as code. `gate_planner.py expiring --overrides FILE --today DATE [--days 14]` lists the overrides that
+end within the days or have ended.
+
+## The final check
+
+```bash
+final_check.py --plan plan.json --needs needs.json --jobs jobs.json
+```
+
+`needs.json` is `toJSON(needs)`. `jobs.json` names every job and the gates it runs, for example
+`{"backend": ["lint", "unit-tests"], "plan": []}`. It passes only when:
+
+- `needs` and the job map name the same jobs;
+- every gate in the map is in the plan, the plan holds every gate, and every gate that is not `off` has a job;
+- a job with a required gate ended in `success`;
+- every floor gate that runs in the plan's context is `required` (only `signed-images` may be off, for
+  `no-images`);
+- a skipped job has only gates that are `off`;
+- a job without gates ended in `success`.
+
+A job with only advisory or off gates that failed or was cancelled is a warning. Everything else fails.
+Exit 1 on a problem, 2 on a file that cannot be read.
