@@ -85,13 +85,16 @@ MIN_AGE = timedelta(
 ATTEMPTS = 4  # fetch tries for a transient failure
 TRANSIENT = {429, 500, 502, 503, 504}
 PIN_FIELDS = 5  # name version platform url sha256
+# A released version: numbers and dots. Nothing in it can leave the place a url has for it.
+VERSION = re.compile(r"v?[0-9]+(\.[0-9]+)+")
 MIN_SUM_FIELDS = 2  # a hash and a name
 USAGE = "usage: pins-refresh.sh [--check] [--base REF] [name...]"
 
-# tool -> (kind, checksum-file url template, expected url prefix).
-# The prefix anchors the vendor: a row whose url points elsewhere (a look-alike org) is refused
-# before anything is fetched.
-# Fields: {url} the pin url, {dir} its directory, {ver} the version.
+# tool -> (kind, checksum-file url template, the address of the pinned file).
+# The address is the whole url, so a row whose url points elsewhere (a look-alike org, a pull
+# request's ref, another version) is refused before anything is fetched. {ver} is the row's version,
+# {file} one path segment. A uv: row's url is exactly the address.
+# Fields of a checksum-file template: {url} the pin url, {dir} its directory, {ver} the version.
 #   sumfile    a vendor file of "<sha256>  <asset>" lines (any of the usual path/star decorations)
 #   hashfile   a file holding the bare sha256, beside the asset
 #   yq-columns yq's `checksums` (one column per algorithm, ordered by checksums_hashes_order)
@@ -100,27 +103,40 @@ USAGE = "usage: pins-refresh.sh [--check] [--base REF] [name...]"
 #   uv         a Python tool: hashed lock in tools/requirements/, checked against PyPI
 #   none       uv downloads and verifies it itself
 SOURCES: dict[str, tuple[str, str, str]] = {
-    "mise": ("sumfile", "{dir}/SHASUMS256.txt", "https://github.com/jdx/mise/releases/download/"),
-    "k8s-openapi": ("archive", "", "https://raw.githubusercontent.com/kubernetes/kubernetes/"),
-    "kyverno-chart": ("archive", "", "https://kyverno.github.io/kyverno/"),
+    "mise": (
+        "sumfile",
+        "{dir}/SHASUMS256.txt",
+        "https://github.com/jdx/mise/releases/download/v{ver}/{file}",
+    ),
+    "k8s-openapi": (
+        "archive",
+        "",
+        "https://raw.githubusercontent.com/kubernetes/kubernetes/v{ver}/api/openapi-spec/swagger.json",
+    ),
+    "kyverno-chart": ("archive", "", "https://kyverno.github.io/kyverno/kyverno-{ver}.tgz"),
     "external-secrets-chart": (
         "archive",
         "",
-        "https://github.com/external-secrets/external-secrets/releases/download/helm-chart-",
+        "https://github.com/external-secrets/external-secrets/releases/download/"
+        "helm-chart-{ver}/external-secrets-{ver}.tgz",
     ),
     "cert-manager": (
         "archive",
         "",
-        "https://github.com/cert-manager/cert-manager/releases/download/",
+        "https://github.com/cert-manager/cert-manager/releases/download/v{ver}/cert-manager.yaml",
     ),
     # Kubescape's framework files: the release publishes no checksum file; hashed on download.
     **{
         f"kubescape-{name}": (
             "archive",
             "",
-            "https://github.com/kubescape/regolibrary/releases/download/",
+            "https://github.com/kubescape/regolibrary/releases/download/{ver}/" + asset,
         )
-        for name in ("nsa", "mitre", "inputs")
+        for name, asset in (
+            ("nsa", "nsa"),
+            ("mitre", "mitre"),
+            ("inputs", "default_config_inputs"),
+        )
     },
     # uv verifies this download itself; no checksum is recorded.
     "python": ("none", "", "uv:python"),
@@ -188,8 +204,18 @@ def fail(message: str) -> NoReturn:
 
 
 # The upstream CRDs kubeconform's schemas come from (scripts/ci/kube_schemas.py): a release asset or
-# a file at a tag, so the sha256 is the file's own (hashed on download), like a tag archive.
-CRD_PREFIXES = ("https://github.com/", "https://raw.githubusercontent.com/")
+# a file at a tag, so the sha256 is the file's own (hashed on download), like a tag archive. Each
+# name is bound to its repository; {path} is a file's path in it.
+_GH = "https://github.com/"
+_RAW = "https://raw.githubusercontent.com/"
+CRD_SOURCE_URLS = {
+    "gateway-api": _GH + "kubernetes-sigs/gateway-api/releases/download/v{ver}/{file}",
+    "gke-gateway-api": _RAW + "GoogleCloudPlatform/gke-gateway-api/v{ver}/{path}",
+    "prometheus-engine": _RAW + "GoogleCloudPlatform/prometheus-engine/v{ver}/{path}",
+    "external-secrets": _RAW + "external-secrets/external-secrets/v{ver}/{path}",
+    "prometheus-operator": _GH
+    + "prometheus-operator/prometheus-operator/releases/download/v{ver}/{file}",
+}
 CRD_FIELDS = 5  # name version url sha256 kinds
 
 
@@ -230,9 +256,10 @@ def source(setting: str) -> Path | None:
     path = ROOT / (value or SETTINGS[setting])
     wanted = path.is_dir() if setting == "REQS" else path.is_file()
     if wanted:
-        # A link in a pull request could make the run read, and print, a file of the machine.
-        if not value and path.resolve() != path:
-            fail(f"{SETTINGS[setting]} is a link or lies behind one")
+        # A link or a path in a pull request could make the run read a file of the machine.
+        if path.resolve() != path or not path.is_relative_to(ROOT):
+            shown = value or SETTINGS[setting]
+            fail(f"{setting}: {shown} is a link, lies behind one or is outside the project")
         return path
     if value:
         fail(f"{setting} names a missing file: {value}")
@@ -344,9 +371,7 @@ def parse_pins(text: str, source: str = "pins") -> list[Pin]:
             fields = line.split("\t")
             if len(fields) != PIN_FIELDS:
                 got = len(fields)
-                fail(
-                    f"{source}:{number}: need {PIN_FIELDS} tab-separated fields, not {got}: {line}"
-                )
+                fail(f"{source}:{number}: need {PIN_FIELDS} tab-separated fields, not {got}")
             pins.append(Pin(*fields))
     return pins
 
@@ -358,17 +383,38 @@ def parse_crd_sources(text: str, source: str = "sources") -> list[CrdSource]:
             fields = line.split("\t")
             if len(fields) != CRD_FIELDS:
                 got = len(fields)
-                fail(
-                    f"{source}:{number}: need {CRD_FIELDS} tab-separated fields, not {got}: {line}"
-                )
+                fail(f"{source}:{number}: need {CRD_FIELDS} tab-separated fields, not {got}")
             rows.append(CrdSource(*fields))
     return rows
 
 
+def address_matches(template: str, url: str, version: str) -> bool:
+    """Whether a plain https url is exactly the address of `version` (see SOURCES)."""
+    if url_problem(url) is not None or not VERSION.fullmatch(version):
+        return False
+    fields = {
+        "{ver}": re.escape(version),
+        "{file}": "[A-Za-z0-9_.+-]+",
+        "{path}": "[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*",
+    }
+    parts = re.split(r"(\{(?:ver|file|path)\})", template)
+    return re.fullmatch("".join(fields.get(p, re.escape(p)) for p in parts), url) is not None
+
+
+def crd_problem(row: CrdSource) -> str | None:
+    template = CRD_SOURCE_URLS.get(row.name)
+    if template is None:
+        return "no vendor address for this name (CRD_SOURCE_URLS)"
+    if not address_matches(template, row.url, row.version):
+        return f"the url is not {template} for version {row.version}"
+    return None
+
+
 def crd_sha(row: CrdSource) -> str:
-    """The sha256 of the file at the row's url; only a known vendor's https url is fetched."""
-    if not row.url.startswith(CRD_PREFIXES) or f"v{row.version}/" not in row.url:
-        fail(f"{row.url} is not a GitHub file at the tag v{row.version}")
+    """The sha256 of the file at the row's url; only the vendor's address is fetched."""
+    why = crd_problem(row)
+    if why:
+        fail(why)
     return hashlib.sha256(fetch(row.url)).hexdigest()
 
 
@@ -456,16 +502,16 @@ def url_problem(url: str) -> str | None:
 
 
 def check_prefix(pin: Pin) -> None:
-    prefix = SOURCES[pin.name][2]
-    if prefix.startswith("uv:"):
-        ok = pin.url == prefix
+    address = SOURCES[pin.name][2]
+    if address.startswith("uv:"):
+        ok = pin.url == address
     else:
         why = url_problem(pin.url)
         if why:
             fail(f"{pin.name}: url is {why}")
-        ok = pin.url.startswith(prefix)
+        ok = address_matches(address, pin.url, pin.version)
     if not ok:
-        fail(f"{pin.name}: url is not under the expected vendor prefix {prefix}")
+        fail(f"{pin.name}: url is not the vendor's address {address} for version {pin.version}")
 
 
 def vendor_sha(pin: Pin) -> str:
@@ -524,7 +570,10 @@ def problem(pin: Pin) -> str | None:
     return None if vendor == pin.sha256 else f"recorded {pin.sha256}, vendor {vendor}"
 
 
-ENTRY_LINE = re.compile(r"([A-Za-z0-9_.-]+)==([^\s;]+)" + MARKER + r" \\")
+# No "..", "/" or "?" in a name or a version: both become part of the PyPI address.
+ENTRY_LINE = re.compile(
+    r"([A-Za-z0-9][A-Za-z0-9_.-]*)==((?:[A-Za-z0-9_+!-]|\.(?!\.))+)" + MARKER + r" \\"
+)
 HASH_LINE = re.compile(r"\s+--hash=sha256:([0-9a-f]{64})(?: \\)?")
 
 
@@ -544,12 +593,14 @@ def parse_lock_lines(text: str) -> tuple[dict[str, tuple[str, set[str]]], list[s
         entry, hashed = ENTRY_LINE.fullmatch(line), HASH_LINE.fullmatch(line)
         if entry:
             current = norm(entry[1])
+            if current in entries:  # only one of them would be checked
+                problems.append(f"line {number}: {current} is in the lock twice")
             entries[current] = (entry[2], set())
         elif hashed and current:
             entries[current][1].add(hashed[1])
         else:
             kind = "option" if stripped.startswith("-") and not hashed else "unparsed"
-            problems.append(f"line {number}: {kind} line {stripped[:60]!r}")
+            problems.append(f"line {number}: {kind} line")
     problems += [f"{n} {v}: no hashes" for n, (v, h) in entries.items() if not h]
     if not entries:
         problems.append("no hash-pinned entries")
@@ -777,29 +828,74 @@ def run_lock(path: Path) -> bool:
     return bool(found)
 
 
+# Every key that mise.lock may hold. Another one could be read by mise and by no check here.
+LOCK_SECTIONS = {"lockfile_version", "tools"}
+ENTRY_KEYS = {"version", "backend", "specifiers", "options"}
+PLATFORM_KEYS = {"checksum", "url", "url_api", "provenance", "size"}
+# The platform of CI: its download is always checked.
+CI_PLATFORM = "linux-x64"
+
+
+def platform_tables(entry: dict) -> dict[str, dict]:
+    """Every platform of a lock entry, whatever mise.toml lists."""
+    prefix = "platforms."
+    return {k.removeprefix(prefix): v for k, v in entry.items() if k.startswith(prefix)}
+
+
+def entry_problems(name: str, entry: dict, options: dict, platforms: list[str]) -> list[str]:
+    found = [
+        f"{name}: unknown key {key} in mise.lock"
+        for key in entry
+        if key not in ENTRY_KEYS and not key.startswith("platforms.")
+    ]
+    # mise passes over an entry whose options are not those of mise.toml.
+    if "options" in entry and entry["options"] != options:
+        found.append(f"{name}: mise.lock has options that mise.toml does not set")
+    tables = platform_tables(entry)
+    for platform in dict.fromkeys([*platforms, *tables]):
+        table = tables.get(platform, {})
+        found += [
+            f"{name}: unknown key {key} for {platform} in mise.lock"
+            for key in table
+            if key not in PLATFORM_KEYS
+        ]
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", str(table.get("checksum", ""))):
+            found.append(f"{name}: no sha256 for {platform} in mise.lock")
+    return found
+
+
 def mise_problems(config: str, lock: str) -> list[str]:
-    """Where mise.lock does not follow mise.toml: a tool at another version, without a sha256 for a
-    locked platform, missing, or no longer configured."""
+    """Where mise.lock does not follow mise.toml: a tool at another version, with more than one
+    entry, without a sha256 for a platform, missing, or no longer configured."""
     cfg = tomllib.loads(config)
     platforms = cfg["settings"]["lockfile_platforms"]
-    # A value is a version, or a table of options with the version in it.
-    wanted = {
-        key.removeprefix("core:"): (key, v["version"] if isinstance(v, dict) else v)
-        for key, v in cfg.get("tools", {}).items()
-    }
-    locked = tomllib.loads(lock).get("tools", {})
     found = []
-    for short, (key, version) in wanted.items():
-        entry = (locked.get(short) or [{}])[0]
-        if not entry:
+    if CI_PLATFORM not in platforms:
+        found.append(f"mise.toml: {CI_PLATFORM} is not in lockfile_platforms")
+    # A value is a version, or a table of options with the version in it.
+    wanted: dict[str, tuple[str, object, dict]] = {}
+    for key, value in cfg.get("tools", {}).items():
+        short = key.removeprefix("core:")
+        if short in wanted:
+            found.append(f"{key}: in mise.toml twice")
+        table = value if isinstance(value, dict) else {"version": value}
+        options = {k: v for k, v in table.items() if k != "version"}
+        wanted[short] = (key, table.get("version"), options)
+    document = tomllib.loads(lock)
+    found += [f"mise.lock: unknown section {key}" for key in document if key not in LOCK_SECTIONS]
+    locked = document.get("tools", {})
+    for short, (key, version, options) in wanted.items():
+        entries = locked.get(short) or []
+        if not entries:
             found.append(f"{key}: not in mise.lock")
             continue
-        if entry.get("version") != version:
-            found.append(f"{key}: mise.toml pins {version}, mise.lock has {entry.get('version')}")
-        for platform in platforms:
-            sha = entry.get(f"platforms.{platform}", {}).get("checksum", "")
-            if not re.fullmatch(r"sha256:[0-9a-f]{64}", sha):
-                found.append(f"{key}: no sha256 for {platform} in mise.lock")
+        if len(entries) > 1:
+            found.append(f"{key}: {len(entries)} entries in mise.lock, want one")
+        for entry in entries:
+            if entry.get("version") != version:
+                got = entry.get("version")
+                found.append(f"{key}: mise.toml pins {version}, mise.lock has {got}")
+            found += entry_problems(key, entry, options, platforms)
     found += [f"{short}: in mise.lock, not in mise.toml" for short in locked if short not in wanted]
     return found + mise_url_problems(config, lock)
 
@@ -851,27 +947,30 @@ def mise_url_problems(config: str, lock: str) -> list[str]:
     aliases, tools = cfg.get("tool_alias", {}), cfg.get("tools", {})
     found: list[str] = []
     for short, entries in tomllib.loads(lock).get("tools", {}).items():
-        entry = entries[0]
         core = f"core:{short}"  # mise.toml may name a core tool with or without the prefix
         key = aliases.get(short) or (core if core in tools or core in MISE_ORIGINS else short)
-        if entry.get("backend") != key:
-            found.append(f"{short}: backend {entry.get('backend')}, mise.toml says {key}")
-            continue
-        repo = GITHUB_KEY.fullmatch(key)
-        rule = MISE_ORIGINS.get(key) or (GITHUB_ORIGIN if repo else None)
-        if rule is None:
-            found.append(f"{short}: no origin rule for {key}")
-            continue
-        owner_repo, version = (repo[1] if repo else ""), str(entry.get("version"))
-        for platform in cfg["settings"]["lockfile_platforms"]:
-            locked = entry.get(f"platforms.{platform}", {})
-            for field, template in (("url", rule[0]), ("url_api", rule[1])):
-                url = locked.get(field)
-                if url is None and (field == "url_api" or not locked):
-                    continue  # no url_api is fine; a missing platform is mise_problems' finding
-                if template is None or not origin_matches(template, url or "", owner_repo, version):
-                    where = template.replace("{repo}", owner_repo) if template else "nowhere"
-                    found.append(f"{short}: {platform} {field} {url} is not under {where}")
+        for entry in entries:
+            found += entry_url_problems(short, key, entry)
+    return found
+
+
+def entry_url_problems(short: str, key: str, entry: dict) -> list[str]:
+    if entry.get("backend") != key:
+        return [f"{short}: backend {entry.get('backend')}, mise.toml says {key}"]
+    repo = GITHUB_KEY.fullmatch(key)
+    rule = MISE_ORIGINS.get(key) or (GITHUB_ORIGIN if repo else None)
+    if rule is None:
+        return [f"{short}: no origin rule for {key}"]
+    owner_repo, version = (repo[1] if repo else ""), str(entry.get("version"))
+    found = []
+    for platform, locked in platform_tables(entry).items():
+        for field, template in (("url", rule[0]), ("url_api", rule[1])):
+            url = locked.get(field)
+            if url is None and (field == "url_api" or not locked):
+                continue  # no url_api is fine; a missing platform is mise_problems' finding
+            if template is None or not origin_matches(template, url or "", owner_repo, version):
+                where = template.replace("{repo}", owner_repo) if template else "nowhere"
+                found.append(f"{short}: {platform} {field} {url} is not under {where}")
     return found
 
 
@@ -890,32 +989,34 @@ def mise_vendor_problems(config: str, lock: str) -> list[str]:
     """Where a github: tool's locked checksum is not the vendor's published one (network). A
     github: tool with no entry in MISE_VENDOR_SUMS is a problem too: say where its checksum is."""
     cfg = tomllib.loads(config)
+    aliases = cfg.get("tool_alias", {})
     locked = tomllib.loads(lock).get("tools", {})
     found: list[str] = []
     files: dict[str, str] = {}
-    for key in cfg.get("tools", {}):
-        if not key.startswith("github:"):
+    for name in cfg.get("tools", {}):
+        key = aliases.get(name, name)
+        if not str(key).startswith("github:"):
             continue
         template = MISE_VENDOR_SUMS.get(key)
         if template is None:
             found.append(f"{key}: no vendor checksum source in MISE_VENDOR_SUMS")
             continue
-        for platform in cfg["settings"]["lockfile_platforms"]:
-            entry = (locked.get(key) or [{}])[0].get(f"platforms.{platform}", {})
-            url, sha = entry.get("url", ""), entry.get("checksum", "").removeprefix("sha256:")
-            prefix = f"https://github.com/{key.removeprefix('github:')}/releases/download/"
-            if not template or not sha:
-                continue  # no vendor file; a missing checksum is mise_problems' finding
-            if not url.startswith(prefix) or url_problem(url):
-                found.append(f"{key}: {platform} url is not a plain url under {prefix}")
-                continue
-            directory, asset = url.rsplit("/", 1)
-            source = template.format(dir=directory)
-            if source not in files:
-                files[source] = fetch(source).decode()
-            vendor = sha_from_sumfile(files[source], asset)
-            if vendor != sha:
-                found.append(f"{key}: {platform} lock has {sha}, vendor {vendor}")
+        prefix = f"https://github.com/{key.removeprefix('github:')}/releases/download/"
+        for entry in locked.get(name) or []:
+            for platform, table in platform_tables(entry).items():
+                url, sha = table.get("url", ""), table.get("checksum", "").removeprefix("sha256:")
+                if not template or not sha:
+                    continue  # no vendor file; a missing checksum is mise_problems' finding
+                if not url.startswith(prefix) or url_problem(url):
+                    found.append(f"{key}: {platform} url is not a plain url under {prefix}")
+                    continue
+                directory, asset = url.rsplit("/", 1)
+                source = template.format(dir=directory)
+                if source not in files:
+                    files[source] = fetch(source).decode()
+                vendor = sha_from_sumfile(files[source], asset)
+                if vendor != sha:
+                    found.append(f"{key}: {platform} lock has {sha}, vendor {vendor}")
     return found
 
 
@@ -986,12 +1087,21 @@ def pnpm_image_problems(
     want = {"PNPM_VERSION": version, "PNPM_SHA256_AMD64": amd64, "PNPM_SHA256_ARM64": arm64}
     drift: list[str] = []
     for name, value in want.items():
-        match = re.search(rf"^ARG {name}=(\S*)$", dockerfile, re.MULTILINE)
-        if not match:
+        line = re.compile(rf"^ARG {name}=(\S*)$", re.MULTILINE)
+        given = line.findall(dockerfile)
+        if not given:
             drift.append(f"no ARG {name}")
-        elif match[1] != value:
-            drift.append(f"{name} is {match[1]}, want {value}")
-            dockerfile = dockerfile.replace(match[0], f"ARG {name}={value}")
+        drift += [f"{name} is {old}, want {value}" for old in given if old != value]
+        dockerfile = line.sub(f"ARG {name}={value}", dockerfile)
+        # A value set any other way (ENV, a second name on a line) would win over the checked ARG.
+        sets = re.compile(rf"(?<![\w{{$]){name}(=|[ \t]+[^ \t])")
+        drift += [
+            f"line {number}: {name} is set outside a plain ARG line"
+            for number, text in enumerate(dockerfile.splitlines(), 1)
+            if not text.lstrip().startswith("#")
+            and sets.search(text)
+            and not re.fullmatch(rf"ARG {name}=\S*", text)
+        ]
     return vendor, drift, dockerfile
 
 
@@ -1010,7 +1120,7 @@ def run_pnpm(dockerfile: Path, toml: Path | None, lock: Path | None, *, check: b
     if drift and not check and not vendor and new != text:
         write_atomic(dockerfile, new)
         out(f"UPDATED {name} pnpm: {'; '.join(drift)}")
-        drift = [d for d in drift if d.startswith("no ARG")]
+        drift = [d for d in drift if d.startswith(("no ARG", "line "))]
     for line in vendor + drift:
         out(f"DRIFT {name} pnpm: {line}")
     if not vendor and not drift:
@@ -1068,6 +1178,18 @@ def pip_tools(text: str) -> dict[str, str]:
 def config_unread(text: str) -> list[str]:
     """The entries of `tools:` and `tools_pip:` that the readers above would pass over."""
     found = []
+    # Read here by lines, by the install scripts as YAML. Both must see the same blocks:
+    # plain keys at the left margin, each block once, each name once.
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    if lines and lines[0] == "---":
+        lines = lines[1:]
+    plain = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*:(\s.*)?|-(\s.*)?")
+    top = [ln for ln in lines if not ln.startswith(" ")]
+    if (lines and lines[0].startswith(" ")) or not all(plain.fullmatch(ln) for ln in top):
+        found.append("the top level: not only plain keys at the left margin")
+    for key in ("tools", "tools_pip"):
+        if sum(ln.startswith(f"{key}:") for ln in top) > 1:
+            found.append(f"{key}: the block is there twice")
     for key, read in (("tools", parse_config_tools(text)), ("tools_pip", pip_tools(text))):
         block = re.search(rf"^{key}:[ \t]*(.*)\n((?:[ #].*\n|\n)*)", f"{text}\n", re.MULTILINE)
         if not block:
@@ -1075,13 +1197,18 @@ def config_unread(text: str) -> list[str]:
         lines = [block[1], *block[2].splitlines()]
         names = [ln.split(":")[0].strip() for ln in lines if ln.strip()[:1] not in ("", "#")]
         found += [f"{key}: {name}" for name in names if name not in read]
+        found += [f"{key}: {name} twice" for name in read if names.count(name) > 1]
     return found
 
 
 def refused(pins: list[Pin], tools: dict[str, str], crds: list[CrdSource]) -> list[str]:
     """Why nothing may be fetched: a row with no source, or a url that is not its vendor's."""
     found = []
+    seen: set[tuple[str, str]] = set()
     for pin in pins:
+        if (pin.name, pin.platform) in seen:  # tools.sh reads the first of them
+            found.append(f"ERROR {pin.name}: {pin.platform} is there twice")
+        seen.add((pin.name, pin.platform))
         if pin.name not in SOURCES:
             found.append(f"ERROR {pin.name}: no checksum source")
             continue
@@ -1095,10 +1222,9 @@ def refused(pins: list[Pin], tools: dict[str, str], crds: list[CrdSource]) -> li
         elif not re.fullmatch(r"v[0-9]+(\.[0-9]+)*", version):
             found.append(f"ERROR {name} (config.yaml): not a version of the form vN.N.N")
     for row in crds:
-        if url_problem(row.url) or not row.url.startswith(CRD_PREFIXES):
-            found.append(f"ERROR crd {row.name}: not a plain url of a GitHub file")
-        elif f"v{row.version}/" not in row.url:
-            found.append(f"ERROR crd {row.name}: the url is not at the tag v{row.version}")
+        why = crd_problem(row)
+        if why:
+            found.append(f"ERROR crd {row.name}: {why}")
     return found
 
 

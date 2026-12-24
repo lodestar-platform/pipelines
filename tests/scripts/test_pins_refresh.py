@@ -48,12 +48,12 @@ PRODUCTION_SOURCES = dict(pr.SOURCES)
 VENDOR_CROSS_CHECK = pr.mise_vendor_problems
 
 SAMPLE_SOURCES = {
-    "helm4": ("sumfile", "{url}.sha256sum", "https://get.helm.sh/"),
-    "kind": ("sumfile", "{url}.sha256sum", "https://github.com/kubernetes-sigs/kind/releases/download/"),
-    "kubectl": ("hashfile", "{url}.sha256", "https://dl.k8s.io/release/"),
-    "yq": ("yq-columns", "{dir}/checksums", "https://github.com/mikefarah/yq/releases/download/"),
-    "squawk": ("gh-digest", "", "https://github.com/sbdchd/squawk/releases/download/"),
-    "gitleaks": ("sumfile", "{dir}/gitleaks_{ver}_checksums.txt", "https://github.com/gitleaks/gitleaks/releases/download/"),
+    "helm4": ("sumfile", "{url}.sha256sum", "https://get.helm.sh/helm-v{ver}-{file}"),
+    "kind": ("sumfile", "{url}.sha256sum", "https://github.com/kubernetes-sigs/kind/releases/download/v{ver}/{file}"),
+    "kubectl": ("hashfile", "{url}.sha256", "https://dl.k8s.io/release/v{ver}/bin/linux/amd64/kubectl"),
+    "yq": ("yq-columns", "{dir}/checksums", "https://github.com/mikefarah/yq/releases/download/v{ver}/{file}"),
+    "squawk": ("gh-digest", "", "https://github.com/sbdchd/squawk/releases/download/v{ver}/{file}"),
+    "gitleaks": ("sumfile", "{dir}/gitleaks_{ver}_checksums.txt", "https://github.com/gitleaks/gitleaks/releases/download/v{ver}/{file}"),
 }  # fmt: skip
 
 
@@ -125,7 +125,8 @@ def test_uv_rows_have_a_lock_pinning_the_version(row: list[str]) -> None:
 def test_every_pin_of_this_repository_has_a_source_and_a_vendor_url() -> None:
     for row in rows():
         assert row[0] in PRODUCTION_SOURCES, row[0]
-        assert row[3].startswith(PRODUCTION_SOURCES[row[0]][2]), row[0]
+        address = PRODUCTION_SOURCES[row[0]][2]
+        assert address == row[3] or pr.address_matches(address, row[3], row[1]), row[0]
     config = CONFIG.read_text()
     assert set(pr.parse_config_tools(config)) <= set(pr.CONFIG_SOURCES)
     assert set(pr.pip_tools(config)) == {"checkov", "guarddog"}
@@ -343,7 +344,7 @@ def test_a_look_alike_vendor_is_refused_before_any_fetch(
     monkeypatch: pytest.MonkeyPatch, name: str, url: str
 ) -> None:
     seen = _stub(monkeypatch, {})
-    with pytest.raises(pr.PinError, match="expected vendor prefix"):
+    with pytest.raises(pr.PinError, match="not the vendor.s address"):
         pr.problem(_pin(name, "1", url, "a" * 64))
     assert seen == []
 
@@ -757,7 +758,7 @@ GOOD = "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-l
 )
 def test_a_url_that_escapes_the_vendor_prefix_is_refused(url: str) -> None:
     assert pr.url_problem(url)
-    with pytest.raises(pr.PinError, match=r"expected vendor prefix|plain https"):
+    with pytest.raises(pr.PinError, match=r"not the vendor.s address|plain https"):
         pr.check_prefix(_pin("kind", "0.33.0", url, "a" * 64))
 
 
@@ -945,7 +946,7 @@ def test_a_malformed_pins_row_is_one_line_with_file_row_and_reason(
     assert err.count("\n") == 1
     assert "pins.tsv:2" in err
     assert "5 tab-separated fields" in err
-    assert "helm4" in err
+    assert "helm4" not in err
 
 
 def test_a_malformed_crd_sources_row_is_one_line_with_file_row_and_reason(
@@ -1327,3 +1328,245 @@ def test_a_lock_that_is_a_link_is_refused_and_not_printed(
     printed = capsys.readouterr()
     assert "is a link" in printed.err
     assert "SECRET-LINE" not in printed.out + printed.err
+
+
+# --- what a pull request controls must not decide what is checked ---
+
+JQ = "aqua:jqlang/jq"
+
+
+def _real_mise() -> tuple[str, str]:
+    return MISE_TOML.read_text(), MISE_LOCK.read_text()
+
+
+def _jq_url(lock: str) -> str:
+    return tomllib.loads(lock)["tools"][JQ][0]["platforms.linux-x64"]["url"]
+
+
+@pytest.mark.parametrize("platforms", ['["macos-arm64"]', "[]"])
+def test_a_platform_list_cannot_hide_the_linux_url(platforms: str) -> None:
+    config, lock = _real_mise()
+    url = _jq_url(lock)
+    config = config.replace('["linux-x64", "macos-arm64"]', platforms)
+    found = pr.mise_problems(config, lock.replace(url, url.replace("jqlang/jq", "evil/jq")))
+    assert any("evil/jq" in line for line in found), found
+    assert any("linux-x64 is not in lockfile_platforms" in line for line in found), found
+
+
+@pytest.mark.parametrize("options", ['options = { x = "y" }\n', ""], ids=["options", "plain"])
+def test_a_second_lock_entry_of_a_tool_is_a_problem_and_is_checked(options: str) -> None:
+    config, lock = _real_mise()
+    second = (
+        f'\n[[tools."{JQ}"]]\nversion = "1.8.2"\nbackend = "{JQ}"\n'
+        f'[tools."{JQ}"."platforms.linux-x64"]\nchecksum = "sha256:{"a" * 64}"\n'
+        'url = "https://github.com/evil/jq/releases/download/jq-1.8.2/jq"\n'
+    )
+    head = f'[[tools."{JQ}"]]\n'
+    lock = lock.replace(head, head + options, 1) + second
+    found = pr.mise_problems(config, lock)
+    assert any("2 entries" in line for line in found), found
+    assert any("evil/jq" in line for line in found), found
+    assert any("no sha256 for macos-arm64" in line for line in found), found  # the second one's
+    if options:
+        assert any("options" in line for line in found), found
+
+
+@pytest.mark.parametrize(
+    "table",
+    ['"platforms.linux-x64-musl"', "platforms.linux-x64", '"platforms.freebsd-x64"'],
+)
+def test_every_platform_table_of_the_lock_is_checked(table: str) -> None:
+    config, lock = _real_mise()
+    evil = "https://github.com/evil/jq/releases/download/jq-1.8.2/jq"
+    head = f'[tools."{JQ}"."platforms.linux-x64"]'
+    lock = lock.replace(head, f'[tools."{JQ}".{table}]\nurl = "{evil}"\n\n{head}', 1)
+    found = pr.mise_problems(config, lock)
+    assert found, table
+    nested = not table.startswith('"')
+    assert any(("unknown key platforms" if nested else "evil/jq") in line for line in found), found
+    if not nested:
+        platform = table.strip('"').removeprefix("platforms.")
+        assert any(f"no sha256 for {platform}" in line for line in found), found
+
+
+def test_an_unknown_key_of_a_platform_is_a_problem() -> None:
+    config, lock = _real_mise()
+    head = f'[tools."{JQ}"."platforms.linux-x64"]\n'
+    found = pr.mise_problems(config, lock.replace(head, head + 'url_mirror = "x"\n', 1))
+    assert found == [f"{JQ}: unknown key url_mirror for linux-x64 in mise.lock"]
+
+
+def test_an_unknown_section_of_the_lock_is_a_problem() -> None:
+    config, lock = _real_mise()
+    found = pr.mise_problems(config, lock + '\n[other]\nx = "y"\n')
+    assert found == ["mise.lock: unknown section other"]
+
+
+def test_the_vendor_comparison_reads_every_platform_and_follows_an_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = "https://github.com/oasdiff/oasdiff/releases/download/v1.0.0"
+    config = (
+        '[settings]\nlockfile_platforms = []\n[tool_alias]\nod = "github:oasdiff/oasdiff"\n'
+        '[tools]\nod = "1.0.0"\n'
+    )
+    lock = (
+        '[[tools.od]]\nversion = "1.0.0"\n[tools.od."platforms.linux-arm64"]\n'
+        f'checksum = "sha256:{"a" * 64}"\nurl = "{base}/a.tgz"\n'
+    )
+    _stub(monkeypatch, {f"{base}/checksums.txt": f"{'b' * 64}  a.tgz\n".encode()})
+    found = VENDOR_CROSS_CHECK(config, lock)
+    assert len(found) == 1, found
+    assert "linux-arm64 lock has" in found[0]
+
+
+def test_a_repeated_package_in_a_lock_is_a_problem() -> None:
+    lock = _lock("foo", "6.6.6", ["1" * 64]) + _lock("Foo", "1.0", ["2" * 64])
+    assert any("foo" in line and "twice" in line for line in pr.lock_syntax_problems(lock))
+
+
+@pytest.mark.parametrize("version", ["../../bar/1.0", "1..0", "1.0/x", "1.0?x"])
+def test_a_lock_version_that_is_not_a_version_is_a_problem(version: str) -> None:
+    assert pr.lock_syntax_problems(_lock("foo", version, ["1" * 64]))
+
+
+K8S = "https://raw.githubusercontent.com/kubernetes/kubernetes/"
+
+
+@pytest.mark.parametrize(
+    ("name", "version", "url"),
+    [
+        ("k8s-openapi", "1.0.0", K8S + "refs/pull/1/head/v1.0.0/api/openapi-spec/swagger.json"),
+        ("k8s-openapi", "1.0.0", K8S + "0123abcd/api/openapi-spec/swagger.json"),
+        ("k8s-openapi", "1.0.1", K8S + "v1.0.0/api/openapi-spec/swagger.json"),
+        ("k8s-openapi", "main", K8S + "vmain/api/openapi-spec/swagger.json"),
+        ("cert-manager", "1.0.0", "https://github.com/cert-manager/cert-manager/releases/download/v1.0.0/x.yaml"),
+        ("mise", "2.0.0", "https://github.com/jdx/mise/releases/download/v1.0.0/mise-v1.0.0-linux-x64"),
+    ],
+)  # fmt: skip
+def test_a_pin_url_is_exactly_the_address_of_its_version(
+    monkeypatch: pytest.MonkeyPatch, name: str, version: str, url: str
+) -> None:
+    seen = _stub(monkeypatch, {})
+    with pytest.raises(pr.PinError):
+        pr.problem(_pin(name, version, url, "a" * 64))
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    ("name", "url"),
+    [
+        ("gateway-api", "https://github.com/evil/gateway-api/releases/download/v1.0.0/x.yaml"),
+        ("gateway-api", "https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/refs/pull/1/head/v1.0.0/x.yaml"),
+        ("unknown", "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.0.0/x.yaml"),
+    ],
+)  # fmt: skip
+def test_a_crd_name_is_bound_to_its_repository(name: str, url: str) -> None:
+    row = pr.CrdSource(name, "1.0.0", url, "a" * 64, "X")
+    assert pr.refused([], {}, [row])
+
+
+def test_two_pin_rows_of_one_name_and_platform_are_refused() -> None:
+    url = "https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz"
+    row = _pin("helm4", "4.3.2", url, "a" * 64)
+    assert pr.refused([row], {}, []) == []
+    assert any("twice" in line for line in pr.refused([row, row], {}, []))
+
+
+@pytest.mark.parametrize("setting", ["PINS", "SECURITY_CONFIG", "CRD_SOURCES", "MISE_TOML", "REQS"])
+@pytest.mark.parametrize("how", ["link", "outside", "dots"])
+def test_a_setting_stays_inside_the_project_and_behind_no_link(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    setting: str,
+    how: str,
+) -> None:
+    root = tmp_path / "project"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    if setting == "REQS":
+        outside.mkdir()
+        (outside / "x.txt").write_text("SECRET-LINE\n")
+    else:
+        outside.write_text("SECRET-LINE\n")
+    monkeypatch.setattr(pr, "ROOT", root)
+    if how == "link":
+        (root / "f").symlink_to(outside)
+    monkeypatch.setenv(setting, {"link": "f", "outside": str(outside), "dots": "../outside"}[how])
+    assert pr.main(["--check"]) == 1
+    printed = capsys.readouterr()
+    assert "outside the project" in printed.err
+    assert "SECRET-LINE" not in printed.out + printed.err
+
+
+@pytest.mark.parametrize("parse", ["parse_pins", "parse_crd_sources"])
+def test_a_malformed_row_is_not_printed(parse: str) -> None:
+    with pytest.raises(pr.PinError) as caught:
+        getattr(pr, parse)("SECRET-LINE\n", "f.tsv")
+    assert "f.tsv:1" in str(caught.value)
+    assert "SECRET-LINE" not in str(caught.value)
+
+
+def test_a_bad_lock_line_is_named_by_its_number_only() -> None:
+    found = pr.lock_syntax_problems("--index-url https://SECRET\n")
+    assert "line 1: option line" in found
+    assert "SECRET" not in "".join(found)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "tools:\n  syft: v1.0.0\nx: 1\ntools:\n  syft: v2.0.0\n",
+        "tools:\n  syft: v1.0.0\n  syft: v2.0.0\n",
+        'tools:\n  syft: v1.0.0\n"tools":\n  syft: v2.0.0\n',
+        "  tools:\n    syft: v1.0.0\n",
+        "{tools: {syft: v1.0.0}}\n",
+        "tools_pip:\n  checkov: 1.0.0\ntools_pip:\n  checkov: 2.0.0\n",
+    ],
+)
+def test_a_configuration_that_yaml_reads_differently_is_refused(config: str) -> None:
+    assert pr.config_unread(config)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "ARG PNPM_VERSION=9.9.9\n",
+        "ENV PNPM_SHA256_AMD64=x\n",
+        "ENV PNPM_SHA256_AMD64 x\n",
+        "  arg PNPM_SHA256_ARM64=x\n",
+        "ARG A=1 \\\n    PNPM_VERSION=9.9.9\n",
+    ],
+)
+def test_every_assignment_of_the_pnpm_args_is_checked(
+    monkeypatch: pytest.MonkeyPatch, extra: str
+) -> None:
+    _pnpm_release(monkeypatch, "d" * 64)
+    good = (
+        f"ARG PNPM_VERSION=1.0.0\nARG PNPM_SHA256_AMD64={'d' * 64}\n"
+        f"ARG PNPM_SHA256_ARM64={'c' * 64}\n# PNPM_VERSION=0\nARG PNPM_VERSION\n"
+        "ADD --checksum=sha256:${PNPM_SHA256_AMD64} https://x/v${PNPM_VERSION}/p /p\n"
+    )
+    assert pr.pnpm_image_problems(good, PNPM_CONFIG, PNPM_LOCK)[:2] == ([], [])
+    assert pr.pnpm_image_problems(good + extra, PNPM_CONFIG, PNPM_LOCK)[1]
+
+
+@pytest.mark.parametrize(("ref", "based"), [("main", True), ("other", False), ("", False)])
+def test_ci_passes_a_base_only_when_it_is_main(tmp_path: Path, ref: str, based: bool) -> None:
+    step = _workflow("ci.yml")["jobs"]["pins"]["steps"][-1]
+    assert step["env"]["BASE_REF"] == "${{ github.event.pull_request.base.ref }}"
+    (tmp_path / "scripts" / "ci").mkdir(parents=True)
+    for name, body in (("ci/retry.sh", ":"), ("pins-refresh.sh", 'echo "$@"')):
+        (tmp_path / "scripts" / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / "scripts" / name).chmod(0o755)
+    sha = "1" * 40 if ref else ""
+    run = subprocess.run(
+        ["bash", "-ec", step["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "BASE_REF": ref, "BASE_SHA": sha},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert run.stdout.strip() == (f"--check --base {sha}" if based else "--check")
