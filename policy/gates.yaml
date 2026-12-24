@@ -1,0 +1,72 @@
+# Every gate of the platform. floor: true means no profile, override or input can relax it.
+# only: the one context the gate can run in.
+gates:
+  - id: secret-scan
+    description: "Secrets in the commits (gitleaks, push protection)."
+    floor: true
+  - id: workflow-hardening
+    description: "Pinned actions, workflow lint and least-privilege tokens."
+    floor: true
+  - id: dependency-review
+    description: "New dependencies with known vulnerabilities."
+    floor: true
+    only: pull_request
+  - id: signed-images
+    description: "Images signed, with provenance."
+    floor: true
+    only: main
+  - id: lint
+    description: "Lint, format and types."
+  - id: unit-tests
+    description: "Unit tests."
+  - id: pins
+    description: "Tool checksums, hashed locks and the nested-actions allow-list."
+  - id: container-hardening
+    description: "hadolint and the image checks."
+  - id: shell-policy-tests
+    description: "shellcheck, bats and the Kyverno policy tests."
+  - id: migration-lint
+    description: "Migration lint and release class (projects with a database)."
+  - id: api-compatibility
+    description: "OpenAPI drift and oasdiff."
+  - id: accessibility
+    description: "Accessibility checks (axe)."
+  - id: lighthouse
+    description: "Lighthouse budgets."
+  - id: integration-tests
+    description: "Integration, end-to-end and contract tests."
+  - id: chart
+    description: "Chart lint and kubeconform."
+  - id: kind
+    description: "The chart in a kind cluster."
+  - id: live-suite
+    description: "The live suite against the full stack."
+  - id: sast
+    description: "Static analysis (CodeQL)."
+  - id: iac-scan
+    description: "Infrastructure-as-code scan (checkov)."
+  - id: sbom
+    description: "A software bill of materials per image."
+    only: main
+  - id: vulnerability
+    description: "The vulnerability gate on the images (grype)."
+    only: main
+  - id: licences
+    description: "Licence check (grant)."
+    only: main
+  - id: dast
+    description: "DAST (ZAP baseline)."
+    only: main
+  - id: advisory-scanners
+    description: "pip-audit, osv-scanner and guarddog."
+  - id: docs
+    description: "Doc links, docs shell lint and the docs site."
+  - id: scorecard
+    description: "OpenSSF Scorecard."
+    only: main
+  - id: pr-title
+    description: "The pull request title is a Conventional Commit."
+    only: pull_request
+  - id: ai-review
+    description: "Review by an outside model. Never required."
+    only: pull_request

@@ -1,0 +1,92 @@
+# The lite profile: the floor, the basic checks and an SBOM.
+gates:
+  secret-scan:
+    pull_request: {mode: required}
+    main: {mode: required}
+  workflow-hardening:
+    pull_request: {mode: required}
+    main: {mode: required}
+  dependency-review:
+    pull_request: {mode: required}
+    main: {mode: "off", reason: runs on pull requests}
+  signed-images:
+    pull_request: {mode: "off", reason: runs on main}
+    main: {mode: required}
+  lint:
+    pull_request: {mode: required}
+    main: {mode: required}
+  unit-tests:
+    pull_request: {mode: required}
+    main: {mode: required}
+  pins:
+    pull_request: {mode: required}
+    main: {mode: required}
+  container-hardening:
+    pull_request: {mode: required}
+    main: {mode: required}
+  shell-policy-tests:
+    pull_request: {mode: required}
+    main: {mode: required}
+  migration-lint:
+    pull_request: {mode: required}
+    main: {mode: required}
+  api-compatibility:
+    pull_request: {mode: advisory}
+    main: {mode: advisory}
+  accessibility:
+    pull_request: {mode: advisory}
+    main: {mode: advisory}
+  lighthouse:
+    pull_request: {mode: "off", reason: not in the lite profile}
+    main: {mode: "off", reason: not in the lite profile}
+  integration-tests:
+    pull_request: {mode: "off", reason: not in the lite profile}
+    main: {mode: "off", reason: not in the lite profile}
+  chart:
+    pull_request: {mode: "off", reason: not in the lite profile}
+    main: {mode: "off", reason: not in the lite profile}
+  kind:
+    pull_request: {mode: "off", reason: not in the lite profile}
+    main: {mode: "off", reason: not in the lite profile}
+  live-suite:
+    pull_request: {mode: "off", reason: not in the lite profile}
+    main: {mode: "off", reason: not in the lite profile}
+  sast:
+    pull_request: {mode: advisory}
+    main: {mode: advisory}
+  iac-scan:
+    pull_request: {mode: advisory}
+    main: {mode: advisory}
+  sbom:
+    pull_request: {mode: "off", reason: runs on main}
+    main: {mode: required}
+  vulnerability:
+    pull_request: {mode: "off", reason: runs on main}
+    main: {mode: "off", reason: not in the lite profile}
+  licences:
+    pull_request: {mode: "off", reason: runs on main}
+    main: {mode: "off", reason: not in the lite profile}
+  dast:
+    pull_request: {mode: "off", reason: runs on main}
+    main: {mode: "off", reason: not in the lite profile}
+  advisory-scanners:
+    pull_request: {mode: advisory}
+    main: {mode: advisory}
+  docs:
+    pull_request: {mode: "off", reason: not in the lite profile}
+    main: {mode: "off", reason: not in the lite profile}
+  scorecard:
+    pull_request: {mode: "off", reason: runs on main}
+    main: {mode: "off", reason: not in the lite profile}
+  pr-title:
+    pull_request: {mode: advisory}
+    main: {mode: "off", reason: runs on pull requests}
+  ai-review:
+    pull_request: {mode: "off", reason: not in the lite profile}
+    main: {mode: "off", reason: runs on pull requests}
+settings:
+  vulnerability:
+    fail_level: high
+    vex: false
+  scorecard:
+    threshold: null

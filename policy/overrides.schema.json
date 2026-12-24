@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Gate overrides",
+  "description": "The shape of .github/gate-overrides.yaml. The planner also checks dates, relaxations and duplicates.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "gate",
+      "context",
+      "mode",
+      "reason",
+      "owner",
+      "expires"
+    ],
+    "properties": {
+      "gate": {
+        "type": "string",
+        "enum": [
+          "lint",
+          "unit-tests",
+          "pins",
+          "container-hardening",
+          "shell-policy-tests",
+          "migration-lint",
+          "api-compatibility",
+          "accessibility",
+          "lighthouse",
+          "integration-tests",
+          "chart",
+          "kind",
+          "live-suite",
+          "sast",
+          "iac-scan",
+          "sbom",
+          "vulnerability",
+          "licences",
+          "dast",
+          "advisory-scanners",
+          "docs",
+          "scorecard",
+          "pr-title",
+          "ai-review"
+        ]
+      },
+      "context": {
+        "type": "string",
+        "enum": [
+          "pull_request",
+          "main"
+        ]
+      },
+      "mode": {
+        "type": "string",
+        "enum": [
+          "off",
+          "advisory",
+          "required"
+        ]
+      },
+      "reason": {
+        "type": "string",
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*\\S[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$"
+      },
+      "owner": {
+        "type": "string",
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*\\S[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$"
+      },
+      "expires": {
+        "type": "string",
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      },
+      "adr": {
+        "type": "string",
+        "pattern": "^(https://[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+(:[0-9]+)?(/[A-Za-z0-9._~/?#=&%+-]*)?|(?!.*\\.\\.)[A-Za-z0-9_.][A-Za-z0-9._/-]*\\.md)$"
+      }
+    }
+  }
+}
