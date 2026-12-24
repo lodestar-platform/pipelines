@@ -1,0 +1,34 @@
+# The checks of CI, with the same pinned tools (make tools). CI calls these targets.
+SHELL := /bin/bash
+.DEFAULT_GOAL := help
+
+export PATH := $(CURDIR)/.tools/bin:$(PATH)
+PYTHON ?= $(CURDIR)/.tools/venv/bin/python
+
+.PHONY: help tools check workflows-check scripts-check python-check secrets-check
+
+help: ## List these commands
+	@awk -F':.*## ' '/^[a-z-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+tools: ## Install the pinned tools and Python packages into ./.tools
+	@scripts/tools.sh install
+
+check: workflows-check scripts-check python-check secrets-check ## Run all the checks of CI
+
+workflows-check: ## actionlint, zizmor (offline) and scripts/check_workflows.py
+	@actionlint
+	@zizmor --offline --no-progress .github
+	@$(PYTHON) scripts/check_workflows.py
+
+scripts-check: ## shellcheck, shfmt -d and bats
+	@shellcheck -x scripts/*.sh scripts/lib/*.sh tests/*.bats
+	@shfmt -d -i 2 -ci scripts/*.sh scripts/lib/*.sh
+	@bats tests/
+
+python-check: ## ruff and pytest
+	@$(PYTHON) -m ruff check .
+	@$(PYTHON) -m ruff format --check .
+	@$(PYTHON) -m pytest -q
+
+secrets-check: ## gitleaks over the whole history
+	@gitleaks git --redact --no-banner .
