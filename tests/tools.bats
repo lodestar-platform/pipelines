@@ -71,3 +71,13 @@ setup() {
   [ "${status}" -ne 0 ]
   [ ! -e "${TOOLS_DIR}/opt/kubescape-nsa-v1/kubescape-nsa" ]
 }
+
+@test "tools mise runs the pinned mise in the repository with these settings and no token" {
+  mkdir -p "${TOOLS_DIR}/bin"
+  # shellcheck disable=SC2016 # the stand-in expands it
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$* token=${GITHUB_TOKEN:-none} config=${MISE_OVERRIDE_CONFIG_FILENAMES}"' >"${TOOLS_DIR}/bin/mise"
+  chmod +x "${TOOLS_DIR}/bin/mise"
+  GITHUB_TOKEN=x run bash "${script}" mise lock --platform linux-x64
+  [ "${status}" -eq 0 ]
+  [ "${output}" = "lock --platform linux-x64 token=none config=mise.toml" ]
+}

@@ -1,0 +1,31 @@
+name: Pins (weekly)
+
+# Every pinned checksum against the vendors, once a week: it catches a vendor who publishes another file under the same
+# version, which no pull request would show. CI runs the same script for the rows a pull request changes.
+on:
+  schedule:
+    - cron: "23 5 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pins-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pins:
+    name: Pins against the vendors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The read-only job token only lifts the GitHub API rate limit; it goes to api.github.com only.
+      - name: Check every pinned checksum
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/pins-refresh.sh --check
