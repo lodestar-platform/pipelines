@@ -1,0 +1,9 @@
+# Base images with no signature to verify: repository (no tag, no digest), a tab, the reason.
+# verify-base-images.sh skips these by name. Every other non-distroless base fails until it is listed here.
+# Checked with `cosign tree` on the pinned digests: no signature and no attestation in the registry.
+debian	Docker Official Image: no cosign signature or attestation is published (cosign tree finds none)
+golang	Docker Official Image: no cosign signature or attestation is published (cosign tree finds none)
+node	Docker Official Image: no cosign signature or attestation is published (cosign tree finds none)
+envoyproxy/envoy	the project publishes no cosign signature for its images (cosign tree finds none)
+ghcr.io/astral-sh/uv	Astral publishes no registry signature or attestation for the image (cosign tree and verify-attestation find none; its GitHub attestation needs `gh attestation verify` and a token)
+ghcr.io/catthehacker/ubuntu	The community act runner image for local CI replay: the project publishes no vendor signature that this check knows; it is pinned by digest, built and used on a developer machine only, never shipped

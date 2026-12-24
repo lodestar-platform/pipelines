@@ -23,4 +23,7 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   and `infra/security/run.sh`, which runs them for the project in `PROJECT_ROOT` with its settings over the defaults.
   It refuses project input that could run commands or switch a scan off (sourced env files, service names, Grype
   keys, license policy, scanner configuration files and versions); Renovate raises the scanner pins.
+- The image chain for a project at `PROJECT_ROOT`: the manifest reader `container_matrix.py`, the base image
+  signature check, `build-image.sh`, `image-checks.sh`, `grype-findings.sh` and `push-chart.sh`. A pull request's
+  manifest cannot reach outside the project, choose the build frontend or widen the health-check container.
 - `run.sh` refuses committed scan results, results outside the project and a run with every SBOM switched off.

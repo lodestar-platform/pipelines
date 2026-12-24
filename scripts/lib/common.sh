@@ -405,3 +405,44 @@ lib_default_release() {
   [[ -z "${DEPLOY_RELEASE:-}" ]] || return 0
   DEPLOY_RELEASE="$(lib_release_from_project "${LIB_REPO_ROOT}/project.yaml")" || exit 2
 }
+
+log_warn() {
+  _lib_mask "$*"
+  printf '%s%s⚠  %s%s\n' "$(_lib_ts)" "${C_YEL}" "${_LM}" "${C_RST}" >&2
+}
+
+# warn_line MSG — "⚠ MSG" in yellow on stderr; under Actions also a ::warning:: annotation.
+warn_line() {
+  local m
+  _lib_display "$*"
+  m="${REPLY}"
+  _lib_oneline "${m}"
+  printf '%s%s%s %s%s\n' "$(_lib_ts)" "${C_YEL}" "$(_lib_glyph warn)" "${REPLY}" "${C_RST}" >&2
+  _lib_annotate warning "${m}"
+}
+
+redact_add() {
+  local v="${1:-}" min="${LIB_REDACT_MIN_LEN:-4}" part
+  [[ -n "${v}" ]] || return 0
+  if [[ "${v}" != *$'\n'* ]]; then
+    if [[ ${#v} -lt ${min} ]]; then
+      log_warn "redact_add: value shorter than ${min} characters not registered; it cannot be masked safely"
+      return 1
+    fi
+    _lib_redact_insert "${v}"
+    return 0
+  fi
+  while IFS= read -r part || [[ -n "${part}" ]]; do
+    [[ ${#part} -ge ${min} ]] && _lib_redact_insert "${part}"
+  done <<<"${v}"
+  return 0
+}
+
+_lib_redact_insert() {
+  local v="$1" i
+  for ((i = 0; i < ${#_LIB_REDACT_VALUES[@]}; i++)); do
+    [[ "${_LIB_REDACT_VALUES[i]}" == "${v}" ]] && return 0
+    [[ ${#_LIB_REDACT_VALUES[i]} -lt ${#v} ]] && break
+  done
+  _LIB_REDACT_VALUES=("${_LIB_REDACT_VALUES[@]:0:i}" "${v}" "${_LIB_REDACT_VALUES[@]:i}")
+}
