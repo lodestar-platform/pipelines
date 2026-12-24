@@ -1,0 +1,316 @@
+# The backend's gates (lint, migration-lint, unit-tests, integration-tests) for the project that calls it. The
+# project's commands go through its make targets; its Python packages through setup-python. A called workflow takes
+# each gate's mode as an input and reports each gate's result (docs/gates.md). No secret; a read-only token.
+name: Backend
+
+on:
+  workflow_call:
+    inputs:
+      required-lint:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      required-migration-lint:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      required-unit-tests:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      required-integration-tests:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      python-version:
+        description: The Python of the lint, migration, integration and end-to-end jobs.
+        type: string
+        default: "3.13"
+      python-versions:
+        description: A JSON list of the Pythons whose unit tests block.
+        type: string
+        default: '["3.12", "3.13"]'
+      advisory-python-versions:
+        description: A JSON list of the Pythons whose unit tests only warn; may be [].
+        type: string
+        default: '["3.14"]'
+      unit-tools:
+        description: The tools the unit tests need, installed by the project's scripts/tools.sh.
+        type: string
+        default: helm4 helm-unittest yq jq node promtool crd-sources
+      coverage-floor:
+        description: The least total coverage, 1 to 100, beside the project's own fail_under.
+        type: number
+        default: 85
+    outputs:
+      report:
+        description: One result for each gate, as JSON.
+        value: ${{ jobs.report.outputs.report }}
+
+permissions: {}
+
+jobs:
+  settings:
+    name: Settings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      python-version: ${{ steps.settings.outputs.python-version }}
+      python-versions: ${{ steps.settings.outputs.python-versions }}
+      advisory-python-versions: ${{ steps.settings.outputs.advisory-python-versions }}
+      unit-tools: ${{ steps.settings.outputs.unit-tools }}
+      coverage-floor: ${{ steps.settings.outputs.coverage-floor }}
+      unit-tools-key: ${{ steps.settings.outputs.unit-tools-key }}
+    steps:
+      - id: settings
+        uses: $/.github/actions/check-settings
+        with:
+          python-version: ${{ inputs.python-version }}
+          python-versions: ${{ inputs.python-versions }}
+          advisory-python-versions: ${{ inputs.advisory-python-versions }}
+          unit-tools: ${{ inputs.unit-tools }}
+          coverage-floor: ${{ inputs.coverage-floor }}
+
+  lint:
+    name: Lint and types
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-lint }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/setup-python
+        with:
+          python-version: ${{ needs.settings.outputs.python-version }}
+      # One target each: a project's `check` may do more, over the network.
+      - name: Ruff format
+        run: make ruff-format-check
+      - name: Ruff lint
+        run: make ruff-lint
+      - name: Mypy
+        run: make mypy-check
+      - name: Environment-variable doc is current
+        run: make env-docs-check
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  migration-lint:
+    name: Migration lint
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-migration-lint }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/setup-python
+        with:
+          python-version: ${{ needs.settings.outputs.python-version }}
+      - uses: $/.github/actions/lint-migrations
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  unit:
+    name: Unit (Python ${{ matrix.python-version }})
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: ${{ !inputs.required-unit-tests }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(needs.settings.outputs.python-versions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/run-unit-tests
+        with:
+          python-version: ${{ matrix.python-version }}
+          tools: ${{ needs.settings.outputs.unit-tools }}
+          tools-key: ${{ needs.settings.outputs.unit-tools-key }}
+          coverage-floor: ${{ needs.settings.outputs.coverage-floor }}
+          advisory: "false"
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # A failing test here warns and the job passes: these versions block nothing and are in no gate.
+  unit-advisory:
+    name: Unit (Python ${{ matrix.python-version }})
+    needs: [settings]
+    if: needs.settings.outputs.advisory-python-versions != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(needs.settings.outputs.advisory-python-versions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/run-unit-tests
+        with:
+          python-version: ${{ matrix.python-version }}
+          tools: ${{ needs.settings.outputs.unit-tools }}
+          tools-key: ${{ needs.settings.outputs.unit-tools-key }}
+          coverage-floor: ${{ needs.settings.outputs.coverage-floor }}
+          advisory: "true"
+
+  integration:
+    name: Integration
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: ${{ !inputs.required-integration-tests }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    # PostgreSQL 16 like the chart's in-cluster database, pinned by digest (Renovate updates it). The password is a
+    # throwaway literal for this short-lived container, which listens on the runner only: it is not a secret.
+    services:
+      postgres:
+        image: postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        env:
+          POSTGRES_PASSWORD: ci-throwaway-not-a-secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # TEST_DATABASE_URL takes precedence over DATABASE_URL in the project's settings.
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci-throwaway-not-a-secret@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the pinned jq
+        run: |
+          scripts/tools.sh install jq
+          echo "$PWD/.tools/bin" >> "$GITHUB_PATH"
+      - uses: $/.github/actions/setup-python
+        with:
+          python-version: ${{ needs.settings.outputs.python-version }}
+      # The project's task: the integration tests on SQLite, then on PostgreSQL with the backend started, then the
+      # contract tests.
+      - name: Integration and contract tests
+        run: make ci-test-integration
+      - name: Upload the test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-integration-reports
+          path: |
+            .ci-artifacts/junit/integration-sqlite.xml
+            .ci-artifacts/junit/integration-postgres.xml
+            .ci-artifacts/junit/contract.xml
+          include-hidden-files: true
+          retention-days: 7
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  e2e:
+    name: End to end
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: ${{ !inputs.required-integration-tests }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    # PostgreSQL 16 like the chart's in-cluster database, pinned by digest (Renovate updates it). The password is a
+    # throwaway literal for this short-lived container, which listens on the runner only: it is not a secret.
+    services:
+      postgres:
+        image: postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        env:
+          POSTGRES_PASSWORD: ci-throwaway-not-a-secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # TEST_DATABASE_URL takes precedence over DATABASE_URL in the project's settings.
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci-throwaway-not-a-secret@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the pinned jq
+        run: |
+          scripts/tools.sh install jq
+          echo "$PWD/.tools/bin" >> "$GITHUB_PATH"
+      - uses: $/.github/actions/setup-python
+        with:
+          python-version: ${{ needs.settings.outputs.python-version }}
+      - name: End-to-end tests (ASGI, in process)
+        run: make e2e-test
+      - name: Upload the test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-e2e-reports
+          path: |
+            test-results/junit-e2e.xml
+          retention-days: 7
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # One result for each gate: the caller's final check reads this, not the result of the call.
+  report:
+    name: Gate report
+    needs: [settings, lint, migration-lint, unit, integration, e2e]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - id: report
+        uses: $/.github/actions/report-gates
+        with:
+          needs: ${{ toJSON(needs) }}
+          gates: '{"lint": ["lint"], "migration-lint": ["migration-lint"], "unit-tests": ["settings", "unit"], "integration-tests": ["integration", "e2e"]}'

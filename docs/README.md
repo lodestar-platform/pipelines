@@ -18,8 +18,68 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `.github/actions/` | `setup-python` and `setup-node`, the setup steps of a project (below) |
 | `policy/` | the gates, the three profiles and the schema of the override file |
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
+| `scripts/plan_run.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/yaml-venv.sh` | the planning job, a called workflow's report, the backend's settings, a Python with PyYAML |
+| `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
+| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests` | their steps, so that scripts and pins come from the called commit |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
+
+## Call the shared CI
+
+A project's `ci` workflow holds the triggers, the concurrency, the permissions and one `uses:`:
+
+```yaml
+name: CI
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  ci:
+    permissions:
+      contents: read
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-ci.yml@vX.Y.Z
+```
+
+Pin a release tag. These are all the permissions the called jobs ask for; with fewer, the run ends before any job
+starts. The required check is `ci / CI OK`. `edited` covers a new title and a new base branch.
+
+| Workflow | Gates | What it needs of the project |
+|---|---|---|
+| `reusable-ci.yml` | plans, calls the others, ends with `CI OK` | `project.yaml`; `.github/changes.yml` if parts are to be skipped |
+| `reusable-backend.yml` | `lint`, `migration-lint`, `unit-tests`, `integration-tests` | `uv.lock`, `mise.toml`, `scripts/tools.sh`, `.squawk.toml`, `alembic.ini`, and the make targets `ruff-format-check`, `ruff-lint`, `mypy-check`, `env-docs-check`, `unit-test`, `ci-test-integration`, `e2e-test` |
+| `reusable-pr-title.yml` | `pr-title` | nothing |
+
+`CI OK` fails for every gate of the plan that no called workflow runs yet. Today only the gates above are run, so
+a project cannot pass it before the other workflows are here.
+
+Settings, under `with:` of the `uses:` job. None switches a gate off; a wrong value fails the run.
+
+| Input | Default | What it is |
+|---|---|---|
+| `python-version` | `3.13` | the Python of the lint, migration, integration and end-to-end jobs |
+| `python-versions` | `["3.12", "3.13"]` | a JSON list: unit tests that block; at least one |
+| `advisory-python-versions` | `["3.14"]` | a JSON list: unit tests that only warn; may be `[]` |
+| `unit-tools` | `helm4 helm-unittest yq jq node promtool crd-sources` | what the unit tests need, installed by the project's `scripts/tools.sh` |
+| `coverage-floor` | `85` | 1 to 100; the project's own `fail_under` holds too |
+
+Group the runs by the pull request's number, as above: after a merge `github.ref` of a pull request's event is the
+default branch, and an edited title would cancel the run of main.
+
+A run that is not a pull request's is planned only for the default branch, or for a tag whose commit is on it: a check
+counts for its commit, so a manual run on another branch could otherwise stand in for the pull request's. For the same
+reason a pull request to another branch has to meet the default branch's bar too, and one that is merged is refused.
+
+The planning job takes the base commit of a pull request from GitHub and fetches it when the checkout lacks it.
+It sets `paths-unchanged` for the backend's gates only on a pull request to the default branch whose
+`.github/changes.yml` answers `backend=false`; without that file or that name they run. It sets `no-database` when
+neither the pull request nor its base has `alembic.ini`. A gate that is `off` inside a workflow that runs all the
+same runs as advisory.
 
 ## The gate scripts
 
@@ -38,6 +98,7 @@ on `PATH`, so a project's copy never replaces them.
 | `lighthouse-assert.sh` | Lighthouse budgets: misses are warnings, no report or a tool error fails. `PROJECT_ROOT` is the frontend folder, after `lhci collect` | `[CONFIG]` (`lighthouserc.json`) | `PROJECT_ROOT`, `LIGHTHOUSE_REPORTS_ARTIFACT` (`lighthouse-reports`), `GITHUB_STEP_SUMMARY` | 0 met or findings only; 1 no report or unreadable results; 2 misuse; 127 missing tool; else lhci's | jq, pnpm with the project's `lhci` |
 | `retry.sh` | runs one command again, with a time limit for each try. It reads nothing of a project | `ATTEMPTS DELAY TIMEOUT COMMAND [ARG...]` | none | the command's; 2 misuse; 143 or 130 on a signal | timeout |
 | `check-pnpm-version.mjs` | the `pnpm` on `PATH` (the project's) is the one in `package.json`'s `packageManager`. `PROJECT_ROOT` is the folder with that file | none | `PROJECT_ROOT`, `PINNED_PNPM_VERSION` | 0 same; 1 differs or unreadable; 2 misuse | node, pnpm |
+| `pr-title.sh` | the pull request title is a Conventional Commit; with the breaking-change label it has `!`. The title is never printed | none | `PR_TITLE` and `PR_BREAKING` (`true` or `false`), both required; `GITHUB_STEP_SUMMARY`. It reads nothing of a project | 0 fine; 1 refused; 2 misuse | bash |
 | `render-floor.sh` | a render on stdin has at least `MIN` resources. It reads nothing of a project | `MIN [NAME]` | none | 0 enough; 1 too few; 2 misuse or unreadable | grep |
 | `rules-test.sh` | the chart's alert and recording rules pass `promtool check rules` and the unit tests in `<chart>/tests/rules`, in both monitoring flavours. The chart holds `ci/identity.yaml`, and no link that leaves it | none | `PROJECT_ROOT`, `CHART` (`charts/app`), and those below | 0 passed; 1 no chart, render, rules or tests; 2 misuse; 127 missing tool; else promtool's | helm, promtool, yq |
 | `kubeconform.sh` | every render of the chart, the bootstrap and the two manifest folders is valid, strictly and offline. The CRD schemas are the chart's `ci/crds`. A link that leaves the chart is refused | none | `PROJECT_ROOT`, `CHART` (`charts/app`), `BOOTSTRAP_SCRIPT` (`scripts/k8s-bootstrap.sh`), `SECRETSTORE_DIR` (`deploy/external-secrets`), `CLOUDFLARED_DIR` (`deploy/cloudflared`), `RENDER_FLOOR` (`27`), `DEPLOY_RELEASE`, and those below | 0 valid; 1 a render, a schema or a missing folder; 2 misuse or unreadable `project.yaml`; 127 missing tool | helm, kubeconform, yq, python3 |

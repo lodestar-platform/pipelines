@@ -1,0 +1,36 @@
+name: Plan the gates
+description: >-
+  Say for each gate of this run whether it is required, advisory or off, and which parts of the project changed.
+  It reads the project in the workspace (a checkout with its whole history) and, on a pull request, the base commit
+  (scripts/plan_run.py, docs/gates.md). The tools, the scripts and the policy are those of this action's commit.
+  It takes no input: nothing of the caller chooses how the plan is made. No script of the project runs.
+outputs:
+  plan:
+    description: The JSON of gate_planner.py.
+    value: ${{ steps.plan.outputs.plan }}
+  changes:
+    description: 'A JSON object, true or false for each name of .github/changes.yml.'
+    value: ${{ steps.plan.outputs.changes }}
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned jq and yq, and PyYAML
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only jq yq
+        bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/plan-venv"
+    - id: plan
+      name: Plan the gates
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        EVENT_NAME: ${{ github.event_name }}
+        REF: ${{ github.ref }}
+        MERGED: ${{ github.event.pull_request.merged }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        "$RUNNER_TEMP/plan-venv/bin/python" "$OWN/scripts/plan_run.py"

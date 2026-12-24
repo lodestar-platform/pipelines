@@ -1,0 +1,72 @@
+name: Run the unit tests
+description: >-
+  The project's `make unit-test` on one Python, with the project's tools and a coverage floor. With advisory `true`
+  a failing test is a warning and the step passes; a failed installation still fails.
+inputs:
+  python-version:
+    description: The Python of the run.
+    required: true
+  tools:
+    description: Names for the project's scripts/tools.sh install, checked by check-settings.
+    required: true
+  tools-key:
+    description: The same names joined for the cache key.
+    required: true
+  coverage-floor:
+    description: The least total coverage, beside the project's own fail_under.
+    required: true
+  advisory:
+    description: '`true` only warns when the tests fail.'
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: $/.github/actions/setup-python
+      with:
+        python-version: ${{ inputs.python-version }}
+    # The legs install the same tools, so they share one cache (restored everywhere, saved only from a push to main);
+    # the install still checks every pin and skips what the cache already holds.
+    - id: tools-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .tools
+        key: tools-unit-${{ inputs.tools-key }}-${{ runner.os }}-${{ hashFiles('tools/pins.tsv', 'mise.toml', 'mise.lock', 'charts/app/ci/crds/sources.tsv') }}
+    - name: Install the project's test tools
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: |
+        read -ra tools <<<"$TOOLS"
+        scripts/tools.sh install "${tools[@]}"
+    - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tools-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .tools
+        key: tools-unit-${{ inputs.tools-key }}-${{ runner.os }}-${{ hashFiles('tools/pins.tsv', 'mise.toml', 'mise.lock', 'charts/app/ci/crds/sources.tsv') }}
+    # The project's own floor (pyproject.toml) holds too: unit-test fails below it.
+    - id: tests
+      name: Unit tests with coverage
+      shell: bash
+      env:
+        ADVISORY: ${{ inputs.advisory }}
+        FLOOR: ${{ inputs.coverage-floor }}
+        VERSION: ${{ inputs.python-version }}
+      run: |
+        export PATH="$PWD/.tools/bin:$PATH"
+        status=0
+        make unit-test && .venv/bin/coverage report --fail-under="$FLOOR" || status=$?
+        if [[ "$ADVISORY" != true ]]; then exit "$status"; fi
+        echo "Python $VERSION is an advisory leg, so a failure on it does not block the merge." >>"$GITHUB_STEP_SUMMARY"
+        ((status != 0)) || exit 0
+        echo "::warning title=Python $VERSION (advisory)::The unit tests failed. This leg is advisory and does not block the merge."
+        echo "Python $VERSION advisory leg FAILED (not blocking)." >>"$GITHUB_STEP_SUMMARY"
+        echo "failed=true" >>"$GITHUB_OUTPUT"
+    - name: Upload the test reports on failure
+      if: failure() || steps.tests.outputs.failed == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: backend-unit-py${{ inputs.python-version }}-reports
+        path: |
+          test-results/junit-unit.xml
+          coverage.xml
+        retention-days: 7
