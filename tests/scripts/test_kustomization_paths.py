@@ -28,6 +28,10 @@ def project(tmp_path):
     (tmp_path / "outside").mkdir()
     (root / "k/out").symlink_to(tmp_path / "outside")
     (root / "k/modules").symlink_to("../node_modules")
+    (root / "a/b/c").mkdir(parents=True)
+    (root / "outside").mkdir()
+    (root / "a/b/modules/x").mkdir(parents=True)
+    (root / "k/deep").symlink_to("../a/b/c")
     return root
 
 
@@ -83,6 +87,9 @@ BAD = {
     "../node_modules/x": "is in a folder that is not scanned",
     "modules/x": "is in a folder that is not scanned",
     "missing": "is no file of the project",
+    # the system reads base and a folder of the project; Kustomize, k/deep/.. being k, leaves it
+    "deep/../../../outside": "goes through a link and back",
+    "deep/../modules/x": "goes through a link and back",
 }
 
 
@@ -147,6 +154,13 @@ def test_every_field_that_loads_is_checked(project, text):
         ("[pod.yaml]", "it is not one mapping"),
         ("resources: [{a: b}]", "is no path"),
         ("transformers: [../base]", "is a folder: name the plugin's file"),
+        ('transformers: ["x\\n/../../node_modules/x"]', "is no mapping"),
+        ('generators: ["x\\n/../../../outside"]', "is no mapping"),
+        ('validators: ["# only a comment\\n#"]', "is no mapping"),
+        ('patchesStrategicMerge: ["x\\n/../../node_modules/x"]', "is no mapping"),
+        ('transformers: ["a: b\\n /../../node_modules/x"]', "is a path too"),
+        ('patches: ["{a: b}/../pod.yaml"]', "it cannot be read"),
+        ("helmCharts: [{name: a}]", "helmcharts runs helm"),
     ],
 )
 def test_the_reason_is_named(project, text, why):
@@ -159,6 +173,18 @@ def test_the_reason_is_named(project, text, why):
 @pytest.mark.parametrize("name", ["kustomization.yml", "Kustomization"])
 def test_every_name_of_a_kustomization_is_read(project, name):
     assert check(project, f"resources: ['{URL}']", name)[0] == 1
+
+
+def test_a_text_that_is_also_a_file_is_refused(project):
+    (project / "k/a: b\n c").symlink_to("../node_modules/x")
+    code, out = check(project, 'transformers: ["a: b\\n c"]')
+    assert (code, "is a path too" in out) == (1, True)
+
+
+def test_two_kustomizations_in_one_folder_are_refused(project):
+    (project / "k/Kustomization").write_text("resources: []\n")
+    code, out = check(project, "resources: []")
+    assert (code, out) == (1, "k: it holds Kustomization and kustomization.yaml\n")
 
 
 def test_a_plugins_file_is_read_and_a_linked_kustomization_is_refused(project):

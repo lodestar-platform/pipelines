@@ -255,6 +255,9 @@ a path:
 - A key that the check does not know, a key given twice, a merge key (`<<`), a linked kustomization file and a folder
   under `generators`, `transformers` or `validators` are refused.
 
+Also refused: a path that goes through a link and back (`link/..`), `helmCharts` in a kustomization (it runs Helm), and two
+kustomization files in one folder.
+
 Behind this check, Kubescape runs with `git`, `ssh`, `curl`, `wget`, `hg` and `helm` replaced by programs that fail, and
 with every proxy set to a closed port. A call of one of them refuses the whole result.
 

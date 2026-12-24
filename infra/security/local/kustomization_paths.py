@@ -95,7 +95,11 @@ def plain(value, folder):
 
 def inside(value, folder, root, missing_ok=False):
     """VALUE is a file or folder of the project that the scan does not leave out."""
-    real = os.path.realpath(os.path.join(folder, plain(value, folder)))
+    joined = os.path.join(folder, plain(value, folder))
+    real = os.path.realpath(joined)
+    # Kustomize takes link/.. out of the text before it follows the link; the system follows it first
+    if real != os.path.realpath(os.path.normpath(joined)):
+        raise Refused(f"{value} goes through a link and back")
     if real != root and not real.startswith(root.rstrip("/") + "/"):
         raise Refused(f"{value} is outside the project")
     if LEFT_OUT & {*value.split("/"), *os.path.relpath(real, root).split("/")}:
@@ -128,10 +132,25 @@ def loads(node, check):
                 loads(value, check)
 
 
+def is_text(item):
+    """ITEM is a configuration or a patch written in place, not the path of one."""
+    return isinstance(item, str) and ("\n" in item.strip() or item.lstrip().startswith("{"))
+
+
+def inline(text, folder):
+    """The documents of TEXT. Kustomize tries a text it cannot use as a path, so it may not be one."""
+    documents = [document for document in parse(text.encode()) if document is not None]
+    if not documents or not all(isinstance(document, dict) for document in documents):
+        raise Refused("a text in place of a path is no mapping")
+    if os.path.lexists(os.path.normpath(os.path.join(folder, text))):
+        raise Refused("a text in place of a path is a path too")
+    return documents
+
+
 def check_plugin(item, folder, root):
     """A file with a built-in plugin's configuration, or its text: the plugin loads files too."""
-    if isinstance(item, str) and "\n" in item.strip():
-        documents = parse(item.encode())
+    if is_text(item):
+        documents = inline(item, folder)
     else:
         path = inside(item, folder, root)
         if os.path.isdir(path):  # its files are plugins too, and nothing here reads them
@@ -159,13 +178,15 @@ def check(path, root):
                 check_plugin(item, folder, root)
         elif key in PATCHES:
             for item in values(value):
-                if isinstance(item, str):
-                    # else it is the text of a patch
-                    if "\n" not in item.strip() and not item.startswith("{"):
-                        inside(item, folder, root)
+                if is_text(item):
+                    inline(item, folder)
+                elif isinstance(item, str):
+                    inside(item, folder, root)
                 elif isinstance(item, dict) and item.get("path"):
                     inside(item["path"], folder, root)
-        elif key in GENERATORS | HELM:
+        elif key in HELM:
+            raise Refused(f"{key} runs helm, and this scan runs no program for a file of the project")
+        elif key in GENERATORS:
             loads(value, lambda item: inside(item, folder, root))
         elif key not in NO_PATHS:
             raise Refused(f"the key {key} is not known here")
@@ -182,7 +203,11 @@ def main(argv):
 
     for at, folders, names in os.walk(root, onerror=stop):
         folders[:] = sorted(set(folders) - LEFT_OUT)
-        for name in sorted(NAMES & {*names}):
+        found = sorted(NAMES & {*names})
+        if len(found) > 1:  # Kustomize refuses the folder, and Kubescape then leaves it out in silence
+            print(f"{os.path.relpath(at, root)}: it holds {' and '.join(found)}")
+            return 1
+        for name in found:
             path = os.path.join(at, name)
             try:
                 check(path, root)
