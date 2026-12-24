@@ -16,7 +16,9 @@
 # for a reusable workflow it is this check's rule. A job-level OWNER/REPO/.github/workflows/FILE.yml@COMMIT is
 # fetched as that workflow file and read as one; inside it a job-level `uses: ./.github/workflows/inner.yml` means the
 # same repository at the same commit, so it is read too (it counts for the limit and appears in the chain), while a
-# step-level `uses: ./path` there means the caller's checkout and is skipped, as is every ./ in the project's files.
+# step-level `uses: ./path` there means the caller's checkout and is skipped. In the project's own files every
+# step-level `uses: ./PATH` is read and followed, wherever the folder is; one without an action.yml or action.yaml,
+# behind a link or outside the project is an error.
 # docker:// is skipped; any other value
 # that is not OWNER/REPO[/PATH]@REF, or not a string, is an error naming the file. A file that yq cannot read, or
 # that holds several YAML documents, a link or a control character in a name under .github, or a fetch that fails after
@@ -135,6 +137,8 @@ uses_values() {
   local file="$1" kind="$2" label="$3" expr
   if [[ "${kind}" == jobs ]]; then
     expr='explode(.) | .jobs[] | select(has("uses")) | .uses'
+  elif [[ "${kind}" == steps ]]; then
+    expr='explode(.) | .jobs[].steps[] | select(has("uses")) | .uses'
   elif [[ "${kind}" == workflow ]]; then
     expr='explode(.) | (.jobs[] | select(has("uses")) | .uses), (.jobs[].steps[] | select(has("uses")) | .uses)'
   else
@@ -239,10 +243,58 @@ if [[ -d .github/actions ]]; then
 fi
 LC_ALL=C sort -u "${TMP}/files" >"${TMP}/sorted"
 
-declare -A PIN=() SEEN=() READ=()
+declare -A PIN=() SEEN=() READ=() LISTED=()
+FILES=()
 while read -r kind file; do
+  FILES+=("${kind} ${file}")
+  LISTED[${file}]=1
+done <"${TMP}/sorted"
+# add_local VALUE FILE: the action of a step's `uses: ./PATH` (a folder of the project), to be read like the others.
+add_local() {
+  local rel="${1#\"./}" path="" part name found=0
+  local -a parts
+  rel="${rel%\"}"
+  IFS=/ read -r -a parts <<<"${rel}"
+  for part in "${parts[@]}"; do
+    [[ -n "${part}" && "${part}" != . ]] || continue
+    if [[ "${part}" == .. ]]; then
+      say "error: $2: uses: ./${rel}: outside the project"
+      return 1
+    fi
+    path="${path:+${path}/}${part}"
+    if [[ -L "${path}" ]]; then
+      say "error: $2: uses: ./${rel}: a link"
+      return 1
+    fi
+  done
+  for name in action.yml action.yaml; do
+    name="${path:+${path}/}${name}"
+    if [[ -L "${name}" ]]; then
+      say "error: $2: uses: ./${rel}: a link"
+      return 1
+    fi
+    [[ -f "${name}" ]] || continue
+    found=1
+    # The listing above names these files with their folder, as here.
+    [[ -z "${LISTED[${name}]:-}" ]] || continue
+    LISTED[${name}]=1
+    FILES+=("action ${name}")
+  done
+  ((found)) || {
+    say "error: $2: uses: ./${rel}: no action.yml or action.yaml there"
+    return 1
+  }
+}
+for ((f = 0; f < ${#FILES[@]}; f++)); do
+  read -r kind file <<<"${FILES[f]}"
   yaml_ok "${file}" "${file}" || exit 1
   values="$(uses_values "${file}" "${kind}" "${file}")" || exit 1
+  steps="${values}"
+  if [[ "${kind}" == workflow ]]; then steps="$(uses_values "${file}" steps "${file}")" || exit 1; fi
+  while IFS= read -r value; do
+    [[ "${value}" =~ ^\"\./[^\"\\]*\"$ ]] || continue
+    add_local "${value}" "${file}" || exit 1
+  done <<<"${steps}"
   while IFS= read -r value; do
     [[ -n "${value}" ]] || continue
     spec_of "${value}" "${file}" || exit 1
@@ -256,7 +308,7 @@ while read -r kind file; do
     fi
     if [[ "${SPEC}" =~ @[0-9a-f]{40}$ ]]; then PIN[${SPEC}]=1; fi
   done <<<"${values}"
-done <"${TMP}/sorted"
+done
 PINNED=()
 if ((${#PIN[@]})); then
   printf '%s\n' "${!PIN[@]}" | LC_ALL=C sort >"${TMP}/pinned"

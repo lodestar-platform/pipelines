@@ -663,3 +663,70 @@ good() {
   run grep -Ev '^curl .* https://raw\.githubusercontent\.com/[^ ]+$|^Authorization' "${CURL_LOG}"
   [ "${status}" -eq 1 ]
 }
+
+# local_action DIR BODY: an action.yml in the project at DIR. step DIR: a workflow step that uses ./DIR.
+local_action() {
+  mkdir -p "${T}/$1"
+  printf '%s\n' "$2" >"${T}/$1/action.yml"
+}
+step() {
+  uses actions/checkout
+  fixture actions/checkout 'runs: {using: node24, main: index.js}'
+  printf '      - uses: ./%s\n' "$1" >>"${T}/.github/workflows/w.yml"
+}
+
+@test "a local action anywhere in the project is read, and what it calls is judged" {
+  step tools/x
+  local_action tools/x $'runs:\n  using: composite\n  steps:\n    - uses: ./tools/y/'
+  local_action tools/y $'runs:\n  using: composite\n  steps:\n    - uses: evil/unlisted@'"${SHA_B}"
+  fixture evil/unlisted 'runs: {using: node24, main: index.js}'
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"tools/y/action.yml uses evil/unlisted, which is not in the Actions allow-list"* ]]
+}
+
+@test "local actions that call listed actions pass, also the project's own root and a cycle" {
+  step ''
+  local_action . $'runs:\n  using: composite\n  steps:\n    - uses: ./tools/x'
+  local_action tools/x $'runs:\n  using: composite\n  steps:\n    - uses: ./'
+  run "${SCRIPT}"
+  [ "${status}" -eq 0 ]
+}
+
+@test "a local action that is not there fails" {
+  step sub/module
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"w.yml: uses: ./sub/module: no action.yml or action.yaml there"* ]]
+}
+
+@test "a local action behind a link fails" {
+  step tools/x
+  mkdir -p "${BATS_TEST_TMPDIR}/out"
+  printf 'runs: {using: node24, main: index.js}\n' >"${BATS_TEST_TMPDIR}/out/action.yml"
+  ln -s "${BATS_TEST_TMPDIR}/out" "${T}/tools"
+  mkdir -p "${BATS_TEST_TMPDIR}/out/x"
+  cp "${BATS_TEST_TMPDIR}/out/action.yml" "${BATS_TEST_TMPDIR}/out/x/"
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"uses: ./tools/x: a link"* ]]
+}
+
+@test "a local action file that is a link fails" {
+  step tools/x
+  mkdir -p "${T}/tools/x"
+  printf 'runs: {using: node24, main: index.js}\n' >"${BATS_TEST_TMPDIR}/out.yml"
+  ln -s "${BATS_TEST_TMPDIR}/out.yml" "${T}/tools/x/action.yml"
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"uses: ./tools/x: a link"* ]]
+}
+
+@test "a local action outside the project fails" {
+  step ../out
+  mkdir -p "${T}/../out"
+  printf 'runs: {using: node24, main: index.js}\n' >"${T}/../out/action.yml"
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"uses: ./../out: outside the project"* ]]
+}
