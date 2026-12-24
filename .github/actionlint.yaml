@@ -1,0 +1,7 @@
+# actionlint 1.7.12 does not know GitHub's `$/` form of `uses:` or the `job.workflow_*` properties.
+# Only these two messages are ignored (tests/test_repository.py). Remove them when actionlint learns both.
+paths:
+  .github/**/*.{yml,yaml}:
+    ignore:
+      - 'specifying action "\$/\.github/actions(/[A-Za-z0-9_.-]+)+" in invalid format because ref is missing'
+      - 'property "workflow_(repository|sha|ref|file_path)" is not defined in object type \{check_run_id: '

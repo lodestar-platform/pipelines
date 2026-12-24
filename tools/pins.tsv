@@ -1,0 +1,9 @@
+# Pins that mise does not hold, read by scripts/tools.sh (make tools).
+# Columns (tab-separated): name  version  platform  url  sha256
+# Rule: a pin is the newest stable release published at least 7 days before it was pinned.
+# mise installs the other tools (mise.toml, mise.lock). Its sha256 is from the release's SHASUMS256.txt.
+# `uv:python` runs `uv python install <version>`; uv verifies that download itself. Its packages are hash-pinned in
+# tools/requirements/dev.txt.
+mise	2026.12.9	linux-amd64	https://github.com/jdx/mise/releases/download/v2026.12.9/mise-v2026.12.9-linux-x64	36e459756b4bbd30597f8218d87accd675a1ce41fc3494d9e7bb751966cf0d03
+mise	2026.12.9	darwin-arm64	https://github.com/jdx/mise/releases/download/v2026.12.9/mise-v2026.12.9-macos-arm64	39cca66e14c44bdb6611dad32b44ae8c8dfd1c35302998af969c325118d08acd
+python	3.13	any	uv:python	-

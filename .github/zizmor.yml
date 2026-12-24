@@ -1,0 +1,5 @@
+rules:
+  # zizmor asks for `$/` where a job calls a workflow of this repository. Our rule b wants
+  # `./.github/workflows/<file>`, which also means the same commit. scripts/check_workflows.py checks every `uses:`.
+  self-repository:
+    disable: true

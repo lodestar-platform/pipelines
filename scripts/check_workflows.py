@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Check this repository's workflows and composite actions.
+
+Usage: check_workflows.py [--root DIR]
+
+Rules (docs/README.md says them in plain words):
+  a  a step's `uses:` is a full commit with a `# vX.Y.Z` comment, or `$/.github/actions/<name>`
+     for an action that is in this repository
+  b  a job's `uses:` is `./.github/workflows/<file>`, and the file exists
+  c  no `uses:`, `repository:` or shell text names this repository
+  d  `continue-on-error` is only `${{ !inputs.required }}`, and only in a workflow whose every event
+     is workflow_call or workflow_dispatch and declares `required`: a boolean that states
+     `default: true` or `required: true`
+  e  top-level `permissions: {}`; every job that runs has `permissions` and `timeout-minutes`
+  f  an expression in `run:` names only fixed values (ALLOWED); all else goes through `env:`
+
+Exit codes: 0 no problem, 1 problems, 2 no file to read or a file that cannot be read.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+OWN_REPOSITORY = "lodestar-platform/pipelines"
+PINNED_USES = re.compile(r"[\w.-]+/[\w.-]+(/[\w.-]+)*@[0-9a-f]{40}")
+PINNED_IMAGE = re.compile(r"docker://[^@\s]+@sha256:[0-9a-f]{64}")
+VERSION_COMMENT = re.compile(r"\s+#\s+v\d+\.\d+\.\d+(\s.*)?$")
+LOCAL_WORKFLOW = re.compile(r"\./\.github/workflows/[\w.-]+\.ya?ml")
+BY_REQUIRED = re.compile(r"\$\{\{\s*!\s*inputs\.required\s*\}\}")
+SELF_ACTION = re.compile(r"\$/(\.github/actions(?:/[\w.-]+)+)")
+# The only contexts a `run:` script may name, besides runner.<name>. No caller chooses their text.
+ALLOWED = frozenset(
+    "github." + name
+    for name in (
+        "sha run_id run_number run_attempt repository repository_id workspace action_path "
+        "event_name server_url api_url ref_type ref_protected"
+    ).split()
+)
+LITERALS = frozenset(["true", "false", "null", "nan", "infinity"])
+TOKEN = re.compile(
+    r"(?P<skip>\s+|'(?:[^']|'')*'|-?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?))"
+    r"|(?P<end>\}\})"
+    # A name with its properties, and the `(` that makes it a function.
+    r"|(?P<name>[A-Za-z_][\w-]*(?:\s*\.\s*(?:[A-Za-z_][\w-]*|\*))*)(?P<call>\s*\()?"
+    r"|(?P<open>\()|(?P<close>\))"
+    r"|(?P<operator>&&|\|\||==|!=|<=|>=|[!<>,])"
+)
+
+
+def refused_in(script: str) -> list[str]:
+    """Why the expressions of a `run:` script are refused; nothing when all are fine."""
+    found = []
+    position = script.find("${{")
+    while position >= 0:
+        start, position, depth = position, position + 3, 0
+        while True:
+            token = TOKEN.match(script, position)
+            if token is None:
+                shown = " ".join(script[start : start + 60].split())
+                return [*found, f"cannot read the expression `{shown}`"]
+            position = token.end()
+            if token["end"]:
+                break
+            depth += bool(token["open"] or token["call"]) - bool(token["close"])
+            if depth < 0:
+                break
+            name = "".join((token["name"] or "").split())
+            if name and not (token["call"] and "." not in name) and not is_allowed(name):
+                found.append(f'pass `{name}` through `env:` and write "$NAME" in the script')
+        if depth:
+            shown = " ".join(script[start:position].split())
+            return [*found, f"cannot read the expression `{shown}`"]
+        position = script.find("${{", position)
+    return found
+
+
+def is_allowed(name: str) -> bool:
+    lower = name.lower()
+    if lower in LITERALS or lower in ALLOWED:
+        return True
+    return re.fullmatch(r"runner\.[\w-]+", lower) is not None
+
+
+class UnreadableError(Exception):
+    """The file is not a workflow or action that can be checked."""
+
+
+def pairs(node: yaml.Node | None) -> dict[str, yaml.Node]:
+    """The keys and values of a mapping; nothing for any other node."""
+    if not isinstance(node, yaml.MappingNode):
+        return {}
+    return {key.value: value for key, value in node.value}
+
+
+def items(node: yaml.Node | None) -> list[yaml.Node]:
+    return node.value if isinstance(node, yaml.SequenceNode) else []
+
+
+def is_true(node: yaml.Node | None) -> bool:
+    """A real YAML true, not the text "true"."""
+    return (
+        node is not None and node.tag == "tag:yaml.org,2002:bool" and node.value.lower() == "true"
+    )
+
+
+def text_of(node: yaml.Node | None) -> str:
+    return node.value if isinstance(node, yaml.ScalarNode) else ""
+
+
+def mappings(node: yaml.Node, seen: set[int]):
+    """Every mapping in the tree, once. Refuses what GitHub would read differently than we do."""
+    if id(node) in seen:
+        return
+    seen.add(id(node))
+    if isinstance(node, yaml.MappingNode):
+        keys = [key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)]
+        if len(keys) != len(node.value) or len(set(keys)) != len(keys) or "<<" in keys:
+            msg = f"line {node.start_mark.line + 1}: a repeated, merge or non-text key"
+            raise UnreadableError(msg)
+        yield node
+        children = [value for _, value in node.value]
+    else:
+        children = items(node)
+    for child in children:
+        yield from mappings(child, seen)
+
+
+class File:
+    def __init__(self, root: Path, path: Path) -> None:
+        self.root = root
+        self.name = path.relative_to(root).as_posix()
+        self.is_workflow = self.name.startswith(".github/workflows/")
+        self.problems: list[tuple[int, str, str]] = []
+        self.source = path.read_text(encoding="utf-8")
+        self.top = yaml.compose(self.source, Loader=yaml.SafeLoader)
+        if not isinstance(self.top, yaml.MappingNode):
+            msg = "not a mapping"
+            raise UnreadableError(msg)
+        self.all = list(mappings(self.top, set()))
+
+    def add(self, node: yaml.Node, rule: str, message: str) -> None:
+        self.problems.append((node.start_mark.line + 1, rule, message))
+
+    def check(self) -> list[tuple[int, str, str]]:
+        top = pairs(self.top)
+        has_required = self.check_inputs(top)
+        if self.is_workflow:
+            jobs = pairs(top.get("jobs"))
+            if not jobs:
+                msg = "a workflow with no jobs"
+                raise UnreadableError(msg)
+            permissions = top.get("permissions")
+            if not isinstance(permissions, yaml.MappingNode) or permissions.value:
+                self.add(permissions or self.top, "e", "the workflow needs `permissions: {}`")
+            steps = []
+            for name, node in jobs.items():
+                job = pairs(node)
+                self.check_job(name, node, job, has_required)
+                steps += items(job.get("steps"))
+        else:
+            steps = items(pairs(top.get("runs")).get("steps"))
+        for step in steps:
+            self.check_step(pairs(step), has_required)
+        self.check_own_repository()
+        return sorted(self.problems)
+
+    def check_inputs(self, top: dict[str, yaml.Node]) -> bool:
+        """Rule d for the input `required`; true when every event of the workflow declares it."""
+        if not self.is_workflow:
+            return False
+        events = pairs(top.get("on"))
+        declared = bool(events)
+        for event, settings in events.items():
+            node = None
+            if event in ("workflow_call", "workflow_dispatch"):
+                node = pairs(pairs(settings).get("inputs")).get("required")
+            if node is None:
+                declared = False
+                continue
+            spec = pairs(node)
+            default = spec.get("default")
+            if text_of(spec.get("type")) != "boolean":
+                self.add(node, "d", "the input `required` must be a boolean")
+            if default is not None and not is_true(default):
+                self.add(default, "d", "the input `required` must default to true")
+            elif default is None and not is_true(spec.get("required")):
+                message = "the input `required` needs `default: true` or `required: true`"
+                self.add(node, "d", message)
+        return declared
+
+    def check_continue(self, node: dict[str, yaml.Node], has_required: bool) -> None:
+        value = node.get("continue-on-error")
+        if value is None:
+            return
+        if not self.is_workflow:
+            self.add(value, "d", "a composite action may not set `continue-on-error`")
+        elif not BY_REQUIRED.fullmatch(text_of(value)):
+            self.add(value, "d", "`continue-on-error` may only be `${{ !inputs.required }}`")
+        elif not has_required:
+            message = (
+                "an event of this workflow has no input `required`, so this is never red there"
+            )
+            self.add(value, "d", message)
+
+    def check_job(
+        self, name: str, node: yaml.Node, job: dict[str, yaml.Node], has_required: bool
+    ) -> None:
+        self.check_continue(job, has_required)
+        uses = job.get("uses")
+        if uses is not None:
+            target = text_of(uses)
+            if not LOCAL_WORKFLOW.fullmatch(target):
+                self.add(uses, "b", f"job `{name}` may only call `./.github/workflows/<file>`")
+            elif not (self.root / target).is_file():
+                self.add(uses, "b", f"job `{name}` calls a file that is not here: {target}")
+            return
+        if not isinstance(job.get("permissions"), yaml.MappingNode):
+            self.add(node, "e", f"job `{name}` needs its own `permissions` mapping")
+        if "timeout-minutes" not in job:
+            self.add(node, "e", f"job `{name}` needs `timeout-minutes`")
+
+    def check_step(self, step: dict[str, yaml.Node], has_required: bool) -> None:
+        self.check_continue(step, has_required)
+        uses = step.get("uses")
+        if uses is not None:
+            self.check_pin(uses)
+        run = step.get("run")
+        if run is not None:
+            for message in refused_in(text_of(run)):
+                self.add(run, "f", message)
+
+    def check_pin(self, uses: yaml.Node) -> None:
+        target = text_of(uses)
+        if target.startswith("$/"):
+            if not self.is_action_here(target):
+                message = f"`{target}` is not an action under `.github/actions` of this repository"
+                self.add(uses, "a", message)
+            return
+        if PINNED_IMAGE.fullmatch(target):
+            return
+        rest = self.source[uses.end_mark.index :].split("\n", 1)[0]
+        if not (PINNED_USES.fullmatch(target) and VERSION_COMMENT.match(rest)):
+            message = f"pin `{target}` to a full commit with a `# vX.Y.Z` comment, or use `$/`"
+            self.add(uses, "a", message)
+
+    def is_action_here(self, target: str) -> bool:
+        match = SELF_ACTION.fullmatch(target)
+        if match is None or {".", ".."} & set(match[1].split("/")):
+            return False
+        folder = self.root / match[1]
+        # A link could lead to a folder that is not checked.
+        return folder.resolve() == folder and any(
+            (folder / name).is_file() for name in ("action.yml", "action.yaml")
+        )
+
+    def check_own_repository(self) -> None:
+        for mapping in self.all:
+            for key, value in pairs(mapping).items():
+                if (
+                    key in ("uses", "repository", "run")
+                    and OWN_REPOSITORY in text_of(value).lower()
+                ):
+                    message = f"`{key}:` names this repository; use `$/` or `./.github/workflows/`"
+                    self.add(value, "c", message)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    root = parser.parse_args().root.resolve()
+    github = root / ".github"
+    paths = sorted(
+        [*github.glob("workflows/*.yml"), *github.glob("workflows/*.yaml")]
+        + [*github.glob("actions/**/action.yml"), *github.glob("actions/**/action.yaml")]
+    )
+    if not paths:
+        print(f"check_workflows: no workflow or action under {github}", file=sys.stderr)
+        return 2
+    found = unreadable = 0
+    for path in paths:
+        try:
+            file = File(root, path)
+            problems = file.check()
+        except (OSError, UnicodeError, yaml.YAMLError, UnreadableError, RecursionError) as error:
+            name = path.relative_to(root).as_posix()
+            print(f"check_workflows: {name}: cannot read it: {error}", file=sys.stderr)
+            unreadable += 1
+            continue
+        for line, rule, message in problems:
+            print(f"{file.name}:{line}: rule {rule}: {message}")
+        found += len(problems)
+    if unreadable:
+        return 2
+    if found:
+        return 1
+    print(f"check_workflows: {len(paths)} files, no problem")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
