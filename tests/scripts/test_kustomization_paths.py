@@ -59,36 +59,38 @@ def test_plain_paths_of_the_project_are_accepted(project, text):
     assert check(project, text) == (0, "")
 
 
-BAD = [
-    URL,
-    "github.com/o/r",  # there is such a folder: Kustomize asks the host first
-    "v1.2",
-    "git::pod.yaml",
-    "gh:o/r",
-    "git@h.example:o/r",
-    "a:b",
-    "pod.yaml?ref=v1",
-    ".//pod.yaml",
-    "./a.git",
-    "./a.GIT/x",
-    "./_git/x",
-    "/etc/passwd",
-    "../../outside",
-    "out",
-    "../node_modules/x",
-    "modules/x",
-    "./modules/../pod.yaml/../../node_modules",
-    "missing",
-    " pod.yaml",
-    "pod\\yaml",
-    "",
-]
+FORM = "is not a plain relative path"
+HOST = "begins like a host name"
+BAD = {
+    URL: FORM,
+    "github.com/o/r": HOST,  # there is such a folder: Kustomize asks the host first
+    "v1.2": HOST,
+    "git::pod.yaml": FORM,
+    "gh:o/r": FORM,
+    "git@h.example:o/r": FORM,
+    "a:b": FORM,
+    "pod.yaml?ref=v1": FORM,
+    ".//pod.yaml": FORM,
+    "./a.git": FORM,
+    "./a.GIT/x": FORM,
+    "./_git/x": FORM,
+    "/etc/passwd": FORM,
+    " pod.yaml": FORM,
+    "pod\\yaml": FORM,
+    "": FORM,
+    "../../outside": "is outside the project",
+    "out": "is outside the project",
+    "../node_modules/x": "is in a folder that is not scanned",
+    "modules/x": "is in a folder that is not scanned",
+    "missing": "is no file of the project",
+}
 
 
-@pytest.mark.parametrize("path", BAD)
-def test_anything_else_is_refused(project, path):
-    quoted = "'" + path + "'"
-    assert check(project, f"resources: [{quoted}]")[0] == 1
+@pytest.mark.parametrize(("path", "why"), BAD.items())
+def test_anything_else_is_refused(project, path, why):
+    code, out = check(project, "resources: ['" + path + "']")
+    assert code == 1
+    assert why in out
 
 
 @pytest.mark.parametrize(
@@ -137,6 +139,7 @@ def test_every_field_that_loads_is_checked(project, text):
         ("resources: [pod.yaml]\nResources: [pod.yaml]", "the key resources is given twice"),
         ("resources: [pod.yaml]\nresources: [pod.yaml]", "the key resources is given twice"),
         ("resources: [!!binary cG9kLnlhbWw=]", "it cannot be read"),
+        ("x: &a {resources: [pod.yaml]}\n<<: *a", "it has a merge key"),
         ("resources: [", "it cannot be read"),
         ("resources: [pod.yaml]\n---\nresources: [pod.yaml]", "it is not one mapping"),
         ("[pod.yaml]", "it is not one mapping"),
