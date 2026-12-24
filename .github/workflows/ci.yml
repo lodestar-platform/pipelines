@@ -67,11 +67,37 @@ jobs:
       - run: make tools
       - run: make python-check
 
+  pins:
+    name: Pins against the vendors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A pull request to main checks the rows it changes. A push, and a pull request to another branch, checks every
+      # row: a pull request can be moved to main later and keep this result. The read-only job token only lifts the GitHub API
+      # rate limit; it goes to api.github.com only.
+      - name: Check the pinned checksums
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          args=(--check)
+          if [[ "$BASE_REF" == main ]]; then
+            scripts/ci/retry.sh 3 5 60 git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            args+=(--base "$BASE_SHA")
+          fi
+          scripts/pins-refresh.sh "${args[@]}"
+
   # The single required check: it fails unless every job above succeeded (a skipped or cancelled job fails it).
   ci-ok:
     name: CI OK
     if: always()
-    needs: [workflows, secrets, scripts, python]
+    needs: [workflows, secrets, scripts, python, pins]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

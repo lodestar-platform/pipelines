@@ -8,8 +8,9 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 
 | Path | What it is |
 |---|---|
-| `.github/workflows/` | CI, PR title, Scorecard and release-please of this repository |
+| `.github/workflows/` | CI, PR title, Scorecard, the weekly pin check and release-please of this repository |
 | `scripts/check_workflows.py` | the rules below |
+| `scripts/pins-refresh.sh`, `scripts/pins_refresh.py` | the pinned checksums against the vendors (below) |
 | `scripts/ci-ok.sh` | this repository's final check: every job must have succeeded |
 | `scripts/ci/` | the gate scripts that run in a project's folder (below) |
 | `.github/scripts/`, `scripts/release/`, `infra/security/local/` | the image manifest reader, the chart push and the base image check (below) |
@@ -67,6 +68,68 @@ Paths are relative to `PROJECT_ROOT`. A `..._SET` value is one `helm --set` list
 A render, a manifest or a bootstrap output without any resource fails.
 
 `scripts/lib/` holds what the scripts source.
+
+## Which jobs a pull request starts, nested actions and pins
+
+These work on the project in `PROJECT_ROOT` (default: the current folder) too.
+
+| Script | What it decides | Arguments | Environment (default) | Exit codes | Tool |
+|---|---|---|---|---|---|
+| `scripts/ci/changes.sh` | a `name=true` or `name=false` line for each name of the project's `.github/changes.yml`, from the changed paths (below). `PROJECT_ROOT` is the top folder of its repository | `BASE HEAD`, or `--all` | `PROJECT_ROOT` | 0 done; 1 git, the filter file or a pattern; 2 misuse or no commit; 127 missing tool | git, grep, jq, the pinned yq |
+| `scripts/ci/nested-actions-check.sh` | every action that a pinned action calls, at any depth, is in the caller's allow-list. No script of the project runs | none | `PROJECT_ROOT`, `ALLOWED_ACTIONS_FILE` (required), `GITHUB_TOKEN` (optional, to raw.githubusercontent.com only; no redirect is followed) | 0 covered; 1 not listed, empty list, unreadable or a failed fetch; 2 misuse; 127 missing tool | the pinned yq, curl |
+| `scripts/pins-refresh.sh` | the recorded checksums and versions match the vendors (below) | `[--check] [--base REF] [name...]` | `PROJECT_ROOT`, the settings below, `GITHUB_TOKEN` (api.github.com only) | 0 match; 1 a difference, an error or no pin at all; 2 misuse; 127 missing tool | python3 3.11+, uv to rewrite a lock |
+
+### The filter file of `changes.sh`
+
+```yaml
+backend:
+  patterns: ['^(src/|tests/)']
+docs:
+  on_delete: true            # also when any file is deleted or renamed
+  patterns:
+    - '^docs/'
+    - '\.md$'
+```
+
+A name is `[a-z][a-z0-9_]*`. A pattern is a `grep -E` pattern, matched against each changed path as a whole (a newline in
+a name does not split it). A moved file counts with both names. The file is read from `BASE`. A diff that touches it,
+or a `BASE` without it, answers true for every name of `HEAD`'s file and of `BASE`'s.
+
+A pull request can be moved to another base branch, and it keeps the results of its jobs. Pass the base commit only for
+a pull request to `main` and use `--all` for another base, or run the workflow on `edited` too.
+
+### The allow-list of `nested-actions-check.sh`
+
+One pattern a line, as in the repository's Actions settings. An action is allowed only by its own line
+`OWNER/REPO[/PATH]@*`; other forms allow nothing. A link under `.github/workflows` or `.github/actions` is refused.
+A step's `uses: ./PATH` is followed wherever the folder is; it needs an `action.yml` or `action.yaml`, behind no link and
+inside the project.
+
+### The settings of `pins-refresh.sh`
+
+| Setting (default) | What is checked |
+|---|---|
+| `PINS` (`tools/pins.tsv`) | each row's sha256 against its vendor; the source of each name is `SOURCES` in the script |
+| `SECURITY_CONFIG` (`infra/security/config.yaml`) | each scanner release still has a checksum; a `tools_pip` version equals its lock's |
+| `REQS` (`tools/requirements`) | every hash of every lock is on PyPI, and its file is 7 days old |
+| `MISE_TOML`, `MISE_LOCK` (`mise.toml`, `mise.lock`) | the lock follows the config, from the right origin; `github:` tools against the vendor's file |
+| `CRD_SOURCES` (`charts/app/ci/crds/sources.tsv`) | the sha256 of each CRD file |
+| `PNPM_DOCKERFILE`, `PNPM_DOCKERFILE_ASTRO` (`Dockerfile.frontend`, `Dockerfile.frontend-astro`) | the image's pnpm follows mise and the release |
+
+A default that is not there is printed as `not checked`. A setting that names nothing, a link or a path outside the
+project is an error. A url must be exactly the vendor's address for the row's version (`SOURCES`; for the CRD files
+`CRD_SOURCE_URLS`, which binds each name to a repository), or the run stops before any request. `mise.lock` holds one
+entry for each tool and every platform table in it is checked; `linux-x64` must be in `lockfile_platforms`. A package is
+in a requirements lock once. `--check` writes nothing and runs nothing of the project; without it a lagging
+`mise.lock` is rewritten by the project's `scripts/tools.sh mise lock`.
+`mise.toml` may hold only the settings and options the check knows: a setting such as `url_replacements` would send
+every download to another server. A new one is first added to `CONFIG_SETTINGS` or `CONFIG_OPTIONS` in `pins_refresh.py`.
+
+Not every download has a vendor checksum: Kubescape's framework files, the spec and the CRD files have no vendor checksum and are hashed
+on download; `squawk` publishes none, so its lock holds the digest GitHub computes; `uv` verifies Python itself.
+
+This repository checks its own pins: CI's `pins` job for the rows a pull request to `main` changes, every row on a push
+to `main`, for a pull request to another branch and once a week (`.github/workflows/pins.yml`).
 
 ## The image and release scripts
 

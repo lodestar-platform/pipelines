@@ -2,6 +2,7 @@
 # Install the pinned toolchain into ./.tools (never system-wide, never through a piped installer).
 #
 # Usage: scripts/tools.sh [--dry-run] install|checkov|guarddog|kubescape
+#        scripts/tools.sh mise ARG...   (the pinned mise, with the settings below; pins-refresh.sh runs `mise lock`)
 #
 # install:
 # 1. mise, from tools/pins.tsv: downloaded, then checked against its sha256.
@@ -57,7 +58,7 @@ if [[ "${1:-}" == --dry-run ]]; then
   shift
 fi
 case "$#:${1:-}" in
-  1:install | 1:checkov | 1:guarddog | 1:kubescape) ;;
+  1:install | 1:checkov | 1:guarddog | 1:kubescape | *:mise) ;;
   *)
     echo "usage: tools.sh [--dry-run] install|checkov|guarddog|kubescape" >&2
     exit 2
@@ -174,7 +175,10 @@ install_python() { # VENV REQUIREMENTS
     -r "${REPO_ROOT}/$2"
 }
 
-if [[ "$1" == install ]]; then
+if [[ "$1" == mise ]]; then
+  [[ "${dry_run}" == true ]] || mise_run "${@:2}"
+  exit
+elif [[ "$1" == install ]]; then
   install_mise
   install_tools
   install_python "${TOOLS_DIR}/venv" tools/requirements/dev.txt
