@@ -81,6 +81,7 @@ sql() {
   mkdir "${BATS_TEST_TMPDIR}/bin"
   for t in bash dirname date cat rm mkdir mktemp; do ln -s "$(command -v "${t}")" "${BATS_TEST_TMPDIR}/bin/${t}"; done
   PATH="${BATS_TEST_TMPDIR}/bin" run -127 bash "${FR}/scripts/ci/squawk.sh" "${FIX}/squawk-clean.sql"
+  [[ "${output}" == *"missing tool(s): squawk; run make tools"* ]]
 }
 
 @test "rendered: two clean ranges pass" {

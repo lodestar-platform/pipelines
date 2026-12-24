@@ -11,7 +11,11 @@ load lib/stubs
 
 setup() {
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
-  SCRIPT="${REPO_ROOT}/scripts/ci/hadolint.sh"
+  # A copy without .tools: the pinned hadolint would win over the stand-in.
+  mkdir -p "${BATS_TEST_TMPDIR}/root/scripts/ci" "${BATS_TEST_TMPDIR}/root/scripts/lib"
+  cp "${REPO_ROOT}/scripts/ci/hadolint.sh" "${BATS_TEST_TMPDIR}/root/scripts/ci/"
+  cp "${REPO_ROOT}/scripts/lib/common.sh" "${BATS_TEST_TMPDIR}/root/scripts/lib/"
+  SCRIPT="${BATS_TEST_TMPDIR}/root/scripts/ci/hadolint.sh"
   stubs_init
   stub hadolint 'exit "${STUB_HADOLINT_RC:-0}"'
   export GIT_CEILING_DIRECTORIES="${BATS_TEST_TMPDIR}"

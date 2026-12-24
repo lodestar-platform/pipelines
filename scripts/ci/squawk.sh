@@ -56,7 +56,7 @@ if [[ ! -d "${PROJECT_ROOT}" ]]; then
   exit 2
 fi
 project="$(CDPATH='' cd -- "${PROJECT_ROOT}" && pwd)"
-export PATH="${project}/.venv/bin:${own}/.tools/bin:${PATH}"
+export PATH="${own}/.tools/bin:${project}/.venv/bin:${PATH}" # the pinned squawk first; python is the venv's
 legacy="${SQUAWK_LEGACY_REVISION:-0001}"
 legacy_exclude="${SQUAWK_LEGACY_EXCLUDE:-prefer-text-field}"
 need_tool squawk

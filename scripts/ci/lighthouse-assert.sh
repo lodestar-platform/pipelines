@@ -47,6 +47,7 @@ config="${1:-lighthouserc.json}"
 results=.lighthouseci/assertion-results.json
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
+export PATH="${own}/.tools/bin:${PATH}"
 need_tool jq pnpm
 if ! compgen -G '.lighthouseci/lhr-*.json' >/dev/null; then
   echo "lighthouse-assert: no .lighthouseci/lhr-*.json report: lhci collect did not run or wrote nothing: a tool error" >&2

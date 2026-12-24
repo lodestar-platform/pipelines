@@ -41,6 +41,7 @@ def _run(  # noqa: PLR0913 - one helper, keyword options
     reports: bool = True,
     path: str | None = None,
     args: tuple[str, ...] = (),
+    script: Path = SCRIPT,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """Run the script with a fake ``pnpm``: write ``results``, then exit with ``exit_code``.
 
@@ -68,7 +69,7 @@ def _run(  # noqa: PLR0913 - one helper, keyword options
     fake.chmod(0o755)
     summary = tmp_path / "summary.md"
     result = subprocess.run(
-        ["bash", str(SCRIPT), *args],  # noqa: S607 - bash from PATH, as CI does
+        ["bash", str(script), *args],  # noqa: S607 - bash from PATH, as CI does
         cwd=work,
         capture_output=True,
         text=True,
@@ -153,7 +154,12 @@ def test_a_missing_jq_is_127(tmp_path: Path) -> None:
         found = shutil.which(name)
         assert found is not None
         (tools / name).symlink_to(found)
-    result, _ = _run(tmp_path, exit_code=0, results=[], path=str(tools))
+    # A copy without .tools, or the pinned jq would be found beside the script.
+    root = tmp_path / "root"
+    for part in ("ci", "lib"):
+        shutil.copytree(ROOT / "scripts" / part, root / "scripts" / part)
+    script = root / "scripts" / "ci" / SCRIPT.name
+    result, _ = _run(tmp_path, exit_code=0, results=[], path=str(tools), script=script)
     assert result.returncode == MISSING_TOOL_CODE
     assert "jq" in result.stderr
     assert not (tmp_path / "ran").exists()

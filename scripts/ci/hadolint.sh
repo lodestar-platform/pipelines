@@ -12,8 +12,9 @@
 set -Eeuo pipefail
 set -o errtrace
 
+own="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=/dev/null
-source "$(dirname "${BASH_SOURCE[0]}")/../lib/common.sh"
+source "${own}/scripts/lib/common.sh"
 trap 'lib_err_trap "hadolint" "${LINENO}" "${BASH_COMMAND}" "$?"' ERR
 
 usage() { sed -n '/^# Usage:/,/^# fails;/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
@@ -37,6 +38,7 @@ if [[ ! -d "${PROJECT_ROOT}" ]]; then
   echo "hadolint: PROJECT_ROOT is not a folder: ${PROJECT_ROOT}" >&2
   exit 2
 fi
+export PATH="${own}/.tools/bin:${PATH}"
 need_tool hadolint git sort mktemp
 CDPATH='' cd -- "${PROJECT_ROOT}"
 

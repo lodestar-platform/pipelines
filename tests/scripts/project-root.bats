@@ -20,6 +20,22 @@ setup() {
 
 GATES="hadolint squawk oasdiff check-secrets lighthouse-assert"
 
+# copied_root: run the gates from a copy that has its own .tools, empty until a test fills it, so a stand-in is not
+# hidden by the pinned tool.
+copied_root() {
+  COPY="${BATS_TEST_TMPDIR}/root"
+  mkdir -p "${COPY}/scripts"
+  cp -R "${REPO_ROOT}/scripts/ci" "${REPO_ROOT}/scripts/lib" "${COPY}/scripts/"
+  CI_DIR="${COPY}/scripts/ci"
+}
+
+# tool FILE WORD: a stand-in that prints WORD.
+tool() {
+  mkdir -p "$(dirname "$1")"
+  printf '%s\n' '#!/usr/bin/env bash' "echo $2" >"$1"
+  chmod +x "$1"
+}
+
 @test "a PROJECT_ROOT that is no folder is exit 2 and says so, for every gate" {
   for g in ${GATES}; do
     PROJECT_ROOT="${BATS_TEST_TMPDIR}/nope" run bash "${CI_DIR}/${g}.sh"
@@ -29,6 +45,7 @@ GATES="hadolint squawk oasdiff check-secrets lighthouse-assert"
 }
 
 @test "hadolint: lints the project's Dockerfiles, with its verdict" {
+  copied_root
   stubs_init
   stub hadolint 'grep -q latest "$@" && exit 1; exit 0'
   git -C "${P}" init -q
@@ -43,12 +60,36 @@ GATES="hadolint squawk oasdiff check-secrets lighthouse-assert"
 }
 
 @test "hadolint: a project with no tracked Dockerfile fails" {
+  copied_root
   stubs_init
   stub hadolint
   git -C "${P}" init -q
   run bash "${CI_DIR}/hadolint.sh"
   [ "${status}" -eq 1 ]
   [[ "${output}" == *"no tracked Dockerfiles"* ]]
+}
+
+@test "hadolint: the pinned tool wins over the project's and the PATH's" {
+  copied_root
+  git -C "${P}" init -q
+  echo "FROM scratch" >"${P}/Dockerfile"
+  git -C "${P}" add Dockerfile
+  tool "${COPY}/.tools/bin/hadolint" pinned-hadolint
+  tool "${P}/.venv/bin/hadolint" other-hadolint
+  PATH="${P}/.venv/bin:${PATH}" run bash "${CI_DIR}/hadolint.sh"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"pinned-hadolint"* ]]
+  [[ "${output}" != *"other-hadolint"* ]]
+}
+
+@test "squawk: the pinned tool wins over the project's venv and the PATH's" {
+  copied_root
+  echo 'pg_version = "16"' >"${P}/.squawk.toml"
+  tool "${COPY}/.tools/bin/squawk" pinned-squawk
+  tool "${P}/.venv/bin/squawk" other-squawk
+  PATH="${P}/.venv/bin:${PATH}" run bash "${CI_DIR}/squawk.sh" "${BATS_TEST_DIRNAME}/fixtures/squawk-clean.sql"
+  [ "${status}" -eq 0 ]
+  [ "${output}" = "pinned-squawk" ]
 }
 
 @test "check-secrets: reads the secrets of the project, not of the current folder" {
@@ -105,6 +146,7 @@ PY
 }
 
 @test "squawk: the legacy range's excluded rule is a setting" {
+  copied_root
   render_stub
   printf '%s\n' '#!/usr/bin/env bash' 'echo "$*"' >"${P}/.venv/bin/squawk"
   chmod +x "${P}/.venv/bin/squawk"

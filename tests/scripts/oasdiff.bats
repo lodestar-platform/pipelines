@@ -198,6 +198,7 @@ merge_with() {
   cp "${REPO_ROOT}/scripts/lib/common.sh" "${BATS_TEST_TMPDIR}/root/scripts/lib/common.sh"
   for t in bash dirname date jq git cat rm mkdir mktemp; do ln -s "$(command -v "${t}")" "${BATS_TEST_TMPDIR}/bin/${t}"; done
   PATH="${BATS_TEST_TMPDIR}/bin" run -127 bash "${BATS_TEST_TMPDIR}/root/scripts/ci/oasdiff.sh" "${FIX}/openapi-base.json" "${FIX}/openapi-base.json"
+  [[ "${output}" == *"missing tool(s): oasdiff; run make tools"* ]]
 }
 
 @test "pull request: a snapshot path with a leading ./ still finds the breaking change" {
