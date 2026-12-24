@@ -61,7 +61,7 @@ def project(tmp_path):
     return repo
 
 
-def run(repo, tmp_path, event="pull_request", base="", ref="main", code=0):
+def run(repo, tmp_path, event="pull_request", base="", ref="main", code=0, merged="false", at=None):
     out, summary = tmp_path / "out", tmp_path / "summary"
     out.write_text("")
     env = {
@@ -69,6 +69,8 @@ def run(repo, tmp_path, event="pull_request", base="", ref="main", code=0):
         "EVENT_NAME": event,
         "BASE_SHA": base,
         "BASE_REF": ref,
+        "REF": at or "refs/heads/main",
+        "MERGED": merged,
         "DEFAULT_BRANCH": "main",
         "GITHUB_OUTPUT": str(out),
         "GITHUB_STEP_SUMMARY": str(summary),
@@ -114,8 +116,15 @@ def test_main_runs_everything(project, tmp_path):
     assert off(plan) == {}
 
 
+def origin_main(repo, sha):
+    git(repo, "update-ref", "refs/remotes/origin/main", sha)
+
+
 def test_a_pull_request_to_another_branch_runs_everything(project, tmp_path):
-    plan, changes = pr(project, tmp_path, BASE, {"docs/a.md": "x\n"}, ref="release")
+    base = commit(project, BASE)
+    origin_main(project, base)
+    commit(project, {"docs/a.md": "x\n"})
+    plan, changes = run(project, tmp_path, base=base, ref="release")
     assert changes == {"backend": True, "docs": True} and off(plan) == {}
 
 
@@ -216,3 +225,57 @@ def test_a_missing_base_commit_is_fetched_by_sha(project, tmp_path):
     subprocess.run(["git", "clone", "-q", "--depth=1", f"file://{project}", str(clone)], check=True)
     plan, _ = run(clone, tmp_path, base=base)
     assert off(plan)["lint"] == "paths-unchanged"
+
+
+@pytest.mark.parametrize("weak", ["profile: lite\n", None])
+def test_a_pull_request_to_another_branch_meets_the_default_branchs_bar(project, tmp_path, weak):
+    origin_main(project, commit(project, {**BASE, "project.yaml": "profile: production\n"}))
+    base = commit(project, {"project.yaml": weak})
+    commit(project, {"project.yaml": "profile: lite\n", "src/a.py": "2\n"})
+    plan, _ = run(project, tmp_path, base=base, ref="release")
+    assert plan["profile"] == "production"
+    assert plan["gates"]["kind"]["mode"] == "required"
+    assert "from the default branch" in plan["gates"]["kind"]["reason"]
+
+
+def test_a_pull_request_to_a_stricter_branch_meets_that_bar_too(project, tmp_path):
+    origin_main(project, commit(project, {**BASE, "project.yaml": "profile: lite\n"}))
+    base = commit(project, {"project.yaml": "profile: production\n"})
+    commit(project, {"project.yaml": "profile: lite\n"})
+    plan, _ = run(project, tmp_path, base=base, ref="release")
+    assert plan["profile"] == "production" and plan["gates"]["kind"]["mode"] == "required"
+
+
+def test_without_the_default_branch_another_base_is_refused(project, tmp_path):
+    base = commit(project, BASE)
+    run(project, tmp_path, base=base, ref="release", code=2)
+
+
+@pytest.mark.parametrize("merged", ["true", "", "null"])
+def test_only_an_unmerged_pull_request_is_planned(project, tmp_path, merged):
+    base = commit(project, BASE)
+    assert "merged" in run(project, tmp_path, base=base, merged=merged, code=2).stderr
+
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+@pytest.mark.parametrize("at", ["refs/heads/feature", "refs/pull/1/merge", "main", "refs/heads/"])
+def test_a_run_for_main_on_another_ref_is_refused(project, tmp_path, event, at):
+    origin_main(project, commit(project, BASE))
+    run(project, tmp_path, event=event, at=at, code=2)
+
+
+def test_a_tag_is_planned_only_when_its_commit_is_on_the_default_branch(project, tmp_path):
+    origin_main(project, commit(project, BASE))
+    plan, _ = run(project, tmp_path, event="push", at="refs/tags/v1.0.0")
+    assert plan["context"] == "main"
+    commit(project, {"project.yaml": "profile: lite\n"})
+    run(project, tmp_path, event="workflow_dispatch", at="refs/tags/x", code=2)
+
+
+def test_a_base_file_that_is_no_text_counts_as_broken(project, tmp_path):
+    commit(project, BASE)
+    (project / "project.yaml").write_bytes(b"name: \xff\n")
+    base = commit(project, {})
+    commit(project, {"project.yaml": "name: x\n"})
+    plan, _ = run(project, tmp_path, base=base)
+    assert plan["profile"] == "production"

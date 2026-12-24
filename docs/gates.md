@@ -143,6 +143,10 @@ file, main is only ever described by `--base-absent`.
 **`--context`, the base files, `--base-absent` and `--not-applicable` never come from a project or from a
 caller's input.** The shared workflow sets them from what it sees itself.
 
+**What this repository cannot stop:** the project's own `ci` workflow is a file of the pull request too. It could
+lower `coverage-floor`, or put a job of its own named `ci / CI OK` in the place of the call. Let a person review every
+change under `.github/workflows/`, with a CODEOWNERS rule or a required workflow of the organization.
+
 Each side is worked out alone, its profile first and then its overrides. For each gate and setting the
 stricter one wins. So a lower profile or a relaxing override takes effect after it is merged, and a stricter
 one at once.

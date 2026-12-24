@@ -12,7 +12,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 ACTIONS = ROOT / ".github" / "actions"
-CALLED = {"backend": "reusable-backend.yml", "pr-title": "reusable-pr-title.yml"}
 SETTINGS = {
     "python-version": "3.13",
     "python-versions": '["3.12", "3.13"]',
@@ -30,6 +29,8 @@ def load(name: str) -> dict:
 
 
 CI = load("reusable-ci.yml")
+# Every job that calls a workflow, so that no new call escapes the tests below.
+CALLED = {name: Path(job["uses"]).name for name, job in CI["jobs"].items() if "uses" in job}
 BACKEND = load("reusable-backend.yml")
 
 
@@ -199,6 +200,17 @@ def test_the_example_caller_grants_exactly_what_the_called_jobs_ask_for():
     assert {"opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"} <= set(
         caller["on"]["pull_request"]["types"]
     )
+
+
+def test_a_merged_pull_requests_event_cannot_cancel_the_run_of_main():
+    group = example()["concurrency"]["group"]
+    assert group == "ci-${{ github.event.pull_request.number || github.ref }}"
+
+
+def test_the_plan_reads_the_event_from_github():
+    env = next(s for s in action("plan-gates") if s.get("id") == "plan")["env"]
+    assert env["REF"] == "${{ github.ref }}"
+    assert env["MERGED"] == "${{ github.event.pull_request.merged }}"
 
 
 def action(name: str) -> list:

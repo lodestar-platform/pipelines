@@ -37,7 +37,7 @@ on:
     branches: [main]
 permissions: {}
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   ci:
@@ -67,6 +67,13 @@ Settings, under `with:` of the `uses:` job. None switches a gate off; a wrong va
 | `advisory-python-versions` | `["3.14"]` | a JSON list: unit tests that only warn; may be `[]` |
 | `unit-tools` | `helm4 helm-unittest yq jq node promtool crd-sources` | what the unit tests need, installed by the project's `scripts/tools.sh` |
 | `coverage-floor` | `85` | 1 to 100; the project's own `fail_under` holds too |
+
+Group the runs by the pull request's number, as above: after a merge `github.ref` of a pull request's event is the
+default branch, and an edited title would cancel the run of main.
+
+A run that is not a pull request's is planned only for the default branch, or for a tag whose commit is on it: a check
+counts for its commit, so a manual run on another branch could otherwise stand in for the pull request's. For the same
+reason a pull request to another branch has to meet the default branch's bar too, and one that is merged is refused.
 
 The planning job takes the base commit of a pull request from GitHub and fetches it when the checkout lacks it.
 It sets `paths-unchanged` for the backend's gates only on a pull request to the default branch whose

@@ -3,6 +3,8 @@
 
 Usage: plan_run.py, with
   EVENT_NAME       pull_request; push, schedule and workflow_dispatch plan for main
+  REF              github.ref of those three: the default branch, or a tag of a commit that is on it
+  MERGED           whether the pull request is merged; only `false` is planned
   BASE_SHA         the pull request's base commit (fetched from origin when it is not here)
   BASE_REF         the pull request's base branch
   DEFAULT_BRANCH   the repository's default branch
@@ -25,7 +27,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from gate_planner import clean
+from gate_planner import MODES, PROFILES, clean, stricter_settings
 
 OWN = Path(__file__).resolve().parents[1]
 PROJECT = "project.yaml"
@@ -67,12 +69,55 @@ def fetched(sha: str) -> str:
     return sha
 
 
+def default_tip(default: str) -> str:
+    """The newest commit of the default branch, from the checkout (which holds every branch)."""
+    if not default:
+        raise Refused("DEFAULT_BRANCH is empty")
+    ref = f"refs/remotes/origin/{default}^{{commit}}"
+    return command("git", "rev-parse", "--verify", "--quiet", "--end-of-options", ref).strip()
+
+
+def on_default_branch(ref: str, default: str) -> None:
+    """Refuse any other ref: the result would count for a pull request's commit too."""
+    if default and ref == f"refs/heads/{default}":
+        return
+    if not ref.startswith("refs/tags/"):
+        raise Refused(f"{ref!r} is neither the default branch nor a tag")
+    there = ["git", "merge-base", "--is-ancestor", "HEAD", default_tip(default)]
+    if subprocess.run(there, check=False).returncode != 0:
+        raise Refused(f"the commit of {ref!r} is not on the default branch")
+
+
+def both(one: dict, two: dict) -> dict:
+    """The stricter of two plans, gate by gate."""
+    gates = {}
+    for gate, mine in one["gates"].items():
+        other = two["gates"][gate]
+        weaker = MODES.index(mine["mode"]) < MODES.index(other["mode"])
+        reason = f"from the default branch: {other['reason']}"
+        gates[gate] = {**other, "reason": reason} if weaker else mine
+    more = [item for item in two["overrides"] if item not in one["overrides"]]
+    return {
+        **one,
+        "profile": max(one["profile"], two["profile"], key=PROFILES.index),
+        "gates": gates,
+        "settings": stricter_settings(one["settings"], two["settings"]),
+        "overrides": one["overrides"] + more,
+        "notes": one["notes"] + [note for note in two["notes"] if note not in one["notes"]],
+    }
+
+
 def base_file(commit: str, name: str, folder: Path, absent: str | None, broken: str) -> Path | None:
     """The base's copy of a file. A link or an empty file counts as broken, never as absent."""
     mode, text = entry(commit, name), absent
     if mode:
-        text = command("git", "cat-file", "blob", f"{commit}:{name}") if mode[:3] == "100" else ""
-        text = text or broken
+        try:
+            blob = (
+                command("git", "cat-file", "blob", f"{commit}:{name}") if mode[:3] == "100" else ""
+            )
+        except UnicodeDecodeError:
+            blob = ""
+        text = blob or broken
     if text is None:
         return None
     path = folder / Path(name).name
@@ -97,19 +142,9 @@ def changed_parts(base: str | None, filtered: bool) -> dict[str, bool]:
     return {name: value == "true" for name, _, value in (li.partition("=") for li in out.split())}
 
 
-def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
-    event = os.environ.get("EVENT_NAME", "")
-    pull_request = event == "pull_request"
-    if not pull_request and event not in ("push", "schedule", "workflow_dispatch"):
-        raise Refused(f"no plan for the event {event!r}")
-    base = fetched(os.environ.get("BASE_SHA", "")) if pull_request else None
-    default = os.environ.get("DEFAULT_BRANCH", "")
-    # A pull request can move to another base branch and keep its results: filter only towards main.
-    filtered = bool(default) and os.environ.get("BASE_REF", "") == default
-    changes = changed_parts(base, filtered)
-
-    context = "pull_request" if pull_request else "main"
-    argv = ["--context", context, "--project", head_file(PROJECT)]
+def planned(folder: Path, base: str | None, off: dict[str, str]) -> dict:
+    """The plan of gate_planner.py for the checkout, on a pull request against one base commit."""
+    argv = ["--context", "pull_request" if base else "main", "--project", head_file(PROJECT)]
     if os.path.lexists(OVERRIDES):
         argv += ["--overrides", head_file(OVERRIDES)]
     if base:
@@ -117,6 +152,27 @@ def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
         argv += ["--base-project", str(project)] if project else ["--base-absent"]
         overrides = base_file(base, OVERRIDES, folder, "[]\n", "{}\n")
         argv += ["--base-overrides", str(overrides)]
+    for gate, reason in off.items():
+        argv += ["--not-applicable", f"{gate}={reason}"]
+    argv += ["--today", datetime.now(UTC).date().isoformat()]
+    return json.loads(command(sys.executable, str(OWN / "scripts/gate_planner.py"), "plan", *argv))
+
+
+def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
+    event = os.environ.get("EVENT_NAME", "")
+    pull_request = event == "pull_request"
+    if not pull_request and event not in ("push", "schedule", "workflow_dispatch"):
+        raise Refused(f"no plan for the event {event!r}")
+    default = os.environ.get("DEFAULT_BRANCH", "")
+    # An event of a merged pull request checks out the base branch, but reports on the old head.
+    if pull_request and os.environ.get("MERGED", "") != "false":
+        raise Refused("the pull request is merged")
+    if not pull_request:
+        on_default_branch(os.environ.get("REF", ""), default)
+    base = fetched(os.environ.get("BASE_SHA", "")) if pull_request else None
+    # A pull request can move to another base branch and keep its results: filter only towards main.
+    filtered = bool(default) and os.environ.get("BASE_REF", "") == default
+    changes = changed_parts(base, filtered)
 
     off = {}
     if pull_request and filtered:
@@ -125,13 +181,15 @@ def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
             for gate, parts in NEEDS_PARTS.items()
             if all(changes.get(part) is False for part in parts)
         }
-    if not os.path.lexists(DATABASE) and not (base and entry(base, DATABASE)):
+    # Towards another branch the default branch's bar holds too, for the same reason.
+    bases = [base] if filtered or not base else [base, default_tip(default)]
+    if not os.path.lexists(DATABASE) and not any(b and entry(b, DATABASE) for b in bases):
         off["migration-lint"] = "no-database"
-    for gate, reason in off.items():
-        argv += ["--not-applicable", f"{gate}={reason}"]
-    argv += ["--today", datetime.now(UTC).date().isoformat()]
-    plan = command(sys.executable, str(OWN / "scripts/gate_planner.py"), "plan", *argv)
-    return plan.strip(), changes
+    plan = planned(folder, bases[0], off)
+    if len(bases) > 1:
+        plan = both(plan, planned(folder, bases[1], off))
+    # The runner reads "##[" anywhere in a log line; escaped, the JSON means the same.
+    return json.dumps(plan, sort_keys=True).replace("#[", "#\\u005b"), changes
 
 
 def main() -> int:
