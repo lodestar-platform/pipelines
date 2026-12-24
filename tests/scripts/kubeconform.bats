@@ -352,3 +352,13 @@ nosha() {
   run ! stub_called "monitoring."
   run ! stub_called "waf."
 }
+
+@test "a link that leads out of the chart is refused before any render; one inside it is not" {
+  ln -s values.yaml "${P}/charts/app/inside"
+  run -0 bash "${SCRIPT}"
+  : >"${STUB_LOG}"
+  ln -s /proc/self/environ "${P}/charts/app/leak"
+  run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"a link leads out of the chart"*"leak"* ]]
+  run ! stub_called "helm"
+}

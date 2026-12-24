@@ -40,6 +40,8 @@ own="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=/dev/null
 source "${own}/scripts/lib/common.sh"
 # shellcheck source=/dev/null
+source "${own}/scripts/lib/chart.sh"
+# shellcheck source=/dev/null
 source "${own}/scripts/lib/sha256.sh"
 trap 'lib_err_trap "kubeconform" "${LINENO}" "${BASH_COMMAND}" "$?"' ERR
 
@@ -92,6 +94,8 @@ SPEC="${TOOLS_DIR}/opt/k8s-openapi-${KUBERNETES_VERSION}/k8s-openapi"
 [[ -f "${SPEC}" ]] || die "kubeconform: ${SPEC} is missing: run make tools"
 [[ "$(sha256::hash "${SPEC}")" == "${SPEC_SHA:-}" ]] || die "kubeconform: ${SPEC} does not match its pin; reinstall it"
 need_tool helm kubeconform yq python3
+link="$(chart::link_out "${CHART}")"
+[[ -z "${link}" ]] || die "kubeconform: a link leads out of the chart, and Helm would read what it leads to: ${link#"${PROJECT_ROOT}"/}"
 
 # The Kubernetes schemas, generated once per spec and generator (the stamp holds both hashes).
 SCHEMAS="${TOOLS_DIR}/k8s-schemas"
