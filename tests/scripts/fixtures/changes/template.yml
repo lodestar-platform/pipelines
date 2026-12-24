@@ -1,0 +1,29 @@
+# The template's filters, as its own changes.sh had them: the answers must stay the same.
+backend:
+  patterns:
+    - '^(project\.yaml$|src/|tests/|alembic|pyproject\.toml|uv\.lock|Makefile|frontend-nextjs/lib/api/|frontend-astro/src/lib/api/|frontend-astro/scripts/server-config\.mjs$|frontend-astro/server/|(frontend-nextjs|frontend-astro|docs-site)/(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$|\.github/|scripts/|infra/|tools/|deploy/|wiki/|\.devcontainer/|mise\.(toml|lock)$|renovate\.json5$|\.pr_agent\.toml$|lychee\.toml$|release-please-config\.json$|\.release-please-manifest\.json$|docker-compose\.yml$|run[-_]backend\.sh$|Dockerfile\.|\.dockerignore$|\.gitignore$|\.gitleaksignore$|\.env\.example$|\.pre-commit-config\.yaml$|(README|CHANGELOG|CONTRIBUTING|CONVENTIONS|SECURITY|CODE_OF_CONDUCT)\.md$|LICENSE$|charts/|agent/skills/|docs-site/(site\.json$|src/content/)|frontend-nextjs/(\.node-version$|\.nvmrc$|static-paths\.ts$|lighthouserc\.json$|playwright\.config\.ts$|vitest(\.[a-z]+)?\.config\.ts$|e2e/a11y\.spec\.ts$))'
+frontend:
+  patterns:
+    - '^(frontend-nextjs/|Makefile|mise\.(toml|lock)$|\.github/|scripts/|tools/)'
+frontend_astro:
+  patterns:
+    - '^(frontend-astro/|Dockerfile\.frontend-astro$|tests/contracts/frontend\.yaml$|tests/utils/wait_for_service\.py$|Makefile|mise\.(toml|lock)$|\.github/|scripts/|tools/)'
+pins:
+  patterns:
+    - '^(tools/pins\.tsv|mise\.(toml|lock)$|tools/requirements/|infra/security/config\.yaml|charts/[^/]+/ci/crds/sources\.tsv|scripts/pins[-_]refresh\.|Dockerfile\.frontend(-astro)?$|\.github/(workflows|actions)/|scripts/github-settings\.sh$|scripts/ci/nested-actions-check\.sh$)'
+images:
+  patterns:
+    - '^(Dockerfile\.|\.dockerignore|src/|pyproject\.toml|uv\.lock|alembic\.ini|README\.md|LICENSE|VERSION|frontend-nextjs/|frontend-astro/|tests/contracts/frontend\.yaml$|mise\.(toml|lock)$|\.github/|scripts/|tools/)'
+kind:
+  patterns:
+    - '^(project\.yaml$|Dockerfile\.|\.dockerignore|src/|pyproject\.toml|uv\.lock|alembic\.ini|README\.md|LICENSE|VERSION|frontend-nextjs/|frontend-astro/|tests/contracts/frontend\.yaml$|charts/|infra/k8s/|deploy/policies/|tests/(k8s|live|utils)/|tests/conftest\.py$|\.github/|scripts/|tools/|mise\.(toml|lock)$|Makefile)'
+docs:
+  on_delete: true
+  patterns:
+    - '^(docs-site/|tools/pins\.tsv|mise\.(toml|lock)$|\.github/|scripts/)|\.md$'
+renovate:
+  patterns:
+    - '^(renovate\.json5|scripts/renovate-local\.sh|tests/scripts/renovate-local\.bats)$'
+loop:
+  patterns:
+    - '^(project\.yaml$|scripts/|charts/|Makefile$|Dockerfile\.(backend|frontend)$|tools/kind-nodes|wiki/local-development-minikube\.md$|tests/scripts/local-loop-check\.bats$|\.github/workflows/(reusable-local-loop|local-loop-weekly)\.yml$)'
