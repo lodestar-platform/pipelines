@@ -65,15 +65,19 @@ The floor gates are required wherever they run, in every profile. No profile, ov
 | `sbom` | off | required | off | required | off | required |
 | `vulnerability` | off | off | off | required | off | required |
 | `licences` | off | off | off | advisory | off | required |
-| `dast` | off | off | off | advisory | off | required |
+| `dast` | off | off | advisory | advisory | advisory | required |
 | `advisory-scanners` | advisory | advisory | advisory | advisory | advisory | advisory |
 | `docs` | off | off | required | required | required | required |
 | `scorecard` | off | off | off | advisory | off | required |
 | `pr-title` | advisory | off | required | off | required | off |
 | `ai-review` | off | off | advisory | off | advisory | off |
 
-`sbom`, `vulnerability`, `licences`, `dast`, `signed-images` and `scorecard` run on main only.
-`dependency-review`, `pr-title` and `ai-review` run on pull requests only.
+`sbom`, `vulnerability`, `licences`, `signed-images` and `scorecard` run on main only.
+`dependency-review`, `pr-title` and `ai-review` run on pull requests only. `ai-review` is never more than
+advisory.
+
+The design puts DAST on main with the other supply-chain gates; here it also runs, advisory, on a pull request
+in `standard` and `production`, against the kind cluster, as the template does today.
 
 | Setting | lite | standard | production |
 |---|---|---|---|
@@ -129,9 +133,15 @@ It prints one line of JSON: `profile`, `context`, `gates` (each with `mode` and 
 
 **A pull request cannot lower its own bar.** On a pull request the planner needs what main holds:
 
-- `--base-project` and `--base-overrides`. Where main has no override file, pass a file that holds `[]`.
-- `--base-absent` where main has no `project.yaml`. Main then runs `standard`, so that is the base.
-  `--base-overrides` may still be given.
+- `--base-overrides`, always. Where main has no override file, pass a file that holds `[]`.
+- `--base-project`, or `--base-absent` where main has no `project.yaml`. Main then runs `standard`, so that is
+  the base, and a note says so.
+
+A base file that is missing, empty or not a regular file is a wiring error and ends the run. Without a project
+file, main is only ever described by `--base-absent`.
+
+**`--context`, the base files, `--base-absent` and `--not-applicable` never come from a project or from a
+caller's input.** The shared workflow sets them from what it sees itself.
 
 Each side is worked out alone, its profile first and then its overrides. For each gate and setting the
 stricter one wins. So a lower profile or a relaxing override takes effect after it is merged, and a stricter
@@ -148,10 +158,18 @@ Each case is named in `notes`. **An expired override that tightened a gate holds
 it. While it stays in the file, main's runs and pull requests that keep it fail; once a pull request removes
 it, the gate is back at the profile's mode. Renew it to keep the gate tight.
 
-**Gates that do not apply.** `--not-applicable GATE=REASON` turns a gate off. The reasons are `no-backend`,
-`no-database`, `no-frontend`, `no-chart`, `no-images`, `no-docs` and `paths-unchanged`. A floor gate is
-refused, except `signed-images=no-images`. The planner does not judge whether the reason fits the gate: only
-the workflow may pass this option, never the project.
+**Gates that do not apply.** `--not-applicable GATE=REASON` turns a gate off. `policy/gates.yaml` lists the
+reasons for each gate (`not_applicable`); any other pair is refused. `paths-unchanged` is for pull requests only.
+
+| Reason | Gates it may switch off |
+|---|---|
+| `no-backend` | `api-compatibility`, `integration-tests`, `dast` |
+| `no-database` | `migration-lint` |
+| `no-frontend` | `accessibility`, `lighthouse` |
+| `no-chart` | `chart`, `kind` |
+| `no-images` | `signed-images`, `container-hardening`, `live-suite`, `sbom`, `vulnerability`, `licences`, `dast` |
+| `no-docs` | `docs` |
+| `paths-unchanged` | `lint`, `unit-tests`, `container-hardening`, `shell-policy-tests`, `migration-lint`, `api-compatibility`, `accessibility`, `lighthouse`, `integration-tests`, `chart`, `kind`, `live-suite`, `iac-scan`, `dast`, `docs` |
 
 `gate_planner.py summary` turns the plan on stdin into Markdown for the run's summary. Text from the project is
 shown as code. `gate_planner.py expiring --overrides FILE --today DATE [--days 14]` lists the overrides that
@@ -169,6 +187,8 @@ final_check.py --plan plan.json --needs needs.json --jobs jobs.json
 - `needs` and the job map name the same jobs;
 - every gate in the map is in the plan, the plan holds every gate, and every gate that is not `off` has a job;
 - a job with a required gate ended in `success`;
+- every floor gate that runs in the plan's context is `required` (only `signed-images` may be off, for
+  `no-images`);
 - a skipped job has only gates that are `off`;
 - a job without gates ended in `success`.
 

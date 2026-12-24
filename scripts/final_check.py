@@ -47,6 +47,7 @@ def read_plan(path: Path) -> dict[str, str]:
         isinstance(gates, dict) and set(gates) == set(load_gates()),
         f"{path}: the plan must hold every gate of the policy and no other",
     )
+    rules = load_gates()
     for gate, cell in gates.items():
         ok = (
             isinstance(cell, dict)
@@ -55,6 +56,15 @@ def read_plan(path: Path) -> dict[str, str]:
             and cell["reason"].strip()
         )
         need(bool(ok), f"{path}: gate {gate} needs a known mode and a reason")
+        if rules[gate]["floor"] and plan["context"] in rules[gate]["runs"]:
+            no_images = gate == "signed-images" and (cell["mode"], cell["reason"]) == (
+                "off",
+                "no-images",
+            )
+            need(
+                cell["mode"] == "required" or no_images,
+                f"{path}: floor gate {gate} must be required",
+            )
     return {gate: cell["mode"] for gate, cell in gates.items()}
 
 

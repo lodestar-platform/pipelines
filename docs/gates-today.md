@@ -35,7 +35,7 @@ reason. "Verdict" compares `production` with today.
 | `sbom` | off | required | `reusable-build.yml`: `sbom`, `attest-sbom` | off / required | same |
 | `vulnerability` | off | required at `high`, fixed findings only; VEX advisory | `reusable-build.yml`: `grype`; `release.yml`: `vex`; `infra/security/grype.yaml` | off / required, `medium`, VEX | stronger |
 | `licences` | off | advisory | `release.yml`: `grant` | off / required | stronger |
-| `dast` | advisory | advisory, after the release | `reusable-kind.yml`: `kind` (ZAP steps); `dast.yml`: `dast` | off / required | **weaker on PR** (the ZAP run on kind), stronger on main |
+| `dast` | advisory | advisory, after the release | `reusable-kind.yml`: `kind` (ZAP steps); `dast.yml`: `dast` | advisory / required | same on PR, stronger on main |
 | `advisory-scanners` | advisory | advisory | `security.yml`: `pip-audit`, `advisory` (osv, guarddog) | advisory / advisory | same |
 | `docs` | required | required | `ci.yml`: `repo` (`docs-links`, `docs-shell-lint`), `docs-site` | required / required | same |
 | `scorecard` | off | advisory; threshold: not found | `scorecard.yml`: `analysis` | off / required | stronger, once there is a threshold |
@@ -44,8 +44,9 @@ reason. "Verdict" compares `production` with today.
 
 ## Checks of today that no gate names
 
-These block in the template's `CI OK` now. When the workflows move, each needs a gate or stays a job of the
-template; otherwise it disappears.
+These block in the template's `CI OK` now. They stay jobs of the template, with an empty gate list in the final
+check's job map (`[]`), so each must succeed. A skip fails too: `renovate` and `local-loop` are skipped by path
+filters today, so their callers have to run them every time.
 
 | Check | Evidence |
 |---|---|

@@ -67,7 +67,7 @@ gates:
     pull_request: {mode: "off", reason: runs on main}
     main: {mode: "off", reason: not in the lite profile}
   dast:
-    pull_request: {mode: "off", reason: runs on main}
+    pull_request: {mode: "off", reason: not in the lite profile}
     main: {mode: "off", reason: not in the lite profile}
   advisory-scanners:
     pull_request: {mode: advisory}

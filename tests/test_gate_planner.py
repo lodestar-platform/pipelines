@@ -44,7 +44,7 @@ iac-scan             AA RR RR
 sbom                 -R -R -R
 vulnerability        -- -R -R
 licences             -- -A -R
-dast                 -- -A -R
+dast                 -- AA AR
 advisory-scanners    AA AA AA
 docs                 -- RR RR
 scorecard            -- -A -R
@@ -59,7 +59,7 @@ EXPECTED = {
     for row in (line.split() for line in TABLE.strip().splitlines())
 }
 FLOOR = ["secret-scan", "workflow-hardening", "dependency-review", "signed-images"]
-ON_MAIN = ["signed-images", "sbom", "vulnerability", "licences", "dast", "scorecard"]
+ON_MAIN = ["signed-images", "sbom", "vulnerability", "licences", "scorecard"]
 ON_PULL_REQUEST = ["dependency-review", "pr-title", "ai-review"]
 ADR = "docs/decisions/0001-gate.md"
 
@@ -101,6 +101,8 @@ def run(tmp_path, capsys):
             argv += ["--overrides", write("overrides.yaml", overrides)]
         if base is not None:
             argv += ["--base-project", write("base-project.yaml", base)]
+            argv += ["--base-overrides", write("base.yaml", base_overrides or [])]
+        elif "--base-absent" in extra and "--base-overrides" not in extra:
             argv += ["--base-overrides", write("base.yaml", base_overrides or [])]
         elif context == "pull_request" and "--base-absent" not in extra:
             argv += ["--base-project", write("base-project.yaml", project)]
@@ -223,8 +225,9 @@ def cell(gate, context, value):
         cell("workflow-hardening", "main", {"mode": "off", "reason": "no"}),
         cell("dependency-review", "pull_request", {"mode": "advisory"}),
         cell("signed-images", "main", {"mode": "advisory"}),
-        cell("dast", "pull_request", {"mode": "required"}),
-        cell("dast", "pull_request", {"mode": "off", "reason": "not today"}),
+        cell("sbom", "pull_request", {"mode": "required"}),
+        cell("sbom", "pull_request", {"mode": "off", "reason": "not today"}),
+        cell("ai-review", "pull_request", {"mode": "required"}),
         cell("lint", "main", {"mode": "off"}),
         cell("lint", "main", {"mode": "off", "reason": " "}),
         cell("lint", "main", {"mode": "off", "reason": "runs on main"}),
@@ -288,8 +291,8 @@ def test_a_gate_listed_twice_is_refused(run, tmp_path, monkeypatch):
         (entry(expires="2027-02-30"), "expires"),
         (entry(expires="20270201"), "expires"),
         (entry(expires=None), "expires"),
-        (entry("dast", "pull_request", "required"), "cannot run"),
-        (entry("dast", "pull_request", "off"), "cannot run"),
+        (entry("sbom", "pull_request", "required"), "cannot run"),
+        (entry("sbom", "pull_request", "off"), "cannot run"),
         (entry("pr-title", "main", "required"), "cannot run"),
         ("lint", "entry 1"),
     ],
@@ -374,6 +377,7 @@ def test_no_base_counts_as_the_default_profile(run):
     # Without a project file, main runs the standard profile.
     plan = run("pull_request", "profile: lite\n", extra=["--base-absent"])
     assert plan["profile"] == "standard" and modes(plan, "docs") == "required"
+    assert "--base-absent" in plan["notes"][0]
 
 
 def test_no_base_project_still_keeps_what_the_base_overrides_tighten(run, tmp_path):
@@ -389,6 +393,7 @@ def test_no_base_project_still_keeps_what_the_base_overrides_tighten(run, tmp_pa
         ["--base-project", "x"],
         ["--base-overrides", "x"],
         [],
+        ["--base-absent"],
         ["--base-absent", "--base-project", "x"],
     ],
 )
@@ -406,22 +411,54 @@ def test_main_takes_no_base(run, flag):
     assert "base" in run("main", extra=flag)
 
 
-@pytest.mark.parametrize("base", ["profile: nothing\n", "profil: lite\n", "[\n", ""])
+@pytest.mark.parametrize("base", ["profile: nothing\n", "profil: lite\n", "[\n", " "])
 def test_a_broken_base_project_counts_as_production(run, base):
     plan = run("pull_request", "profile: lite\n", base=base)
     assert plan["profile"] == "production" and modes(plan, "docs") == "required"
     assert "base-project.yaml" in plan["notes"][0] and "production" in plan["notes"][0]
 
 
-def test_a_base_project_that_is_missing_counts_as_production(run, tmp_path):
-    project = tmp_path / "p.yaml"
-    project.write_text("profile: lite\n")
-    empty = tmp_path / "o.yaml"
-    empty.write_text("[]\n")
-    extra = ["--base-project", str(tmp_path / "gone"), "--base-overrides", str(empty)]
-    # The helper adds the base files first; argparse takes the later ones.
-    plan = run("pull_request", extra=extra)
-    assert plan["profile"] == "production"
+@pytest.mark.parametrize("kind", ["missing", "empty", "directory", "device"])
+@pytest.mark.parametrize(
+    ("flag", "absent"),
+    [("--base-project", False), ("--base-overrides", False), ("--base-overrides", True)],
+)
+def test_a_base_file_that_was_not_provided_is_refused(run, tmp_path, flag, absent, kind):
+    path = tmp_path / "wired"
+    if kind == "empty":
+        path.write_text("")
+    elif kind == "directory":
+        path.mkdir()
+    elif kind == "device":
+        path = Path("/dev/null")
+    # The helper adds good base files first; argparse takes the later ones.
+    extra = [flag, str(path), *(["--base-absent"] if absent else [])]
+    base = None if absent else "profile: lite\n"
+    error = run("pull_request", base=base, extra=extra)
+    assert flag in error and "not a file" in error
+
+
+def test_base_overrides_are_judged_by_the_base_profile(run):
+    # Under the head's lite profile this would be a tightening and need no adr.
+    bad = entry("docs", "pull_request", "advisory", adr=None)
+    plan = run("pull_request", "profile: lite\n", base="profile: standard\n", base_overrides=[bad])
+    assert modes(plan, "docs") == "required"
+    assert "adr" in plan["notes"][0]
+
+
+@pytest.mark.parametrize(
+    ("one", "two", "expected"),
+    [(5, 7, 7), (7, 5, 7), (None, 3, 3), (0, None, 0), (None, None, None)],
+)
+def test_the_stricter_threshold_is_the_higher_number(one, two, expected):
+    def settings(threshold):
+        return {
+            "vulnerability": {"fail_level": "high", "vex": False},
+            "scorecard": {"threshold": threshold},
+        }
+
+    found = gate_planner.stricter_settings(settings(one), settings(two))
+    assert found["scorecard"]["threshold"] == expected
 
 
 @pytest.mark.parametrize(
@@ -481,14 +518,87 @@ def test_the_pull_request_side_is_strict(run, side):
 # What does not apply.
 
 
+REASONS = "no-backend no-database no-frontend no-chart no-images no-docs paths-unchanged".split()
+MAY_SWITCH_OFF = {
+    "no-backend": "api-compatibility integration-tests dast",
+    "no-database": "migration-lint",
+    "no-frontend": "accessibility lighthouse",
+    "no-chart": "chart kind",
+    "no-images": "signed-images sbom vulnerability licences dast container-hardening live-suite",
+    "no-docs": "docs",
+    "paths-unchanged": "lint unit-tests container-hardening shell-policy-tests migration-lint "
+    "api-compatibility accessibility lighthouse integration-tests chart kind live-suite dast "
+    "iac-scan docs",
+}
+
+
+@pytest.mark.parametrize("gate", list(EXPECTED))
+def test_every_pair_of_gate_reason_and_context(run, gate):
+    for reason in REASONS:
+        for context in CONTEXTS:
+            allowed = gate in MAY_SWITCH_OFF[reason].split()
+            if reason == "paths-unchanged" and context == "main":
+                allowed = False
+            found = run(context, extra=["--not-applicable", f"{gate}={reason}"])
+            if allowed:
+                assert found["gates"][gate] == {"mode": "off", "reason": reason}
+            else:
+                assert "not-applicable" in found, (gate, reason, context)
+
+
 @pytest.mark.parametrize(
-    "reason",
-    "no-backend no-database no-frontend no-chart no-images no-docs paths-unchanged".split(),
+    ("gate", "value"),
+    [
+        ("lint", ["because"]),
+        ("lint", "no-docs"),
+        ("lint", ["no-docs", "no-docs"]),
+        ("secret-scan", ["no-images"]),
+        ("dependency-review", ["paths-unchanged"]),
+        ("signed-images", ["no-images", "no-backend"]),
+    ],
 )
-def test_a_gate_that_does_not_apply_is_off_with_the_reason(run, reason):
-    plan = run(extra=["--not-applicable", f"unit-tests={reason}"])
-    assert plan["gates"]["unit-tests"] == {"mode": "off", "reason": reason}
-    assert modes(plan, "lint") == "required"
+def test_the_gate_list_refuses_a_bad_not_applicable(run, tmp_path, monkeypatch, gate, value):
+    def change(data):
+        next(g for g in data["gates"] if g["id"] == gate)["not_applicable"] = value
+
+    policy_copy(tmp_path, monkeypatch, "gates.yaml", change)
+    assert "gates.yaml" in run()
+
+
+@pytest.mark.parametrize(
+    ("gate", "key", "value"),
+    [("lint", "max", "most"), ("secret-scan", "max", "advisory"), ("lint", "not_applicable", None)],
+)
+def test_the_gate_list_refuses_a_bad_field(run, tmp_path, monkeypatch, gate, key, value):
+    def change(data):
+        item = next(g for g in data["gates"] if g["id"] == gate)
+        if value is None:
+            del item[key]
+        else:
+            item[key] = value
+
+    policy_copy(tmp_path, monkeypatch, "gates.yaml", change)
+    assert "gates.yaml" in run()
+
+
+def test_ai_review_is_never_required(run):
+    bad = entry("ai-review", "pull_request", "required", adr=None)
+    assert "at most advisory" in run("pull_request", overrides=[bad])
+    plan = run("pull_request", base_overrides=[bad])
+    assert modes(plan, "ai-review") == "advisory" and "at most advisory" in plan["notes"][0]
+
+
+@pytest.mark.parametrize("key", ["reason", "owner"])
+def test_text_with_nothing_to_read_is_refused(run, key):
+    bad = entry(context="pull_request", **{key: "\u200b\ufeff"})
+    assert f"bad {key}" in run("pull_request", overrides=[bad])
+    plan = run("pull_request", base_overrides=[bad])
+    assert modes(plan, "lint") == "required" and f"bad {key}" in plan["notes"][0]
+
+
+def test_the_summary_says_when_a_value_is_empty():
+    assert gate_planner.code("") == "`(empty)`"
+    assert gate_planner.code("\u200b") == "`(empty)`"
 
 
 def test_not_applicable_beats_an_override(run):
@@ -525,8 +635,8 @@ def test_not_applicable_is_refused(run, value):
 
 
 def test_not_applicable_twice_for_one_gate_is_refused(run):
-    extra = ["--not-applicable", "lint=no-backend", "--not-applicable", "lint=no-docs"]
-    assert "twice" in run(extra=extra)
+    extra = ["--not-applicable", "lint=paths-unchanged"] * 2
+    assert "twice" in run("pull_request", extra=extra)
 
 
 @pytest.mark.parametrize("today", ["2027-1-10", "20270110", "today", "2027-02-30"])
@@ -712,7 +822,7 @@ def test_the_schema_and_the_planner_agree(run, example):
         [entry(days=91)],
         [entry(adr=None)],
         [entry(expires="2027-02-30")],
-        [entry("dast", "pull_request")],
+        [entry("sbom", "pull_request")],
         [entry(), entry()],
     ],
 )

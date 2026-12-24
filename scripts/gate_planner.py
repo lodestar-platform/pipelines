@@ -88,15 +88,28 @@ def load_gates() -> dict[str, dict]:
     for item in data["gates"]:
         need(
             isinstance(item, dict)
-            and {"id", "description"} <= set(item) <= {"id", "description", "floor", "only"}
+            and {"id", "description", "not_applicable"} <= set(item)
+            and set(item) <= {"id", "description", "not_applicable", "floor", "only", "max"}
             and isinstance(item["id"], str)
             and item["id"] not in gates
             and isinstance(item.get("floor", False), bool)
-            and item.get("only", "main") in CONTEXTS,
+            and item.get("only", "main") in CONTEXTS
+            and item.get("max", "required") in MODES,
             f"{path}: a bad or repeated gate",
         )
+        gate, floor, most = item["id"], item.get("floor", False), item.get("max", "required")
+        reasons = item["not_applicable"]
+        need(
+            isinstance(reasons, list)
+            and all(r in NOT_APPLICABLE for r in reasons)
+            and len(set(reasons)) == len(reasons),
+            f"{path}: {gate}: not_applicable must list known reasons, each once",
+        )
+        allowed = ["no-images"] if gate == "signed-images" else []
+        need(not floor or set(reasons) <= set(allowed), f"{path}: {gate}: a floor gate stays")
+        need(not floor or most == "required", f"{path}: {gate}: a floor gate has no max")
         runs = (item["only"],) if "only" in item else CONTEXTS
-        gates[item["id"]] = {"floor": item.get("floor", False), "runs": runs}
+        gates[gate] = {"floor": floor, "runs": runs, "max": most, "not_applicable": reasons}
     return gates
 
 
@@ -114,6 +127,8 @@ def load_profile(name: str, gates: dict[str, dict]) -> dict:
             need(isinstance(cell, dict) and cell.get("mode") in MODES, f"{where}: a bad mode")
             off = cell["mode"] == "off"
             need(has_keys(cell, ["mode", "reason"] if off else ["mode"]), f"{where}: bad keys")
+            over = MODES.index(cell["mode"]) > MODES.index(rule["max"])
+            need(not over, f"{where}: at most {rule['max']}")
             reason = cell.get("reason")
             need(not off or (isinstance(reason, str) and reason.strip()), f"{where}: no reason")
             if context not in rule["runs"]:
@@ -176,7 +191,9 @@ def check_override(entry: object, gates: dict, profile: dict, today: date) -> No
             value in rule["enum"] if "enum" in rule else re.fullmatch(rule["pattern"], value)
         )
         need(bool(ok), f"bad {key}: {value!r}")
-    context = entry["context"]
+        need(key not in ("reason", "owner") or bool(clean(value)), f"bad {key}: nothing to read")
+    context, most = entry["context"], gates[gate]["max"]
+    need(MODES.index(entry["mode"]) <= MODES.index(most), f"`{gate}` may be at most {most}")
     need(context in gates[gate]["runs"], f"`{gate}` cannot run on {context}")
     expires = read_date(entry["expires"], "expires")
     need(expires > today, f"expired on {expires}")
@@ -274,18 +291,23 @@ def stricter_settings(one: dict, two: dict) -> dict:
     }
 
 
-def not_applicable(values: list[str], gates: dict) -> dict[str, str]:
+def not_applicable(values: list[str], gates: dict, context: str) -> dict[str, str]:
     result = {}
     for value in values:
         gate, _, reason = value.partition("=")
         what = f"--not-applicable {value!r}"
         need(gate in gates, f"{what}: unknown gate")
-        need(reason in NOT_APPLICABLE, f"{what}: unknown reason")
-        allowed = gate == "signed-images" and reason == "no-images"
-        need(not gates[gate]["floor"] or allowed, f"{what}: a floor gate stays")
+        need(reason in gates[gate]["not_applicable"], f"{what}: not a reason for this gate")
+        only_changes = reason == "paths-unchanged"
+        need(not only_changes or context == "pull_request", f"{what}: only on a pull request")
         need(gate not in result, f"{what}: the gate is named twice")
         result[gate] = reason
     return result
+
+
+def need_file(path: Path, flag: str) -> None:
+    """A base file the caller did not provide is a wiring error, not bad content."""
+    need(path.is_file() and path.stat().st_size > 0, f"{flag} {path}: not a file with content")
 
 
 def make_plan(args: argparse.Namespace) -> str:
@@ -296,14 +318,17 @@ def make_plan(args: argparse.Namespace) -> str:
     else:
         both = args.base_project is not None and args.base_absent
         need(not both, "--base-project and --base-absent cannot both be true")
-        need(has_base, "a pull request needs --base-project and --base-overrides, or --base-absent")
+        need(has_base, "a pull request needs --base-project or --base-absent")
         need(
-            args.base_absent or args.base_overrides is not None,
-            "--base-project needs --base-overrides (a file with [] when the base has none)",
+            args.base_overrides is not None,
+            "a pull request needs --base-overrides (a file with [] when the base has none)",
         )
+        need_file(args.base_overrides, "--base-overrides")
+        if not args.base_absent:
+            need_file(args.base_project, "--base-project")
     today = read_date(args.today, "--today")
     gates = load_gates()
-    skipped = not_applicable(args.not_applicable, gates)
+    skipped = not_applicable(args.not_applicable, gates, context)
     profiles = {name: load_profile(name, gates) for name in PROFILES}
     notes: list[str] = []
 
@@ -318,15 +343,15 @@ def make_plan(args: argparse.Namespace) -> str:
     if context == "pull_request":
         # Without a project file, main runs the standard profile.
         base_name = "standard"
-        if not args.base_absent:
+        if args.base_absent:
+            notes.append("no base project file (--base-absent): the base runs standard")
+        else:
             try:
                 base_name = project_profile(args.base_project)
             except PlanError as error:
                 base_name = "production"
                 notes.append(f"the base project file counts as production: {error}")
-        base = []
-        if args.base_overrides is not None:
-            base = read_overrides(args.base_overrides, gates, profiles[base_name], today, notes)
+        base = read_overrides(args.base_overrides, gates, profiles[base_name], today, notes)
         plan = stricter(resolve(base_name, profiles[base_name], base, context), plan)
         settings = stricter_settings(profiles[base_name]["settings"], settings)
         used += [("base", o) for o in base]
@@ -357,7 +382,7 @@ def make_plan(args: argparse.Namespace) -> str:
 
 def code(value: object) -> str:
     """Text as a code span: no Markdown, HTML, link, mention or second line comes out of it."""
-    return f"`{clean(value).replace('`', chr(39))}`"
+    return f"`{clean(value).replace('`', chr(39)) or '(empty)'}`"
 
 
 def summary(_args: argparse.Namespace) -> str:

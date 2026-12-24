@@ -1,38 +1,68 @@
 """scripts/final_check.py: every result of a job against every mode."""
 
+import contextlib
+import functools
+import io
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import final_check  # noqa: E402
+import gate_planner  # noqa: E402
 
-GATES = [g["id"] for g in yaml.safe_load((ROOT / "policy" / "gates.yaml").read_text())["gates"]]
 RESULTS = ("success", "failure", "cancelled", "skipped")
+# The floor gates that run in each context.
+FLOOR = {
+    "main": ["secret-scan", "workflow-hardening", "signed-images"],
+    "pull_request": ["secret-scan", "workflow-hardening", "dependency-review"],
+}
 
 
-def make_plan(**modes):
-    """Every gate off but the ones named (`_` for `-`)."""
-    gates = {gate: {"mode": "off", "reason": "why"} for gate in GATES}
+@functools.cache
+def planned(context):
+    """What the planner prints for a production project."""
+    with tempfile.TemporaryDirectory() as folder:
+        project = Path(folder) / "project.yaml"
+        project.write_text("profile: production\n")
+        overrides = Path(folder) / "base.yaml"
+        overrides.write_text("[]\n")
+        argv = ["plan", "--context", context, "--project", str(project), "--today", "2027-01-10"]
+        if context == "pull_request":
+            argv += ["--base-absent", "--base-overrides", str(overrides)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            assert gate_planner.main(argv) == 0
+    return out.getvalue()
+
+
+def make_plan(context="main", **modes):
+    """A real plan: the floor as planned, every other gate off but the ones named (`_` for `-`)."""
+    plan = json.loads(planned(context))
+    for gate, cell in plan["gates"].items():
+        if gate not in FLOOR[context] and cell["reason"] not in gate_planner.RUNS_ON.values():
+            plan["gates"][gate] = {"mode": "off", "reason": "why"}
     for name, mode in modes.items():
-        gates[name.replace("_", "-")] = {"mode": mode, "reason": "why"}
-    return {
-        "profile": "standard",
-        "context": "main",
-        "gates": gates,
-        "settings": {},
-        "overrides": [],
-        "notes": [],
-    }
+        plan["gates"][name.replace("_", "-")] = {"mode": mode, "reason": "why"}
+    return plan
 
 
 @pytest.fixture
 def run(tmp_path, capsys):
-    def check(plan, needs, jobs):
+    def check(plan, needs, jobs, floor=True):
+        if floor and isinstance(plan, dict) and isinstance(needs, dict) and needs:
+            cells = plan.get("gates") or {}
+            names = [
+                gate
+                for gate in FLOOR.get(plan.get("context"), [])
+                if gate in cells and cells[gate]["mode"] != "off"
+            ]
+            if isinstance(jobs, dict) and jobs:
+                needs = {**needs, "floor": {"result": "success"}}
+                jobs = {**jobs, "floor": names}
         argv = []
         for name, value in (("plan", plan), ("needs", needs), ("jobs", jobs)):
             path = tmp_path / f"{name}.json"
@@ -197,3 +227,58 @@ def test_a_missing_file_is_refused(tmp_path, capsys):
     path = str(tmp_path / "none")
     assert final_check.main(["--plan", path, "--needs", path, "--jobs", path]) == 2
     assert "none" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("context", "gate", "mode", "reason", "code"),
+    [
+        (context, gate, mode, "why", 2)
+        for context, gates in FLOOR.items()
+        for gate in gates
+        for mode in ("advisory", "off")
+    ]
+    + [
+        ("main", "signed-images", "off", "no-images", 0),
+        ("main", "signed-images", "advisory", "no-images", 2),
+        ("main", "signed-images", "off", "no-images ", 2),
+        ("main", "secret-scan", "off", "no-images", 2),
+        ("main", "dependency-review", "off", "runs on pull requests", 0),
+        ("pull_request", "signed-images", "off", "runs on main", 0),
+    ],
+)
+def test_a_floor_gate_that_runs_here_must_be_required(run, context, gate, mode, reason, code):
+    plan = make_plan(context)
+    plan["gates"][gate] = {"mode": mode, "reason": reason}
+    found, _, err = run(plan, results(a="success"), {"a": []})
+    assert found == code, err
+    assert code == 0 or gate in err
+
+
+@pytest.mark.parametrize("context", list(FLOOR))
+def test_the_planner_s_own_plan_passes_with_a_job_for_each_gate(run, context):
+    plan = json.loads(planned(context))
+    jobs = {f"j-{g}": [g] for g in plan["gates"]}
+    needs = {
+        f"j-{g}": {"result": "skipped" if c["mode"] == "off" else "success"}
+        for g, c in plan["gates"].items()
+    }
+    code, out, err = run(plan, needs, jobs, floor=False)
+    assert code == 0, out + err
+
+
+@pytest.mark.parametrize("context", [None, "release"])
+def test_an_unknown_or_missing_context_is_refused(run, context):
+    plan = make_plan()
+    if context is None:
+        del plan["context"]
+    else:
+        plan["context"] = context
+    assert run(plan, results(a="success"), {"a": []}, floor=False)[0] == 2
+
+
+@pytest.mark.parametrize(("mode", "expected"), [("required", 1), ("advisory", 1), ("off", 0)])
+def test_a_gate_in_two_jobs_with_one_skipped(run, mode, expected):
+    jobs = {"a": ["lint"], "b": ["lint"]}
+    code, out, _ = run(make_plan(lint=mode), results(a="success", b="skipped"), jobs)
+    assert code == expected
+    assert code == 0 or ("`b`" in out and "`a`" not in out)

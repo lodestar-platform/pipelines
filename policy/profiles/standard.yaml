@@ -67,7 +67,7 @@ gates:
     pull_request: {mode: "off", reason: runs on main}
     main: {mode: advisory}
   dast:
-    pull_request: {mode: "off", reason: runs on main}
+    pull_request: {mode: advisory}
     main: {mode: advisory}
   advisory-scanners:
     pull_request: {mode: advisory}
