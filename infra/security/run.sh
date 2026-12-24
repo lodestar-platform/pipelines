@@ -162,6 +162,8 @@ else
 fi
 
 check_sourced "${script}" "$@"
+check_results "${script}" "$@"
+[[ "${script}" != sbom-generate.sh ]] || check_sboms "$@"
 check_version "${script}" "$@"
 
 # Without a root the lint would check the repository it lies in: this one, not the project.

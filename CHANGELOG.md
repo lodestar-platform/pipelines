@@ -23,3 +23,4 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   and `infra/security/run.sh`, which runs them for the project in `PROJECT_ROOT` with its settings over the defaults.
   It refuses project input that could run commands or switch a scan off (sourced env files, service names, Grype
   keys, license policy, scanner configuration files and versions); Renovate raises the scanner pins.
+- `run.sh` refuses committed scan results, results outside the project and a run with every SBOM switched off.

@@ -474,8 +474,9 @@ YAML
   done
   rm "${P:?}/infra/security/config.yaml"
   printf '"x\\n::error::y": 1\n' >"${P}/infra/security/grype.yaml"
-  GITHUB_ACTIONS=true run_sh sbom-generate.sh
-  [ "$(grep -c '^::' <<<"${stderr}")" -le 1 ]
+  GITHUB_ACTIONS=true run_sh scan-vulnerabilities.sh
+  [ "${status}" -eq 2 ]
+  [ "$(grep -c '^::' <<<"${stderr}")" -eq 1 ]
   rm "${P:?}/infra/security/grype.yaml"
   # a file name is text of the project too
   local name=$'x\n::error::y.env'
@@ -483,6 +484,102 @@ YAML
   GITHUB_ACTIONS=true run_sh sbom-generate.sh -s "${name}"
   [ "${status}" -eq 2 ]
   [ "$(grep -c '^::' <<<"${stderr}")" -eq 1 ]
+}
+
+# commit PATH...: the project is a repository, and these files are committed in it.
+commit() {
+  local g=(git -C "${P}" -c user.name=t -c user.email=t@example.invalid)
+  [[ -d "${P}/.git" ]] || git init -q "${P}"
+  "${g[@]}" add -f -- "$@"
+  "${g[@]}" commit -qm x
+}
+
+refused_for() { # refused_for TEXT SCRIPT [ARG...]
+  local text="$1"
+  shift
+  run_sh "$@"
+  [ "${status}" -eq 2 ] || { echo "not refused_for: $*"; return 1; }
+  [[ "${stderr}" == *"${text}"* ]] || { echo "${stderr}"; return 1; }
+  [ -z "${output}" ]
+}
+
+@test "a committed file where a run writes its results is refused_for, the same file untracked is not" {
+  local f
+  for f in scan.env image-digests.env image-ref.txt output/security/sbom/backend.image.sbom.cdx.json; do
+    mkdir -p "$(dirname "${P}/${f}")"
+    printf '# x\n' >"${P}/${f}"
+    git init -q "${P}"
+    run_sh sbom-generate.sh
+    [ "${status}" -eq 0 ] || { echo "${f}: ${stderr}"; return 1; }
+    commit "${f}"
+    refused_for "is committed" sbom-generate.sh
+    rm -rf "${P:?}/.git" "${P:?}/${f}"
+  done
+}
+
+@test "every script that reads results refuses committed ones, wherever the caller points it" {
+  mkdir -p "${P}/output/security/sbom" "${P}/res"
+  touch "${P}/output/security/sbom/a.json"
+  commit output
+  for s in scan-vulnerabilities.sh scan-licenses.sh generate-vex.sh; do refused_for "is committed" "${s}"; done
+  rm -rf "${P:?}/.git" "${P:?}/output"
+  touch "${P}/res/a.json"
+  commit res
+  refused_for "is committed" scan-vulnerabilities.sh -s res
+  refused_for "is committed" scan-licenses.sh -s res
+  refused_for "is committed" sbom-generate.sh -O res
+  refused_for "is committed" generate-vex.sh res
+  SEC_OUTPUT_DIR=res refused_for "is committed" scan-licenses.sh
+  # a committed link that leads there
+  ln -s res "${P}/output"
+  commit output
+  refused_for "output" scan-licenses.sh
+}
+
+@test "a repository that git cannot read is refused_for; a project outside git is named" {
+  mkdir "${P}/.git"
+  refused_for "git cannot read" sbom-generate.sh
+  rmdir "${P}/.git"
+  run_sh sbom-generate.sh
+  [ "${status}" -eq 0 ]
+  [[ "${stderr}" == *"no git checkout"* ]]
+}
+
+@test "output.base and paths.projects stay in the project and are named" {
+  local v
+  for v in /tmp/x ../x a/../../x; do
+    project_config <<<"output: {base: \"${v}\"}"
+    refused_for "output.base" scan-licenses.sh
+    project_config <<<"paths: {projects: [\"${v}\"]}"
+    refused_for "paths.projects" sbom-generate.sh
+  done
+  ln -s "${BATS_TEST_TMPDIR}/elsewhere" "${P}/out"
+  project_config <<<'output: {base: out/x}'
+  refused_for "output.base" scan-licenses.sh
+  project_config <<<'{output: {base: reports}, paths: {projects: [src/a, .]}}'
+  run_sh sbom-generate.sh
+  [ "${status}" -eq 0 ]
+  [[ "${stderr}" == *"output.base: reports"* ]]
+  [[ "${stderr}" == *"paths.projects: src/a ."* ]]
+}
+
+@test "the services are named, and switching every SBOM off is refused_for" {
+  run_sh sbom-generate.sh
+  [[ "${stderr}" == *"image.services: none"* ]]
+  [[ "${stderr}" != *"sbom.enable"* ]]
+  project_config <<<'{image: {services: [{name: backend, env_var: FRONTEND_IMAGE}]}, sbom: {enable: {image: false, project: true}}}'
+  run_sh sbom-generate.sh
+  [ "${status}" -eq 0 ]
+  [[ "${stderr}" == *"image.services: backend=FRONTEND_IMAGE"* ]]
+  [[ "${stderr}" == *"sbom.enable"*"image=false"* ]]
+  project_config <<<'sbom: {enable: {image: false, project: false, root: false}}'
+  refused_for "every kind of SBOM is off" sbom-generate.sh
+  SBOM_ENABLE_ROOT=TRUE run_sh sbom-generate.sh
+  [ "${status}" -eq 0 ]
+  run_sh sbom-generate.sh -p src
+  [ "${status}" -eq 0 ]
+  run_sh scan-licenses.sh
+  [ "${status}" -eq 0 ]
 }
 
 @test "a caller's explicit file must exist and be a file; set but empty fails too" {

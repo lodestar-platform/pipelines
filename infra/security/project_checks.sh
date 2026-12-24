@@ -103,6 +103,8 @@ check_env_file() {
 setting() { yq -r "$1" "${CONFIG_FILE}" 2>/dev/null || true; }
 
 # check_sourced SCRIPT [ARG...]: the files that sbom-generate.sh and generate-vex.sh source, found as they find them.
+# They are left in `sourced`.
+sourced=()
 check_sourced() {
   local script="$1" scan digest opt arg OPTIND=1 OPTARG=""
   shift
@@ -135,6 +137,7 @@ check_sourced() {
   esac
   check_env_file "${scan}"
   check_env_file "${digest}"
+  sourced=("${scan}" "${digest}")
 }
 
 # check_grype FILE: a Grype configuration that the pull request can write holds only these keys. db, registry and
@@ -187,4 +190,136 @@ check_version() {
   err "${tool} on PATH reports version $(q "${have:-none}"), the pinned one is $(q "${want#v}");" \
     "install it with run.sh tools-install.sh"
   exit 127
+}
+
+# within PATH: PATH, which need not exist yet, is the project's folder or lies in it, links followed.
+within() {
+  local real
+  real="$(realpath -m -- "$1" 2>/dev/null)" || return 1
+  [[ "${real}" == "${root_real}" || "${real}" == "${root_real%/}"/* ]]
+}
+
+# in_git: the project is in a git checkout. A .git that git cannot read is an error, not "no".
+in_git() {
+  local dir="${root_real}"
+  while [[ ! -e "${dir%/}/.git" ]]; do
+    [[ "${dir}" != / ]] || return 1
+    dir="$(dirname -- "${dir}")"
+  done
+  need_tool git
+  [[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || bad "git cannot read the project's checkout"
+}
+
+# not_committed PATH...: a run writes these files and folders, so one that git tracks was made by the author of a
+# commit: a forged SBOM, or the reference of another image. Paths outside the project are the caller's.
+not_committed() {
+  local path at link
+  for path in "$@"; do
+    within "${path}" || continue
+    at="$(realpath -m -s -- "${path}")"
+    refuse_tracked "${at}"
+    refuse_tracked "$(realpath -m -- "${path}")"
+    # git does not look behind a link, and a commit can bring one
+    link="${at}"
+    while [[ "${link}" == "${root_real%/}"/* ]]; do
+      [[ ! -L "${link}" ]] || refuse_tracked "${link}"
+      link="$(dirname -- "${link}")"
+    done
+  done
+}
+
+# refuse_tracked PATH: git tracks nothing at PATH, an absolute one, or below it.
+refuse_tracked() {
+  local tracked
+  tracked="$(git ls-files -- ":(top,literal)$(realpath -m -s --relative-to="${top}" -- "$1")" 2>/dev/null)" ||
+    bad "$(q "$1"): git cannot tell whether it is committed"
+  [[ -z "${tracked}" ]] || bad "$(q "$1") is committed, but only a run may write it: remove it from the repository"
+}
+
+# check_results SCRIPT [ARG...]: the folders and files that a script takes for the results of a run before it.
+check_results() {
+  local script="$1" base out sboms opt arg spec="" OPTIND=1 OPTARG="" top
+  local -a paths=()
+  shift
+  base="$(jq -r '.output.base // ""' "${work}/config.json")"
+  jq -e '.output.base | type == "string" and . != "" and (test("[[:cntrl:]]") | not)' "${work}/config.json" >/dev/null 2>&1 ||
+    bad "output.base must be one line that names a folder"
+  within "${base}" || bad "output.base leads out of the project: $(q "${base}")"
+  [[ "${base}" == "$(yq -r '.output.base' "${sec}/config.yaml")" ]] || say "output.base: $(q "${base}")"
+  out="${SEC_OUTPUT_DIR:-${base}}"
+  case "${script}" in
+    sbom-generate.sh) spec=":R:p:O:F:s:d:qvh" ;;
+    scan-vulnerabilities.sh) spec=":s:O:l:Fc:qvh" ;;
+    scan-licenses.sh) spec=":s:O:c:Lqvh" ;;
+    generate-vex.sh)
+      # its default folder is its own, not output.base
+      out="${SEC_OUTPUT_DIR:-output/security}"
+      for arg in "$@"; do
+        case "${arg}" in
+          -h | --help) return 0 ;;
+          *)
+            out="${arg:-${out}}"; break
+            ;;
+        esac
+      done
+      ;;
+    *) return 0 ;;
+  esac
+  sboms="${SBOM_DIR:-${out}/sbom}"
+  if [[ "${script}" == scan-* ]]; then out="${OUT_BASE:-${out}}"; fi
+  if [[ -n "${spec}" ]]; then
+    while getopts "${spec}" opt; do
+      case "${script}:${opt}" in
+        *:h) return 0 ;;
+        *:O) out="${OPTARG}" ;;
+        scan-*:s) sboms="${OPTARG}" ;;
+        *) ;;
+      esac
+    done
+  fi
+  paths=("${out}")
+  [[ "${script}" != scan-* ]] || paths+=("${sboms}")
+  if [[ "${script}" == sbom-generate.sh ]]; then
+    paths+=(image-ref.txt)
+    [[ ! -f image-ref.txt ]] || say "image-ref.txt: names the images that the environment files leave out"
+  fi
+  if ! in_git; then
+    say "no git checkout: a committed result cannot be told from a run's: $(q "${root}")"
+    return 0
+  fi
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || bad "git cannot read the project's checkout"
+  not_committed "${paths[@]}" ${sourced[@]+"${sourced[@]}"}
+}
+
+# check_sboms [ARG...]: what sbom-generate.sh will list, named; nothing at all is refused.
+check_sboms() {
+  local opt project="" path kind value on="" line OPTIND=1 OPTARG=""
+  local -a projects=()
+  while getopts ":R:p:O:F:s:d:qvh" opt; do
+    case "${opt}" in
+      h) return 0 ;;
+      p) project=true ;;
+      *) ;;
+    esac
+  done
+  line="$(jq -r '[(.image.services // [])[] | .name + "=" + .env_var] | join(" ")' "${work}/config.json")"
+  say "image.services: ${line:-none}"
+  jq -e '(.paths.projects // []) | type == "array" and all(.[]; type == "string" and . != "" and (test("[[:cntrl:]]") | not))' \
+    "${work}/config.json" >/dev/null 2>&1 || bad "paths.projects must be a list of folders, one line each"
+  mapfile -t projects < <(jq -r '(.paths.projects // [])[]' "${work}/config.json")
+  for path in ${projects[@]+"${projects[@]}"}; do
+    within "${path}" || bad "paths.projects leads out of the project: $(q "${path}")"
+  done
+  ((${#projects[@]} == 0)) || say "paths.projects:$(printf ' %q' "${projects[@]}")"
+  line=""
+  for kind in image project root; do
+    value="SBOM_ENABLE_${kind^^}"
+    value="${!value:-$(setting ".sbom.enable.${kind}")}"
+    [[ "${kind}" != project || -z "${project}" ]] || value=true
+    [[ -n "${value}" || "${kind}" != image ]] || value=true
+    [[ "${value,,}" != true ]] || on=1
+    [[ "${value,,}" == "$(yq -r ".sbom.enable.${kind}" "${sec}/config.yaml")" ]] || line+=" ${kind}=$(q "${value}")"
+  done
+  [[ -z "${line}" ]] || say "sbom.enable differs from the default:${line}"
+  [[ -n "${on}" ]] || bad "every kind of SBOM is off (sbom.enable): nothing would be scanned"
 }

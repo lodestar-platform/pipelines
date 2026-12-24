@@ -137,6 +137,11 @@ is exit 2:
 - `image.services`: each entry has its own `name` (letters, digits, `_`), an `env_var` `<ID>_IMAGE` and, if set, a
   `docker_env_var` `<ID>_IMAGE_DOCKER`. `<ID>` is capitals, digits and `_`, and no variable starts with `SYFT_`,
   `GRYPE_`, `GRANT_`, `LD_`, `GIT_`, `SEC_`, `BASH_`, `DOCKER_`, `RUNNER_`, `GITHUB_` or `ACTIONS_`.
+- **Results are never committed.** A file that Git tracks at `scan.env`, `image-digests.env` or `image-ref.txt`, or in the
+  folder of the results (`output.base`, or what the caller names), fails: only a run may write there, and a commit could
+  bring a forged SBOM or the name of another image. A link that is committed on the way there fails too.
+- `output.base` and `paths.projects` stay inside the project, and the output names them, `image.services` and a changed
+  `sbom.enable`. With every kind of SBOM off, `sbom-generate.sh` fails.
 - The files that `sbom-generate.sh` and `generate-vex.sh` source (`image.env_file`, `image.digest_file`, `-s`, `-d`,
   their arguments, `SCAN_ENV_PATH`, `DIGEST_ENV`, else `scan.env` and `image-digests.env`) hold only blank lines,
   `#` comments and these lines, without quotes, spaces or `export`. The message names the file and the line number.
