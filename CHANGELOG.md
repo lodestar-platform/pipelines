@@ -37,6 +37,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   the project's files.
 - `scripts/ci/changes.sh`: which jobs a pull request starts, from the project's `.github/changes.yml`, read from the
   base commit.
-- `scripts/ci/nested-actions-check.sh`: the actions that pinned actions call, against the caller's allow-list file.
+- `scripts/ci/nested-actions-check.sh`: the actions that pinned actions call, against the caller's allow-list file; a
+  step's `uses: ./PATH` is followed wherever the folder is.
 - `scripts/pins-refresh.sh`: a project's pinned checksums against the vendors. This repository checks its own pins with
-  it, in CI and weekly.
+  it, in CI and weekly. A url must be exactly the vendor's address for its version, and every entry and platform of
+  `mise.lock` is checked.

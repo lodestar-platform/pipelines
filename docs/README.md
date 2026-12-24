@@ -95,10 +95,15 @@ A name is `[a-z][a-z0-9_]*`. A pattern is a `grep -E` pattern, matched against e
 a name does not split it). A moved file counts with both names. The file is read from `BASE`. A diff that touches it,
 or a `BASE` without it, answers true for every name of `HEAD`'s file and of `BASE`'s.
 
+A pull request can be moved to another base branch, and it keeps the results of its jobs. Pass the base commit only for
+a pull request to `main` and use `--all` for another base, or run the workflow on `edited` too.
+
 ### The allow-list of `nested-actions-check.sh`
 
 One pattern a line, as in the repository's Actions settings. An action is allowed only by its own line
 `OWNER/REPO[/PATH]@*`; other forms allow nothing. A link under `.github/workflows` or `.github/actions` is refused.
+A step's `uses: ./PATH` is followed wherever the folder is; it needs an `action.yml` or `action.yaml`, behind no link and
+inside the project.
 
 ### The settings of `pins-refresh.sh`
 
@@ -111,15 +116,18 @@ One pattern a line, as in the repository's Actions settings. An action is allowe
 | `CRD_SOURCES` (`charts/app/ci/crds/sources.tsv`) | the sha256 of each CRD file |
 | `PNPM_DOCKERFILE`, `PNPM_DOCKERFILE_ASTRO` (`Dockerfile.frontend`, `Dockerfile.frontend-astro`) | the image's pnpm follows mise and the release |
 
-A default that is not there is printed as `not checked`. A setting that names nothing is an error. A url that is not its
-vendor's stops the run before any request. `--check` writes nothing and runs nothing of the project; without it a lagging
+A default that is not there is printed as `not checked`. A setting that names nothing, a link or a path outside the
+project is an error. A url must be exactly the vendor's address for the row's version (`SOURCES`; for the CRD files
+`CRD_SOURCE_URLS`, which binds each name to a repository), or the run stops before any request. `mise.lock` holds one
+entry for each tool and every platform table in it is checked; `linux-x64` must be in `lockfile_platforms`. A package is
+in a requirements lock once. `--check` writes nothing and runs nothing of the project; without it a lagging
 `mise.lock` is rewritten by the project's `scripts/tools.sh mise lock`.
 
 Not every download has a vendor checksum: Kubescape's framework files, the spec and the CRD files have no vendor checksum and are hashed
 on download; `squawk` publishes none, so its lock holds the digest GitHub computes; `uv` verifies Python itself.
 
-This repository checks its own pins: CI's `pins` job for the rows a pull request changes, every row on a push to `main`
-and once a week (`.github/workflows/pins.yml`).
+This repository checks its own pins: CI's `pins` job for the rows a pull request to `main` changes, every row on a push
+to `main`, for a pull request to another branch and once a week (`.github/workflows/pins.yml`).
 
 ## The image and release scripts
 
