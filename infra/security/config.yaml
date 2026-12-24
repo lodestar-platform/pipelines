@@ -1,0 +1,74 @@
+# The default configuration of the scanner scripts. run.sh merges a project's infra/security/config.yaml over it:
+# the project wins, except for tools, tools_pip and dast.zap_image (versions and download sources), which always come
+# from this file. A project names its images (image.services) and project folders (paths.projects) itself.
+
+output:
+  base: output/security
+
+# Release versions of the tools that tools-install.sh downloads; it verifies each against the release's checksums.
+tools:
+  # renovate: datasource=github-releases depName=sigstore/cosign
+  cosign: v3.1.6
+  # renovate: datasource=github-releases depName=anchore/syft
+  syft: v1.57.2
+  # renovate: datasource=github-releases depName=anchore/grype
+  grype: v0.122.1
+  # renovate: datasource=github-releases depName=anchore/grant
+  grant: v0.8.0
+  # OSV-Scanner: source/lockfile SCA + known-malicious (OSV.dev MAL-*). Checksum-verified
+  # static binary (tools-install.sh). Reads resolved lockfiles (npm package-lock.json,
+  # requirements.txt, poetry.lock…); PEP 621 pyproject.toml declarations are NOT parsed,
+  # so pip-audit remains the Python known-CVE SCA.
+  # renovate: datasource=github-releases depName=google/osv-scanner
+  osv-scanner: v2.7.1
+  # SBOM quality + NTIA compliance scoring (interlynk-io/sbomqs). Checksum-verified static
+  # binary (tools-install.sh). It ASSESSES the SBOM you already produced (completeness,
+  # NTIA minimum elements) — a report-only quality grade, not a scanner that discovers CVEs.
+  # renovate: datasource=github-releases depName=interlynk-io/sbomqs
+  sbomqs: v2.1.4
+  # CycloneDX sbom-utility: schema-validate + query the SBOM (CycloneDX/SPDX). Report-only;
+  # validates the SBOM artifact you already produced. The project publishes only a per-asset
+  # .md5 (tools-install.sh verifies it).
+  # renovate: datasource=github-releases depName=CycloneDX/sbom-utility
+  sbom-utility: v0.19.2
+  # Kubescape: K8s workload/posture scan against NSA-CISA + MITRE frameworks.
+  # Checksum-verified Go static binary (tools-install.sh; a dedicated `kubescape`
+  # case). The one K8s hardening axis — Checkov covers the IaC *policy* side.
+  # renovate: datasource=github-releases depName=kubescape/kubescape
+  kubescape: v4.0.21
+
+# Installed with pip: the pinned version is the integrity check.
+tools_pip:
+  # renovate: datasource=pypi depName=guarddog
+  guarddog: 3.2.0
+  # renovate: datasource=pypi depName=checkov
+  checkov: 3.4.15
+
+dast:
+  # The OWASP ZAP baseline image, pinned by tag and digest.
+  zap_image: ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af
+
+sbom:
+  format: cyclonedx-json
+  enable:
+    image: true
+    project: false
+    root: false
+
+image:
+  env_file: scan.env
+  # <ID>_IMAGE_DIGEST=sha256:... lines; with a digest the scan targets the exact built image.
+  digest_file: image-digests.env
+
+policy:
+  fail_level: high
+  only_fixed: true
+
+grouping:
+  rules:
+    - match: ".image.sbom."
+      group: "CONTAINER IMAGE"
+    - match: ".project.sbom."
+      group: "PROJECT"
+    - match: "root.sbom."
+      group: "APPLICATION ROOT"

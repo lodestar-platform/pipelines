@@ -12,6 +12,7 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `scripts/check_workflows.py` | the rules below |
 | `scripts/ci-ok.sh` | this repository's final check: every job must have succeeded |
 | `scripts/ci/` | the gate scripts that run in a project's folder (below) |
+| `infra/security/` | the scanner scripts (frozen), their default policy files and `run.sh` (below) |
 | `.github/actions/` | `setup-python` and `setup-node`, the setup steps of a project (below) |
 | `policy/` | the gates, the three profiles and the schema of the override file |
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
@@ -65,6 +66,66 @@ Paths are relative to `PROJECT_ROOT`. A `..._SET` value is one `helm --set` list
 A render, a manifest or a bootstrap output without any resource fails.
 
 `scripts/lib/` holds what the scripts source.
+
+## The scanner scripts
+
+Call them only through `infra/security/run.sh SCRIPT [ARG...]`. The project is `PROJECT_ROOT` (default: the current
+folder); the script runs there, so relative paths in arguments and variables count from it. `-h` behind a script's
+name prints its arguments and variables.
+
+```bash
+PROJECT_ROOT=../service bash infra/security/run.sh sbom-generate.sh -q
+```
+
+| Script | What it does | Tools |
+|---|---|---|
+| `sbom-generate.sh` | SBOMs of the images in `image.services`, or of project folders | syft, jq, yq |
+| `scan-vulnerabilities.sh` | scans the SBOMs; fails at `policy.fail_level` | grype, jq, yq |
+| `scan-licenses.sh` | checks the SBOMs against the license policy | grant, jq |
+| `generate-vex.sh` | an OpenVEX document from the Grype reports | jq |
+| `check-ci-hardening.sh` | lints the project's workflows and actions | python3 with PyYAML |
+| `tools-install.sh` | downloads a release of a scanner and checks its checksum | curl |
+| `verify-image-digest.sh` | an image reference has the digest captured at build | none |
+
+`run.sh` exits with the script's code; 2 for misuse, a `PROJECT_ROOT` that is no folder, or a configuration file that
+is missing, unreadable or invalid; 127 for a missing tool (`yq` is always needed: without it the scripts would read
+an empty configuration and drop rules without a word). TERM, INT, HUP and QUIT reach the script and its children. A
+script gets no terminal input.
+
+`make tools` provides `yq`, `jq`, `cosign` and PyYAML (`.tools/venv`, used for the lint); `run.sh` puts them first on
+`PATH`. syft, grype and grant come from `tools-install.sh`, with the versions under `tools` in
+`infra/security/config.yaml`:
+
+```bash
+bash infra/security/run.sh tools-install.sh syft "$(yq -r .tools.syft infra/security/config.yaml)" "$PWD/.tools/bin"
+```
+
+(Run from this repository's root, so `$PWD/.tools/bin` is the folder `run.sh` searches first.)
+
+### What a project may override, and what not
+
+| What | A project's file | How it applies | Caller's variable |
+|---|---|---|---|
+| settings | `infra/security/config.yaml` | merged over the defaults: maps key by key, a list as a whole | `CONFIG_FILE`, in the place of the project's file |
+| license policy | `infra/security/grant.yaml` | replaces the default as a whole | `GRANT_CONFIG` |
+| Grype policy | `infra/security/grype.yaml` | replaces the default as a whole | `GRYPE_CONFIG` |
+| reviewed `not_affected` list | `infra/security/local/vex-not-affected.json` | replaces the default (empty) | `VEX_NOT_AFFECTED_LIST` |
+
+- `tools`, `tools_pip` (versions) and `dast.zap_image` (the image and its digest) always come from this repository.
+  Another value in the project is ignored, and the output names it.
+- `run.sh` says which file it uses for each. A variable that is set must name a file, else the run fails; empty counts
+  as set. A `license.policy_file` in the configuration wins over both `grant.yaml` files.
+- The defaults name no service (`image.services`), no project folder (`paths.projects`), no health route
+  (`dast.health_path`) and no excepted package. A project that scans images lists its services.
+
+### The eight are frozen
+
+`_helpers.sh`, `sbom-generate.sh`, `scan-vulnerabilities.sh`, `scan-licenses.sh`, `generate-vex.sh`,
+`check-ci-hardening.sh`, `tools-install.sh` and `verify-image-digest.sh` are the template's, byte for byte:
+services that took over the template carry the same files, and they are the reviewed supply-chain contract.
+`infra/security/frozen.sha256` holds their checksums and `tests/test_frozen.py` compares them. Change behaviour in
+`run.sh`, not in them. shellcheck reads them; shfmt does not (their layout stays). `ci_hardening_lint.py` and
+`sample-vex.json` came along unchanged, but are not on the list.
 
 ## The setup actions
 

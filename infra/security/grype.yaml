@@ -1,0 +1,6 @@
+# The default Grype policy of run.sh. A project's own infra/security/grype.yaml replaces this file as a whole.
+# No ignore entry here: an accepted finding is a decision of one project.
+fail-on: high
+only-fixed: true
+add-cpes-if-none: false
+ignore: []

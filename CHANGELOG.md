@@ -19,3 +19,5 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   generator, and the pnpm version check, with helm, kubeconform, promtool, Node and the Kubernetes OpenAPI spec pinned.
 - Settings of the chart gate (manifest folders, Kubernetes version, chart flags, release, namespace, bootstrap
   environment); it refuses an input without a resource, and the pinned pnpm never switches to another version.
+- The eight frozen security scripts (`infra/security/`, byte for byte, `frozen.sha256`) with default policy files,
+  and `infra/security/run.sh`, which runs them for the project in `PROJECT_ROOT` with its settings over the defaults.

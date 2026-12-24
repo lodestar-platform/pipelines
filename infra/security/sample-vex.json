@@ -1,0 +1,28 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://openvex.dev/docs/public/vex-${VEX_ID}",
+  "author": "${VEX_AUTHOR}",
+  "version": 1,
+  "timestamp": "${VEX_TIMESTAMP}",
+  "tooling": "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/infra/security/generate-vex.sh",
+  "statements": [
+    {
+      "vulnerability": {
+        "@id": "${OSV_REF}",
+        "name": "${CVE_ID}",
+        "description": "${CVE_DESCRIPTION}"
+      },
+      "timestamp": "${VEX_TIMESTAMP}",
+      "products": [
+        {
+          "@id": "pkg:oci/${IMAGE_NAME}@sha256:${IMAGE_DIGEST}?repository_url=${IMAGE_REPOSITORY}&tag=${IMAGE_TAG}",
+          "subcomponents": [
+            { "@id": "${SUBCOMPONENT_PURL}" }
+          ]
+        }
+      ],
+      "status": "affected",
+      "action_statement": "Upgrade ${PACKAGE_NAME} to ${FIXED_VERSION} or later."
+    }
+  ]
+}
