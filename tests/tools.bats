@@ -146,3 +146,16 @@ setup() {
   run grep -E 'planted|UV_CONFIG_FILE' "${TOOLS_DIR}/uv.log"
   [ "${status}" -eq 1 ]
 }
+
+@test "a download from a busy server is tried for about two minutes" {
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >"${BATS_TEST_TMPDIR}/arguments"' 'exit 22' >"${BATS_TEST_TMPDIR}/bin/curl"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/curl"
+  for platform in linux-amd64 darwin-arm64; do
+    printf 'mise\t1.0.0\t%s\thttps://example.invalid/mise\t%064d\n' "${platform}" 0
+  done >"${PINS}"
+  PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" run bash "${script}" install
+  [ "${status}" -eq 22 ]
+  # curl waits 1, 2, 4 ... 64 seconds between eight tries
+  [[ "$(cat "${BATS_TEST_TMPDIR}/arguments")" == *"--retry 7 --retry-connrefused "* ]]
+}
