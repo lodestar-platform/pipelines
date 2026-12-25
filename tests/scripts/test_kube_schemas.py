@@ -385,7 +385,7 @@ def test_a_dropped_answer_and_a_cut_body_are_tried_again_with_the_waits(
     assert (len(calls), sleeps) == (3, [5, 20])
 
 
-def test_three_failures_end_in_one_line_without_a_traceback_and_leave_no_file(
+def test_five_failures_end_in_one_line_without_a_traceback_and_leave_no_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     module = _one(monkeypatch, tmp_path, b"crd a")
@@ -394,11 +394,11 @@ def test_three_failures_end_in_one_line_without_a_traceback_and_leave_no_file(
     with pytest.raises(SystemExit) as stop:
         module.fetch()
     assert stop.value.code == 1
-    assert (len(calls), sleeps) == (3, [5, 20])
+    assert (len(calls), sleeps) == (5, [5, 20, 45, 60])
     err = capsys.readouterr().err.strip().splitlines()
     assert len(err) == 1
     assert URL in err[0]
-    assert "3 attempts" in err[0]
+    assert "5 attempts" in err[0]
     assert "refused" in err[0]
     assert list((tmp_path / "cache").iterdir()) == []
 
