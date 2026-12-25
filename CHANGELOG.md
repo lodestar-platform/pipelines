@@ -12,6 +12,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   the shared build at a final tag, with provenance, SBOM and the statements the profile requires; other spellings of
   the image path and image volumes of the project are refused. For public repositories only (`docs/admission.md`).
   `policy/tests/kind-proof.sh` proves them on a throwaway kind cluster.
+- A Renovate preset, `renovate/default.json5`: grouped updates, 7 days of release age, our own releases at once and by
+  final tag, no automerge (`docs/renovate.md`).
 - `reusable-chart-release.yml`: on a `v*` tag it packages the project's chart at the tag's version, pushes it once to
   `ghcr.io/OWNER/REPO/charts/NAME`, signs, attests and verifies it (`docs/README.md`, "Release the chart").
   `verify-image.sh` takes `--chart`.
