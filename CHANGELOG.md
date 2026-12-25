@@ -91,6 +91,9 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- The download of the CRD sources waits longer for a busy server: five attempts over about two minutes, not three over
+  25 seconds.
+- `scripts/tools.sh` tries a download from a busy server for about two minutes, not for seven seconds.
 - `kubeconform.sh` fails when no pinned schemas are those of the chart's `kubeVersion` floor, and `kube_schemas.py` when
   a CRD kind is listed twice or a source is not https with a sha256.
 - The pin check fails for a Dockerfile that `project.yaml` names and that is missing, and for a Renovate annotation in

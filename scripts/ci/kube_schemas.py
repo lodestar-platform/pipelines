@@ -184,8 +184,9 @@ def cached(sha: str) -> bytes:
     return data
 
 
-FETCH_ATTEMPTS = 3
-FETCH_WAITS = (5, 20)  # seconds before the second and the third attempt
+FETCH_ATTEMPTS = 5
+# Seconds before each further attempt: GitHub answers 503 for a minute at times.
+FETCH_WAITS = (5, 20, 45, 60)
 
 
 def _transient(err: Exception) -> bool:
@@ -218,10 +219,11 @@ urllib.request.install_opener(urllib.request.build_opener(_HttpsOnlyRedirect))
 
 
 def download(name: str, url: str) -> bytes:
-    """The body of an https url; a network failure is tried 3 times (5 s, then 20 s apart)."""
+    """The body of an https url; a network failure is tried again after each of FETCH_WAITS."""
     for attempt in range(1, FETCH_ATTEMPTS + 1):
         try:
-            # 30 s, not 60: three attempts multiply it, and the chart job ends after 10 minutes.
+            # 30 s, not 60: the attempts multiply it (with the waits: under 5 minutes),
+            # and the chart job ends after 10 minutes.
             with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 (https only, checked by the caller)
                 data: bytes = response.read()
         except (OSError, http.client.HTTPException) as err:
