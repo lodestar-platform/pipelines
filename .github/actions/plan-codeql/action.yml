@@ -1,0 +1,22 @@
+name: List the languages for CodeQL
+description: >-
+  The languages of the project's tracked files that the sast gate scans (scripts/sast.py). The workspace is the project's
+  checkout with its whole history. A project with none of them fails.
+outputs:
+  languages:
+    description: A JSON list, for strategy.matrix.
+    value: ${{ steps.languages.outputs.languages }}
+runs:
+  using: composite
+  steps:
+    - id: languages
+      name: List the languages
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        python3 "$OWN/scripts/sast.py" languages

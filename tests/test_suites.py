@@ -97,6 +97,7 @@ def test_each_entry_is_one_job(repo, tmp_path):
             "frontend": "nextjs",
             "browser": False,
             "targets": "kind-live kind-smoke",
+            "dast": False,
         },
         {
             "name": "newest, astro: kind-e2e",
@@ -104,15 +105,37 @@ def test_each_entry_is_one_job(repo, tmp_path):
             "frontend": "astro",
             "browser": True,
             "targets": "kind-e2e",
+            "dast": True,
         },
     ]
+
+
+@pytest.mark.parametrize(
+    ("nodes", "marked"),
+    [
+        (["floor", "newest", "newest"], 1),
+        (["newest", "floor"], 0),
+        (["floor", "floor"], 0),
+    ],
+)
+def test_zap_runs_in_exactly_one_job_the_first_of_the_newest_node(repo, tmp_path, nodes, marked):
+    rows = "".join(f"  - {{node: {node}, targets: [t{n}]}}\n" for n, node in enumerate(nodes))
+    commit(repo, "name: x\nkind_suites:\n" + rows)
+    found, _, said = suites(repo, tmp_path)
+    assert [n for n, job in enumerate(found) if job["dast"]] == [marked]
+    assert f"the ZAP baseline (`dast`) runs after `t{marked}`" in said
+
+
+def test_the_project_cannot_choose_or_drop_the_zap_job(repo, tmp_path):
+    commit(repo, "name: x\nkind_suites:\n  - {node: newest, targets: [a], dast: false}\n")
+    assert "a mapping with" in suites(repo, tmp_path, code=2)
 
 
 def test_the_live_suite_has_its_own_list_without_nodes(repo, tmp_path):
     commit(repo, KIND)
     found, _, _ = suites(repo, tmp_path, "live")
     assert [(e["name"], e["targets"]) for e in found] == [("nextjs: ci-live", "ci-live")]
-    assert "node" not in found[0]
+    assert "node" not in found[0] and "dast" not in found[0]
 
 
 @pytest.mark.parametrize(

@@ -30,15 +30,15 @@ reason. "Verdict" compares `production` with today.
 | `chart` | required | required | `reusable-chart.yml`: `chart`, called by `ci.yml`: `chart` | required / required | same |
 | `kind` | required | off | `reusable-kind.yml`: `kind`; `ci.yml`: `kind` runs on pull requests only | required / required | stronger on main |
 | `live-suite` | advisory | required | `reusable-live.yml`: `live`, `live-astro` | advisory / required | same |
-| `sast` | required job, off when `CODE_SECURITY` is `off` | the same | `security.yml`: `codeql`. A rule that blocks on findings: not found | required / required | same job; whether findings must block is open |
+| `sast` | required job, off when `CODE_SECURITY` is `off` | the same | `security.yml`: `codeql`. A rule that blocks on findings: not found | required / required | stronger: new high and critical findings block |
 | `iac-scan` | advisory | advisory | `security.yml`: `advisory` (checkov, kubescape); only a tool error fails | required / required | stronger |
 | `sbom` | off | required | `reusable-build.yml`: `sbom`, `attest-sbom` | off / required | same |
 | `vulnerability` | off | required at `high`, fixed findings only; VEX advisory | `reusable-build.yml`: `grype`; `release.yml`: `vex`; `infra/security/grype.yaml` | off / required, `medium`, VEX | stronger |
 | `licences` | off | advisory | `release.yml`: `grant` | off / required | stronger |
-| `dast` | advisory | advisory, after the release | `reusable-kind.yml`: `kind` (ZAP steps); `dast.yml`: `dast` | advisory / required | same on PR, stronger on main |
+| `dast` | advisory | advisory, after the release | `reusable-kind.yml`: `kind` (ZAP steps); `dast.yml`: `dast` | advisory / required | same on PR; on main the scan must finish, findings are reported as today |
 | `advisory-scanners` | advisory | advisory | `security.yml`: `pip-audit`, `advisory` (osv, guarddog) | advisory / advisory | same |
 | `docs` | required | required | `ci.yml`: `repo` (`docs-links`, `docs-shell-lint`), `docs-site` | required / required | same |
-| `scorecard` | off | advisory; threshold: not found | `scorecard.yml`: `analysis` | off / required | stronger, once there is a threshold |
+| `scorecard` | off | advisory; threshold: not found | `scorecard.yml`: `analysis` | off / required | stronger: at least 6.0, and four checks at 10 |
 | `pr-title` | required | off | `pr-title.yml`: `title`; required per `wiki/github-repository-settings.md` | required / off | same |
 | `ai-review` | advisory, only when `PR_AGENT_ENABLED` is `true` | off | `pr-agent.yml`: `review` | advisory / off | same |
 

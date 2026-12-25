@@ -1,14 +1,23 @@
 # The kind gate for the project that calls it: a throwaway cluster of each listed node image, the project's deploy
 # (make ci-kind-deploy) and its suites (kind_suites of project.yaml). The cluster, its tools, the time limits and the
-# verdict are this repository's; what is deployed and tested is the project's. No secret, no registry login; a
-# read-only token. A called workflow takes the gate's mode as an input and reports the gate's result (docs/gates.md).
+# verdict are this repository's; what is deployed and tested is the project's. One of the jobs also runs the ZAP
+# baseline against the deployed app: the dast gate, judged in a job of its own. No secret, no registry login; a
+# read-only token. A called workflow takes each gate's mode as an input and reports the gate's result (docs/gates.md).
 name: Kind
 
 on:
   workflow_call:
     inputs:
-      required:
-        description: A failure blocks; false only reports it.
+      required-kind:
+        description: A failure of the cluster tests blocks; false only reports it.
+        type: boolean
+        default: true
+      required-dast:
+        description: The same for the ZAP baseline.
+        type: boolean
+        default: true
+      run-dast:
+        description: false leaves the ZAP baseline out.
         type: boolean
         default: true
       kind-cluster:
@@ -69,7 +78,7 @@ jobs:
     name: Suites
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    continue-on-error: ${{ !inputs.required }}
+    continue-on-error: ${{ !inputs.required-kind }}
     outputs:
       matrix: ${{ steps.suites.outputs.matrix }}
       base: ${{ steps.suites.outputs.base }}
@@ -95,8 +104,9 @@ jobs:
     needs: [settings, suites]
     if: needs.suites.outputs.matrix != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    continue-on-error: ${{ !inputs.required }}
+    # Deploy 40, suites 25; the job that runs ZAP has 15 more for it, and time for the cluster itself.
+    timeout-minutes: ${{ matrix.dast && inputs.run-dast && 95 || 60 }}
+    continue-on-error: ${{ !inputs.required-kind }}
     outputs:
       failed: ${{ steps.result.outputs.failed }}
     permissions:
@@ -126,7 +136,7 @@ jobs:
         uses: $/.github/actions/run-suites
         with:
           targets: ci-kind-deploy
-          required: ${{ inputs.required }}
+          required: ${{ inputs.required-kind }}
           frontend: ${{ matrix.frontend }}
           limit: 40m
           cluster: ${{ needs.settings.outputs.kind-cluster }}
@@ -158,9 +168,17 @@ jobs:
         uses: $/.github/actions/run-suites
         with:
           targets: ${{ matrix.targets }}
-          required: ${{ inputs.required }}
+          required: ${{ inputs.required-kind }}
           frontend: ${{ matrix.frontend }}
           limit: 25m
+          cluster: ${{ needs.settings.outputs.kind-cluster }}
+      # Last of the project's code: ZAP's spider uses up the app's rate limit. It never fails this job.
+      - name: ZAP baseline (make ci-kind-dast)
+        if: matrix.dast && inputs.run-dast
+        uses: $/.github/actions/scan-dast
+        with:
+          required: ${{ inputs.required-dast }}
+          frontend: ${{ matrix.frontend }}
           cluster: ${{ needs.settings.outputs.kind-cluster }}
       - name: End the cluster
         if: always()
@@ -173,10 +191,28 @@ jobs:
         if: always() && job.status != 'success'
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
+  # The verdict on ZAP's report, on a machine that ran nothing of the project. Without a report it is red.
+  dast:
+    name: ZAP verdict
+    needs: [kind]
+    if: ${{ !cancelled() && inputs.run-dast }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: ${{ !inputs.required-dast }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions: {}
+    steps:
+      - uses: $/.github/actions/check-dast
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
   # One result for each gate: the caller's final check reads this, not the result of the call.
   report:
     name: Gate report
-    needs: [settings, suites, kind]
+    needs: [settings, suites, kind, dast]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -188,4 +224,4 @@ jobs:
         uses: $/.github/actions/report-gates
         with:
           needs: ${{ toJSON(needs) }}
-          gates: '{"kind": ["settings", "suites", "kind"]}'
+          gates: '{"kind": ["settings", "suites", "kind"], "dast": ["settings", "dast"]}'

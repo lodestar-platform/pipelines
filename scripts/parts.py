@@ -124,7 +124,8 @@ CALLS = {
     "pr-title": {"pr-title": ()},
     "chart": {"chart": ("chart",)},
     "container-hardening": {"container-hardening": ("images",)},
-    "kind": {"kind": ("kind",)},
+    # ZAP scans the app that the cluster job deployed.
+    "kind": {"kind": ("kind",), "dast": ("kind",)},
     "live-suite": {"live-suite": ("live",)},
     # It always runs: secret templates and bats tests read the whole project.
     "shell-policy-tests": {"shell-policy-tests": ()},
@@ -138,6 +139,8 @@ CALLS = {
             "pins",
             "iac-scan",
             "advisory-scanners",
+            "sast",
+            "scorecard",
         ),
         (),
     ),

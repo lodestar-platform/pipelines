@@ -1,0 +1,12 @@
+name: Remove the project's CodeQL settings
+description: >-
+  Removes what CodeQL would read of the checkout as its own settings (scripts/sast.py clear): .github/codeql, whose
+  extensions can cut a flow, and every codeql-database.yml, which can switch a folder off. It runs before init.
+runs:
+  using: composite
+  steps:
+    - name: Remove the settings
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: python3 "$OWN/scripts/sast.py" clear

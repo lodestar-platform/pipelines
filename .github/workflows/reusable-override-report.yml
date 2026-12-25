@@ -1,0 +1,22 @@
+# The weekly list of a project's gate overrides (docs/README.md, "The weekly override report"). It reads the default
+# branch's file, writes a summary and an artifact, and opens nothing. No secret; a read-only token.
+name: Override report
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  overrides:
+    name: Gate overrides
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }} # also when a manual run starts on another branch
+      - uses: $/.github/actions/report-overrides

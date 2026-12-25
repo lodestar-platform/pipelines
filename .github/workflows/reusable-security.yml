@@ -1,6 +1,6 @@
 # The security scans that only read code, for the project that calls this. One job for each scanner; none runs the
 # project's code. A called workflow takes each gate's mode as an input and reports the gate's result
-# (docs/gates.md). No secret; every token is read-only.
+# (docs/gates.md). No secret; every token is read-only but that of the job that uploads CodeQL's findings.
 name: Security
 
 on:
@@ -27,6 +27,23 @@ on:
       required-advisory-scanners:
         type: boolean
         default: true
+      required-sast:
+        type: boolean
+        default: true
+      sast-fail-level:
+        description: high blocks new CodeQL findings from high on; none only reports them.
+        type: string
+        default: high
+      run-scorecard:
+        type: boolean
+        default: true
+      required-scorecard:
+        type: boolean
+        default: true
+      scorecard-threshold:
+        description: The least Scorecard total; none only reports.
+        type: string
+        default: "6.0"
     outputs:
       report:
         description: One result for each gate, as JSON.
@@ -203,10 +220,140 @@ jobs:
         if: always() && job.status != 'success'
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
+  # sast: the languages, the scan with its verdict, and the upload, which alone may write.
+  codeql-languages:
+    name: Languages for CodeQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: ${{ !inputs.required-sast }}
+    outputs:
+      languages: ${{ steps.languages.outputs.languages }}
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: languages
+        uses: $/.github/actions/plan-codeql
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    needs: [codeql-languages]
+    if: needs.codeql-languages.outputs.languages != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: ${{ !inputs.required-sast }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+      security-events: read # the default branch's findings, to tell which are new
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(needs.codeql-languages.outputs.languages) }}
+    env:
+      # Else a pull request's result holds only what lies in the changed lines.
+      CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/clear-codeql-settings
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+          output: ${{ runner.temp }}/codeql-results
+          upload: never
+          upload-database: false
+      - uses: $/.github/actions/check-codeql
+        with:
+          language: ${{ matrix.language }}
+          fail-level: ${{ inputs.sast-fail-level }}
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # After the verdict, red or not: the findings belong into code scanning, and the default branch's are what the
+  # next pull request is compared with. A pull request from a fork has no right to write.
+  codeql-upload:
+    name: CodeQL upload (${{ matrix.language }})
+    needs: [codeql-languages, codeql]
+    if: ${{ !cancelled() && needs.codeql-languages.outputs.languages != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-sast }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+      security-events: write # uploads the findings to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(needs.codeql-languages.outputs.languages) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: codeql-${{ matrix.language }}
+          path: ${{ runner.temp }}/codeql
+      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/codeql/codeql.sarif
+          category: /language:${{ matrix.language }}
+      - name: Say that a fork uploads nothing
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: echo "- CodeQL - a pull request from a fork uploads no findings; the verdict and the artifact hold them" >> "$GITHUB_STEP_SUMMARY"
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  scorecard:
+    name: OpenSSF Scorecard
+    if: inputs.run-scorecard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-scorecard }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/scan-scorecard
+        with:
+          threshold: ${{ inputs.scorecard-threshold }}
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
   # One result for each gate: the caller's final check reads this, not the result of the call.
   report:
     name: Gate report
-    needs: [secret-scan, workflow-hardening, dependency-review, pins, iac-scan, pip-audit, osv-scanner, guarddog]
+    needs: [secret-scan, workflow-hardening, dependency-review, pins, iac-scan, pip-audit, osv-scanner, guarddog, codeql-languages, codeql, codeql-upload, scorecard]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -219,4 +366,4 @@ jobs:
         with:
           needs: ${{ toJSON(needs) }}
           gates: >-
-            {"secret-scan": ["secret-scan"], "workflow-hardening": ["workflow-hardening"], "dependency-review": ["dependency-review"], "pins": ["pins"], "iac-scan": ["iac-scan"], "advisory-scanners": ["pip-audit", "osv-scanner", "guarddog"]}
+            {"secret-scan": ["secret-scan"], "workflow-hardening": ["workflow-hardening"], "dependency-review": ["dependency-review"], "pins": ["pins"], "iac-scan": ["iac-scan"], "advisory-scanners": ["pip-audit", "osv-scanner", "guarddog"], "sast": ["codeql-languages", "codeql", "codeql-upload"], "scorecard": ["scorecard"]}

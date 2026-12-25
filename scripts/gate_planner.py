@@ -7,6 +7,8 @@ Usage:
                        [--not-applicable GATE=REASON]... --today YYYY-MM-DD
   gate_planner.py summary                  (the plan on stdin, Markdown on stdout)
   gate_planner.py expiring --overrides FILE --today YYYY-MM-DD [--days 14]
+  gate_planner.py report --project FILE --overrides FILE --today YYYY-MM-DD
+                                           (every override as Markdown, the invalid ones too)
 
 docs/gates.md says the rules in plain words. No network, no git.
 
@@ -29,9 +31,11 @@ CONTEXTS = ("pull_request", "main")
 MODES = ("off", "advisory", "required")  # the weakest first
 PROFILES = ("lite", "standard", "production")  # the weakest first
 FAIL_LEVELS = ("high", "medium")  # the weakest first
+SAST_LEVELS = ("none", "high")  # the weakest first
 RUNS_ON = {"main": "runs on main", "pull_request": "runs on pull requests"}
-NOT_APPLICABLE = (
-    "no-backend no-database no-frontend no-chart no-images no-docs no-iac paths-unchanged".split()
+NOT_APPLICABLE = tuple(
+    "no-backend no-database no-frontend no-chart no-images no-docs no-iac tag".split()
+    + ["paths-unchanged"]
 )
 PROJECT_KEYS = set(
     "profile name frontends dockerfiles docs_site manifest_folders kind_suites live_suites".split()
@@ -144,10 +148,12 @@ def load_profile(name: str, gates: dict[str, dict]) -> dict:
                 )
     settings = data["settings"]
     need(
-        has_keys(settings, ["vulnerability", "scorecard"])
+        has_keys(settings, ["vulnerability", "sast", "scorecard"])
         and has_keys(settings["vulnerability"], ["fail_level", "vex"])
         and settings["vulnerability"]["fail_level"] in FAIL_LEVELS
         and isinstance(settings["vulnerability"]["vex"], bool)
+        and has_keys(settings["sast"], ["fail_level"])
+        and settings["sast"]["fail_level"] in SAST_LEVELS
         and has_keys(settings["scorecard"], ["threshold"])
         and type(settings["scorecard"]["threshold"]) in (type(None), int, float),
         f"{path}: bad settings",
@@ -283,12 +289,14 @@ def stricter(base: dict, head: dict) -> dict:
 
 def stricter_settings(one: dict, two: dict) -> dict:
     levels = [s["vulnerability"]["fail_level"] for s in (one, two)]
+    findings = [s["sast"]["fail_level"] for s in (one, two)]
     thresholds = [s["scorecard"]["threshold"] for s in (one, two)]
     return {
         "vulnerability": {
             "fail_level": max(levels, key=FAIL_LEVELS.index),
             "vex": one["vulnerability"]["vex"] or two["vulnerability"]["vex"],
         },
+        "sast": {"fail_level": max(findings, key=SAST_LEVELS.index)},
         "scorecard": {"threshold": max((t for t in thresholds if t is not None), default=None)},
     }
 
@@ -440,6 +448,51 @@ def expiring(args: argparse.Namespace) -> str:
     return "\n".join(lines) or f"No override ends within {args.days} days."
 
 
+def described(entry: dict, word: str) -> str:
+    line = (
+        f"- {code(entry.get('gate'))} on {code(entry.get('context'))}: "
+        f"{code(entry.get('mode'))}, {word} {code(entry.get('expires'))}. "
+        f"Reason: {code(entry.get('reason'))}. Owner: {code(entry.get('owner'))}."
+    )
+    return line + (f" ADR: {code(entry['adr'])}." if "adr" in entry else "")
+
+
+def report(args: argparse.Namespace) -> str:
+    """Every override of the project: the active ones, the expired ones and the refused ones."""
+    today, gates = read_date(args.today, "--today"), load_gates()
+    profile = load_profile(project_profile(args.project), gates)
+    active, expired, refused, seen = [], [], [], set()
+    for number, entry in enumerate(read_list(args.overrides), 1):
+        if not isinstance(entry, dict):
+            refused.append(f"- {code(f'entry {number}: not a mapping')}")
+            continue
+        key = (str(entry.get("gate")), str(entry.get("context")))
+        try:
+            expires = read_date(str(entry.get("expires")), "expires")
+            if expires <= today:
+                expired.append((expires, described(entry, "ended")))
+                continue
+            check_override(entry, gates, profile, today)
+            need(key not in seen, "the same gate and context twice")
+            seen.add(key)
+            soon = " **Within 14 days.**" if (expires - today).days <= 14 else ""
+            active.append((expires, described(entry, "ends") + soon))
+        except PlanError as error:
+            why = code(f"entry {number}: {error}")
+            refused.append(f"{described(entry, 'ends')} Refused: {why}")
+    if expired or refused:
+        count = len(expired) + len(refused)
+        print(f"::warning title=Gate overrides::{count} expired or refused", file=sys.stderr)
+    lines = ["## Gate overrides"]
+    for title, found in (
+        ("Active", [line for _, line in sorted(active)]),
+        ("No longer valid", [line for _, line in sorted(expired)]),
+        ("Refused", refused),
+    ):
+        lines += ["", f"### {title}", "", *(found or ["None."])]
+    return "\n".join(lines)
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         super().error(clean(message))
@@ -464,6 +517,11 @@ def main(argv: list[str] | None = None) -> int:
     ending.add_argument("--overrides", type=Path, required=True)
     ending.add_argument("--today", required=True)
     ending.add_argument("--days", type=int, default=14)
+    listing = commands.add_parser("report", allow_abbrev=False)
+    listing.set_defaults(run=report)
+    listing.add_argument("--project", type=Path, required=True)
+    listing.add_argument("--overrides", type=Path, required=True)
+    listing.add_argument("--today", required=True)
     args = parser.parse_args(argv)
     try:
         output = args.run(args)

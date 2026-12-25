@@ -88,5 +88,8 @@ settings:
   vulnerability:
     fail_level: high
     vex: false
+  sast:
+    # The scan must finish; its findings are only reported.
+    fail_level: none
   scorecard:
     threshold: null

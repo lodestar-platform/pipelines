@@ -293,6 +293,16 @@ def test_a_tag_is_planned_only_when_its_commit_is_on_the_default_branch(project,
     run(project, tmp_path, event="workflow_dispatch", at="refs/tags/x", code=2)
 
 
+def test_scorecard_does_not_run_on_a_tag_and_the_plan_says_why(project, tmp_path):
+    origin_main(project, commit(project, BASE))
+    for event in ("push", "workflow_dispatch"):
+        plan, _ = run(project, tmp_path, event=event, at="refs/tags/v1.0.0")
+        assert plan["gates"]["scorecard"] == {"mode": "off", "reason": "tag"}
+        assert plan["gates"]["sast"]["mode"] == "required"
+        plan, _ = run(project, tmp_path, event=event)
+        assert plan["gates"]["scorecard"]["mode"] != "off"
+
+
 def test_a_base_file_that_is_no_text_counts_as_broken(project, tmp_path):
     commit(project, BASE)
     (project / "project.yaml").write_bytes(b"name: \xff\n")
@@ -1054,6 +1064,28 @@ def test_they_are_unchanged_only_when_git_shows_nothing_they_read(
     assert (plan["parts"]["kind"], plan["parts"]["live"]) == (kind, live)
     off = "paths-unchanged" if kind == "unchanged" else ""
     assert reasons(plan, "kind") == {"kind": off}
+
+
+def test_zap_goes_with_the_cluster_and_with_a_backend(project, tmp_path):
+    plan, _ = pr(project, tmp_path, CLUSTERED, {"notes.txt": "2\n"})
+    assert reasons(plan, "dast") == {"dast": "paths-unchanged"}
+    plan, _ = run(project, tmp_path, event="push")
+    assert reasons(plan, "dast") == {"dast": ""}
+    commit(project, {name: None for name in CLUSTERED if name.startswith("charts/app/")})
+    plan, _ = run(project, tmp_path, event="push")
+    assert reasons(plan, "dast") == {"dast": "no-chart"}
+
+
+def test_without_a_backend_zap_has_nothing_to_scan(project, tmp_path):
+    files = {
+        "project.yaml": "name: x\n",
+        "frontend-nextjs/a": "1\n",
+        "charts/app/Chart.yaml": "1\n",
+    }
+    commit(project, files)
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["kind"] == "run"
+    assert reasons(plan, "kind", "dast") == {"kind": "", "dast": "no-backend"}
 
 
 def test_a_filter_without_their_names_keeps_them_running(project, tmp_path):

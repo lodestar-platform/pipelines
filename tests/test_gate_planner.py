@@ -162,15 +162,26 @@ def test_each_profile_is_at_least_as_strict_as_the_one_below():
 
 
 @pytest.mark.parametrize(
-    ("profile", "level", "vex"),
-    [("lite", "high", False), ("standard", "high", False), ("production", "medium", True)],
+    ("profile", "level", "vex", "sast", "score"),
+    [
+        ("lite", "high", False, "none", None),
+        ("standard", "high", False, "none", None),
+        ("production", "medium", True, "high", 6.0),
+    ],
 )
-def test_the_settings_of_a_profile(run, profile, level, vex):
+def test_the_settings_of_a_profile(run, profile, level, vex, sast, score):
     plan = run("main", f"profile: {profile}\n")
     assert plan["settings"] == {
         "vulnerability": {"fail_level": level, "vex": vex},
-        "scorecard": {"threshold": None},
+        "sast": {"fail_level": sast},
+        "scorecard": {"threshold": score},
     }
+
+
+def test_a_pull_request_cannot_lower_the_limits_of_its_base(run):
+    plan = run("pull_request", "profile: lite\n", base="profile: production\n")
+    assert plan["settings"]["sast"] == {"fail_level": "high"}
+    assert plan["settings"]["scorecard"] == {"threshold": 6.0}
 
 
 def test_no_profile_means_standard(run):
@@ -241,6 +252,8 @@ def cell(gate, context, value):
         lambda data: data["settings"]["vulnerability"].__setitem__("vex", "yes"),
         lambda data: data["settings"]["scorecard"].__setitem__("threshold", "7"),
         lambda data: data["settings"].pop("scorecard"),
+        lambda data: data["settings"].pop("sast"),
+        lambda data: data["settings"]["sast"].__setitem__("fail_level", "medium"),
         lambda data: data.__setitem__("extra", 1),
     ],
 )
@@ -454,6 +467,7 @@ def test_the_stricter_threshold_is_the_higher_number(one, two, expected):
     def settings(threshold):
         return {
             "vulnerability": {"fail_level": "high", "vex": False},
+            "sast": {"fail_level": "none"},
             "scorecard": {"threshold": threshold},
         }
 
@@ -525,7 +539,7 @@ MAY_SWITCH_OFF = {
     "no-backend": "api-compatibility integration-tests dast",
     "no-database": "migration-lint",
     "no-frontend": "accessibility lighthouse",
-    "no-chart": "chart kind",
+    "no-chart": "chart kind dast",
     "no-images": "signed-images sbom vulnerability licences dast container-hardening live-suite",
     "no-docs": "docs",
     "no-iac": "iac-scan",
@@ -762,6 +776,58 @@ def test_expiring_with_nothing_and_with_no_file(tmp_path):
         path.write_text(text)
         result = cli("expiring", "--overrides", str(path), "--today", "2027-01-10")
         assert result.returncode == 2 and result.stdout == ""
+
+
+def report(tmp_path, entries, project="profile: production\n"):
+    names = {"project.yaml": project, "o.yaml": entries}
+    for name, text in names.items():
+        (tmp_path / name).write_text(text if isinstance(text, str) else yaml.safe_dump(text))
+    args = ("--project", str(tmp_path / "project.yaml"), "--overrides", str(tmp_path / "o.yaml"))
+    return cli("report", *args, "--today", TODAY.isoformat())
+
+
+def test_the_report_names_every_override_with_reason_and_end(tmp_path):
+    entries = [
+        entry("kind", days=40, reason="late one"),
+        entry("sast", days=3, reason="soon one"),
+        entry("lint", days=0, reason="old one"),
+        entry("docs", adr=None, reason="no record"),
+        entry("secret-scan", reason="on the floor"),
+        "text",
+    ]
+    result = report(tmp_path, entries)
+    assert result.returncode == 0, result.stderr
+    active, rest = result.stdout.split("### No longer valid")
+    expired, broken = rest.split("### Refused")
+    # The next one to end comes first.
+    assert active.index("soon one") < active.index("late one")
+    assert (TODAY + timedelta(days=3)).isoformat() in active and "14 days" in active
+    assert "old one" in expired and "ended" in expired
+    assert "no record" in broken and "adr" in broken and "on the floor" in broken
+    assert "entry 6" in broken
+    # One annotation for what needs somebody.
+    assert result.stderr.count("::warning") == 1 and "4" in result.stderr
+
+
+def test_the_report_of_an_empty_file_and_of_one_that_cannot_be_read(tmp_path):
+    result = report(tmp_path, "[]\n")
+    assert result.returncode == 0 and "None." in result.stdout and result.stderr == ""
+    for text in ("[\n", "a: b\n", ""):
+        result = report(tmp_path, text)
+        assert result.returncode == 2 and result.stdout == ""
+    assert report(tmp_path, "[]\n", project="profile: nope\n").returncode == 2
+
+
+def test_the_report_repeats_an_entry_that_is_there_twice_as_refused(tmp_path):
+    result = report(tmp_path, [entry("kind"), entry("kind")])
+    assert "twice" in result.stdout.split("### Refused")[1]
+
+
+def test_text_of_an_override_stays_text_in_the_report(tmp_path):
+    hostile = entry("kind", reason=HOSTILE, owner="``` " + HOSTILE)
+    result = report(tmp_path, [hostile, {**hostile, "expires": "x " + HOSTILE}, HOSTILE])
+    assert result.returncode == 0 and "::" not in result.stdout and "#[" not in result.stdout
+    assert all(line.count("`") % 2 == 0 for line in result.stdout.splitlines())
 
 
 # The schema of the overrides file.
