@@ -25,6 +25,8 @@ for tool in uv python3 awk grep mktemp; do
     exit 127
   }
 done
+# As in tools.sh: uv takes no setting from the caller's environment.
+for v in $(compgen -e | grep -E '^(UV|PIP)_' || true); do unset "${v}"; done
 pinned=""
 for pins in "${project}/tools/pins.tsv" "${own}/tools/pins.tsv"; do
   [[ -n "${pinned}" || ! -f "${pins}" ]] || pinned="$(awk '$1 == "python" { print $2; exit }' "${pins}")"

@@ -63,7 +63,7 @@ gates:
     description: "Static analysis (CodeQL)."
     not_applicable: []
   - id: iac-scan
-    description: "Infrastructure-as-code scan (checkov)."
+    description: "Infrastructure-as-code scan (checkov): Terraform, CloudFormation and Kubernetes files."
     not_applicable: [no-iac, paths-unchanged]
   - id: sbom
     description: "A software bill of materials per image."

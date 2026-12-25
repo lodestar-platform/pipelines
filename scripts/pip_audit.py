@@ -7,7 +7,8 @@ uv writes each lock that git tracks as requirements with their hashes (the whole
 extras and groups, without the project itself); pip-audit reads those files alone. Markers are taken
 off, so that what they would hide here is audited too. OUT keeps the files and the reports. Green
 only when every `name==version` of each export is in a report. A pyproject.toml with dependencies
-needs a uv.lock in its folder or in the workspace above it, a requirements*.txt one in its folder.
+needs a uv.lock in its folder or in the workspace above it, a requirements*.txt one in its folder;
+the export must hold each direct dependency and each requirements row.
 
 Environment: as scan_guard.py.
 Exit codes: 0 nothing found, 1 findings, 3 not (completely) audited, 127 no uv or pip-audit.
@@ -59,10 +60,10 @@ def under(path: PurePosixPath, patterns: list[str]) -> bool:
     )
 
 
-def locked(folder: PurePosixPath, locks: set[str]) -> bool:
-    """Whether a lock of this folder, or of the workspace it is a member of, pins its packages."""
+def locked(folder: PurePosixPath, locks: set[str]) -> str | None:
+    """The lock of this folder, or of the workspace it is a member of."""
     if str(folder / "uv.lock") in locks:
-        return True
+        return str(folder / "uv.lock")
     for above in folder.parents:
         if str(above / "uv.lock") not in locks:
             continue
@@ -70,25 +71,66 @@ def locked(folder: PurePosixPath, locks: set[str]) -> bool:
         workspace = workspace.get("workspace", {})
         below = folder.relative_to(above)
         if under(below, workspace.get("members", [])):
-            return not under(below, workspace.get("exclude", []))
-    return False
+            excluded = under(below, workspace.get("exclude", []))
+            return None if excluded else str(above / "uv.lock")
+    return None
 
 
-def unlocked(tracked: list[str], locks: set[str]) -> list[str]:
-    found = []
+def manifests(tracked: list[str], locks: set[str]) -> dict[str, list[dict]]:
+    """lock -> the pyproject.toml files it has to pin. Refuses what no lock covers."""
+    for name in sorted(locks):
+        if str(PurePosixPath(name).parent / "pyproject.toml") not in tracked:
+            raise Refused(f"{shown(name)}: no pyproject.toml beside it")
+    found: dict[str, list[dict]] = {name: [] for name in locks}
+    missing = []
     for name in tracked:
         path = PurePosixPath(name)
         if path.name == "pyproject.toml":
-            if depends(toml(name)) and not locked(path.parent, locks):
-                found.append(name)
-        elif (
-            fnmatchcase(path.name, "requirements*.txt")
-            and str(path.parent / "uv.lock") not in locks
-        ):
-            text = Path(name).read_text(encoding="utf-8", errors="replace")
-            if any(line.strip() and line.strip()[0] != "#" for line in text.splitlines()):
-                found.append(name)
+            data = toml(name)
+            if lock := locked(path.parent, locks):
+                found[lock].append(data)
+            elif depends(data):
+                missing.append(name)
+        elif fnmatchcase(path.name, "requirements*.txt"):
+            if str(path.parent / "uv.lock") not in locks and requirement_rows(name):
+                missing.append(name)
+    if missing:
+        raise Refused(f"Python dependencies without a uv.lock: {shown(', '.join(missing))}")
     return found
+
+
+def requirement_rows(name: str) -> list[str]:
+    text = Path(name).read_text(encoding="utf-8", errors="replace").replace("\\\n", " ")
+    lines = (re.sub(r"(^|\s)(#|--hash=).*", "", line).strip() for line in text.splitlines())
+    return [line for line in lines if line]
+
+
+def covered(lock: str, wanted: dict, pyprojects: list[dict], tracked: list[str]) -> None:
+    """The export holds what the manifests of the lock ask for: --frozen takes a stale lock."""
+    members = {normal(str(one.get("project", {}).get("name", ""))) for one in pyprojects}
+    for data in pyprojects:
+        project, tool = data.get("project", {}), data.get("tool", {})
+        asked = list(project.get("dependencies", []))
+        for group in project.get("optional-dependencies", {}).values():
+            asked += group
+        for group in data.get("dependency-groups", {}).values():
+            asked += [one for one in group if isinstance(one, str)]
+        asked += tool.get("uv", {}).get("dev-dependencies", [])
+        asked += set(tool.get("poetry", {}).get("dependencies", {})) - {"python"}
+        for one in asked:
+            named = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", one)
+            if not named or normal(named[1]) not in {*wanted, *members}:
+                raise Refused(f"{shown(lock)} does not hold `{shown(one)}`: it is behind")
+    folder = PurePosixPath(lock).parent
+    for name in tracked:
+        path = PurePosixPath(name)
+        if path.parent != folder or not fnmatchcase(path.name, "requirements*.txt"):
+            continue
+        for line in requirement_rows(name):
+            row = re.fullmatch(r"([A-Za-z0-9._-]+)(?:\[[^\]]*\])?==([^\s;]+)\s*(;.*)?", line)
+            # `-e .` is the project itself, as `uv export` writes it.
+            if line != "-e ." and not (row and row[2] in wanted.get(normal(row[1]), {})):
+                raise Refused(f"{shown(name)}: `{shown(line)}` is not in {shown(lock)}")
 
 
 def rows(requirements: Path) -> dict[str, dict[str, set[str]]]:
@@ -135,8 +177,7 @@ def audit(out: Path) -> int:
     for name in sorted(files(trusted())):
         if PurePosixPath(name).name == "uv.lock" and name not in tracked:
             removed(name)
-    if missing := unlocked(tracked, set(locks)):
-        raise Refused(f"Python dependencies without a uv.lock: {shown(', '.join(missing))}")
+    pinned = manifests(tracked, set(locks))
     if not locks:
         summary("pip-audit: no uv.lock and no Python manifest with dependencies: nothing to audit")
         return 0
@@ -156,6 +197,7 @@ def audit(out: Path) -> int:
         whole.unlink(missing_ok=True)
         subprocess.run([*export, str(whole)], cwd=Path(lock).parent, env=env, check=True)
         wanted = rows(whole)
+        covered(lock, wanted, pinned[lock], tracked)
         # One file for each further version of a name: pip-audit takes one of them in a file.
         for turn in range(max(map(len, wanted.values()), default=0)):
             batch = {

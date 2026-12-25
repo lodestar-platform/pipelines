@@ -222,8 +222,10 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 - A gate is switched off only when every part that holds it is unchanged, absent or removed: `paths-unchanged` if one
   is unchanged, else `no-frontend`, `no-backend`, `no-docs`, `no-chart` or `no-images` where the policy allows it. `shell-policy-tests`
   is never switched off by a part: its call always runs, as does the call of the security scans. `iac-scan` is `no-iac`
-  only when neither the pull request nor its base has a chart, a Dockerfile, a compose file, a `.tf` or `.tofu` file, a
-  Kubernetes manifest or a CloudFormation template; in doubt the scan runs. Without a backend,
+  when the checkout has nothing Checkov reads here: no chart, `.tf`, `.tofu` or `.template` file, no
+  Kubernetes manifest and no CloudFormation template. Dockerfiles and compose files do not count (`container-hardening`
+  checks Dockerfiles). Only the checkout decides; when the base had such a file, the summary says so in bold and the
+  pull request shows a warning. A `.yaml`, `.yml` or `.json` file with a NUL byte counts, and in doubt the scan runs. Without a backend,
   `api-compatibility` is `no-backend` and `migration-lint` is `no-database`. `lint` and `unit-tests` have no such reason:
   in a project without any part they stay required and fail.
 - A call of `reusable-ci.yml` runs when a part of one of its gates is `run` (the shell call: always). The frontend's call also runs for a change
@@ -365,9 +367,9 @@ What these scans do not see:
   submodule holds are not read. The count of commits is compared; gitleaks does not say which it read.
 - A skip that the base has holds for whatever now has the same file, check and resource name. A file or resource with
   such a skip cannot be renamed in a pull request: rename it on the default branch.
-- pip-audit does not read the rows of a `requirements*.txt` beside a `uv.lock`: the lock is what is audited.
+- pip-audit audits the lock. A `requirements*.txt` beside it must hold rows of its export only, and each direct
+  dependency of a manifest must be in it by name; a version range that the lock no longer meets is not seen.
 - A workspace member named with `**` is not recognised: its manifest fails as one without a lock.
-- A project with only a Dockerfile or a compose file has nothing for Checkov, which is not green: it needs an override.
 - `.github/allowed-actions.txt` is the pull request's own: it mirrors the repository's setting, which GitHub enforces.
 - The dependency review blocks in the `runtime` scope only, the action's default, as today (decided).
 - Kubescape stays with the template for now.

@@ -605,7 +605,7 @@ def test_every_lock_of_the_project_is_audited(repo):
     assert "2 package(s)" in done.summary
 
 
-DEPENDS = PYPROJECT.replace("dependencies = []", 'dependencies = ["x"]')
+DEPENDS = PYPROJECT.replace("dependencies = []", 'dependencies = ["a"]')
 MEMBER = PYPROJECT + '[tool.uv.workspace]\nmembers = ["libs/*"]\nexclude = ["libs/out"]\n'
 
 
@@ -623,7 +623,68 @@ MEMBER = PYPROJECT + '[tool.uv.workspace]\nmembers = ["libs/*"]\nexclude = ["lib
         (PROJECT_FILES | {"libs/in/pyproject.toml": DEPENDS, "pyproject.toml": MEMBER}, 0),
         (PROJECT_FILES | {"libs/out/pyproject.toml": DEPENDS, "pyproject.toml": MEMBER}, 3),
         (PROJECT_FILES | {"other/pyproject.toml": DEPENDS}, 3),
-        (PROJECT_FILES | {"requirements.txt": "x==1\n"}, 0),
+        # A requirements file is covered only when the lock's export holds each of its rows.
+        (
+            PROJECT_FILES
+            | {"requirements.txt": "# c\n-e .\nA==1 ; os_name == 'x' \\\n  --hash=sha256:00\n"},
+            0,
+        ),
+        (PROJECT_FILES | {"requirements.txt": "x==1\n"}, 3),
+        (PROJECT_FILES | {"requirements.txt": "a==2\n"}, 3),
+        (PROJECT_FILES | {"requirements.txt": "a>=1\n"}, 3),
+        (PROJECT_FILES | {"requirements.txt": "-r other\n"}, 3),
+        # A lock without its own manifest is the lock of a folder above.
+        (PROJECT_FILES | {"sub/uv.lock": "x\n", "sub/requirements.txt": "a==1\n"}, 3),
+        (PROJECT_FILES | {"sub/uv.lock": "x\n"}, 3),
+        # A direct dependency that a lock behind its manifest does not have.
+        (
+            {
+                "uv.lock": "x\n",
+                "pyproject.toml": PYPROJECT.replace(
+                    "= []", '= ["a", "New_1>=2 ; os_name == \'x\'"]'
+                ),
+            },
+            3,
+        ),
+        (
+            {
+                "uv.lock": "x\n",
+                "pyproject.toml": PYPROJECT + '[project.optional-dependencies]\nd = ["new"]\n',
+            },
+            3,
+        ),
+        (
+            {
+                "uv.lock": "x\n",
+                "pyproject.toml": PYPROJECT
+                + '[dependency-groups]\nd = ["new"]\ne = [{include-group = "d"}]\n',
+            },
+            3,
+        ),
+        (
+            {
+                "uv.lock": "x\n",
+                "pyproject.toml": PYPROJECT
+                + '[dependency-groups]\nd = ["A[y]"]\ne = [{include-group = "d"}]\n',
+            },
+            0,
+        ),
+        (
+            PROJECT_FILES
+            | {
+                "pyproject.toml": MEMBER.replace("= []", '= ["lib-in", "a"]'),
+                "libs/in/pyproject.toml": PYPROJECT.replace('"p"', '"Lib_In"'),
+            },
+            0,
+        ),
+        (
+            PROJECT_FILES
+            | {
+                "libs/in/pyproject.toml": PYPROJECT.replace("= []", '= ["new"]'),
+                "pyproject.toml": MEMBER,
+            },
+            3,
+        ),
     ],
 )
 def test_a_manifest_with_dependencies_needs_a_lock(repo, files, code):

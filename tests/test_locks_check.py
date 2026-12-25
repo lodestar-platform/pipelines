@@ -167,3 +167,18 @@ def test_uv_does_not_run_in_the_project(tree):
         line.startswith("/") and line != str(tree / "tools")
         for line in (tree / "cwd").read_text().splitlines()
     )
+
+
+def test_no_uv_or_pip_variable_of_the_caller_reaches_uv(tree):
+    uv = tree / ".tools/bin/uv"
+    uv.write_text(f'#!/bin/sh\nenv >>"{tree}/env"\n')
+    (tree / "tools/requirements/one.txt").write_text("x==1\n")
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tree),
+        "UV_INDEX_URL": "planted",
+        "PIP_X": "planted",
+    }
+    argv = ["bash", str(tree / "scripts/locks-check.sh")]
+    subprocess.run(argv, env=env, check=True, capture_output=True)
+    assert "planted" not in (tree / "env").read_text()

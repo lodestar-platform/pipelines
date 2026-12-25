@@ -416,32 +416,30 @@ def part_states(
     return states
 
 
-# File names that are infrastructure code by themselves.
-IAC_NAME = re.compile(
-    r"Chart\.yaml|(docker-)?compose[^/]*\.ya?ml|(Dockerfile|Containerfile)[^/]*"
-    r"|.+\.(Dockerfile|tf|tofu|template)|.+\.(tf|tofu)\.json",
-    re.IGNORECASE,
-)
+# File names that are infrastructure code by themselves: what Checkov reads here is Terraform,
+# CloudFormation and Kubernetes. Dockerfiles have their own check (container-hardening).
+IAC_NAME = re.compile(r"Chart\.yaml|.+\.(tf|tofu|template)|.+\.(tf|tofu)\.json", re.IGNORECASE)
 
 
-def has_iac(commits: list[str]) -> bool:
-    """Whether a commit holds anything Checkov could read. In doubt it does."""
-    if any(IAC_NAME.fullmatch(name.rsplit("/", 1)[-1]) for c in commits for name in tracked(c)):
+def has_iac(commit: str) -> bool:
+    """Whether the commit holds anything Checkov could read. In doubt it does."""
+    if any(IAC_NAME.fullmatch(name.rsplit("/", 1)[-1]) for name in tracked(commit)):
         return True
     spec = ["--", ":(glob,icase)**/*.yaml", ":(glob,icase)**/*.yml", ":(glob,icase)**/*.json"]
-    # A manifest, a CloudFormation template, or a key written with escapes, which could be either.
+    # A manifest, a CloudFormation template, a key written with escapes, which could be either,
+    # or a NUL byte (UTF-16), in which none of these can be searched for.
     wanted = (
         ["--all-match", "-e", "apiVersion", "-e", "kind"],
         ["-E", "-e", "AWSTemplateFormatVersion|AWS::"],
         ["-E", "-e", r'\\[xuU][0-9a-fA-F]{2}[^":]*"[[:space:]]*:'],
+        ["-P", "-e", r"\x00"],
     )
-    for commit in commits:
-        for search in wanted:
-            done = subprocess.run(  # noqa: S603
-                ["git", "grep", "-q", "-a", *search, commit, *spec], check=False
-            )
-            if done.returncode != 1:  # found, or git could not tell
-                return True
+    for search in wanted:
+        done = subprocess.run(  # noqa: S603
+            ["git", "grep", "-q", "-a", *search, commit, *spec], check=False
+        )
+        if done.returncode != 1:  # found, or git could not tell
+            return True
     return False
 
 
@@ -503,8 +501,10 @@ def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
     openapi = openapi_of([b for b in bases if b])
     states = part_states(folder, [b for b in bases if b], unchanged, openapi)
     off = not_needed(states)
-    if not has_iac(["HEAD", *(b for b in bases if b)]):
+    if not has_iac("HEAD"):
         off["iac-scan"] = "no-iac"
+        if any(has_iac(b) for b in bases if b):
+            states["iac"] = "removed"  # named in the summary, like a removed part
     if not os.path.lexists(DATABASE) and not any(b and entry(b, DATABASE) for b in bases):
         off["migration-lint"] = "no-database"
     plan = planned(folder, bases[0], off)

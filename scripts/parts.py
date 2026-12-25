@@ -90,6 +90,7 @@ NAMES = {
     "policies": "policy tests",
     "kind": "cluster tests",
     "live": "live suite",
+    "iac": "infrastructure code",
 }
 # The parts whose folder a project may name: the variable of the planner, and the default.
 FOLDERS = {
