@@ -3,8 +3,9 @@
 
 Usage: config_guard.py hadolint|shellcheck|ct, in the project's checkout, before that check.
   hadolint    .hadolint.yaml and .hadolint.yml: no `no-fail`, no `failure-threshold` none or ignore
-  shellcheck  every tracked .shellcheckrc and shellcheckrc: no `disable=all`, no range of codes
-  ct          .github/ct.yaml: only the keys below; its yamllint configuration ignores no file
+  shellcheck  every tracked .shellcheckrc and shellcheckrc: `disable` takes single codes, not all or a range
+  ct          .github/ct.yaml: only the keys below, with lint-conf and chart-yaml-schema; its yamllint
+              configuration ignores no file
 What stays ignored or disabled is named, also in GITHUB_STEP_SUMMARY. Comments in the files that are
 checked are not looked at: they switch a rule off where a reader sees it.
 Exit codes: 0 fine, 1 refused, 2 misuse.
@@ -40,6 +41,9 @@ CT_KEYS = {
     "validate-maintainers",
     "validate-yaml",
 }
+
+# What follows `disable=`: single codes, in one pair of quotes or none.
+CODES = re.compile(r"""(["']?)((?:SC)?\d+(?:,(?:SC)?\d+)*)\1(?=\s|$)""")
 
 
 class Refused(Exception):
@@ -104,12 +108,14 @@ def shellcheck() -> list[str]:
         if os.path.islink(name):
             raise Refused(f"{shown(name)}: a link; write the file itself")
         for line in Path(name).read_text(encoding="utf-8", errors="replace").splitlines():
-            code = line.partition("#")[0]
-            for value in re.findall(r"(?:^|\s)disable=(\S+)", code):
-                codes = [one.strip("\"'") for one in value.strip("\"'").split(",")]
-                if any(one == "all" or "-" in one for one in codes):
-                    raise Refused(f"{shown(name)}: disable=all or a range switches shellcheck off")
-                said.append(f"{shown(name)}: disable={shown(value)}")
+            if line.lstrip().startswith("#"):
+                continue
+            # The rest of a line is not cut at a `#`: in `source-path=a#b disable=all` it is part of a value.
+            for found in re.finditer("disable=", line):
+                value = CODES.match(line, found.end())
+                if not value:
+                    raise Refused(f"{shown(name)}: disable takes single codes here, not all or a range")
+                said.append(f"{shown(name)}: disable={value[2]}")
     for name in ("scripts/ci/shell-lint-relaxed.txt", "scripts/ci/shell-lint-relaxed.local.txt"):
         if not os.path.isfile(name):
             continue
@@ -161,12 +167,12 @@ def ct() -> list[str]:
     for key in ("validate-chart-schema", "validate-yaml"):
         if key in data:
             said.append(f"{CT}: {key} has no effect: it is always on")
-    if "chart-yaml-schema" in data:
-        said.append(f"Chart.yaml is validated by {shown(data['chart-yaml-schema'])} of the project")
-    lintconf = str(data.get("lint-conf") or "lintconf.yaml")
-    if "lint-conf" in data or os.path.lexists(lintconf):
-        said += yamllint(lintconf, set())
-    return said
+    # Without them ct looks for files of its own choice, also in .ct, that nobody named here.
+    for key in ("chart-yaml-schema", "lint-conf"):
+        if not isinstance(data.get(key), str) or not data[key]:
+            raise Refused(f"{CT}: {key} has to name a file")
+    said.append(f"Chart.yaml is validated by {shown(data['chart-yaml-schema'])} of the project")
+    return said + yamllint(data["lint-conf"], set())
 
 
 def main() -> int:

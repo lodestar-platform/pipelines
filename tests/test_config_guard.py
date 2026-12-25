@@ -80,6 +80,10 @@ def test_without_a_file_nothing_is_said(tmp_path, kind):
         "shell=sh disable=all\n",
         "disable=SC0000-SC9999\n",
         "disable=2000-2999\n",
+        "source-path=a#b disable=all\n",
+        'source-path="x"disable=all\n',
+        "disable=SC2086 # disable=all\n",
+        "disable=\n",
     ],
 )
 def test_shellcheck_cannot_be_switched_off(tmp_path, name, text):
@@ -110,6 +114,7 @@ def test_what_shellcheck_disables_and_the_relaxed_folders_are_named(tmp_path):
 
 
 CT = ".github/ct.yaml"
+BOTH = "lint-conf: l.yaml\nchart-yaml-schema: s.yaml\n"
 
 
 @pytest.mark.parametrize(
@@ -143,12 +148,22 @@ def test_ct_takes_no_key_that_runs_or_skips(tmp_path, text):
     ],
 )
 def test_yamllint_cannot_be_told_to_ignore(tmp_path, lint):
-    files = {CT: "lint-conf: l.yaml\n", "l.yaml": lint, "more.yaml": "ignore: ['*']\n"}
-    guard(tmp_path, "ct", files, 1)
+    files = {CT: BOTH, "l.yaml": lint, "more.yaml": "ignore: ['*']\n"}
+    done, _ = guard(tmp_path, "ct", files, 1)
+    assert "yaml: " in done.stderr and CT not in done.stderr
 
 
-def test_the_lintconf_ct_finds_by_itself_is_read_too(tmp_path):
-    guard(tmp_path, "ct", {CT: "remote: origin\n", "lintconf.yaml": "ignore: ['*']\n"}, 1)
+@pytest.mark.parametrize("missing", ["lint-conf", "chart-yaml-schema"])
+@pytest.mark.parametrize("given", ["", "KEY:\n", 'KEY: ""\n', "KEY: [a]\n"])
+def test_ct_finds_no_file_by_itself(tmp_path, missing, given):
+    kept = "".join(x for x in BOTH.splitlines(True) if not x.startswith(missing))
+    files = {CT: kept + given.replace("KEY", missing), "l.yaml": "extends: default\n"}
+    done, _ = guard(tmp_path, "ct", files, 1)
+    assert missing in done.stderr
+
+
+def test_ct_without_a_configuration_is_refused(tmp_path):
+    guard(tmp_path, "ct", {".ct/lintconf.yaml": "ignore: ['*']\n"}, 1)
 
 
 def test_what_ct_and_yamllint_relax_is_named(tmp_path):

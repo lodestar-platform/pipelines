@@ -253,7 +253,8 @@ problem, 2 on a file that cannot be read.
 
 A job's steps share the machine: the project's code (its make targets, scripts, tests, package installs) could replace
 this repository's scripts and tools, or set `BASH_ENV` for the steps after it. So the shared checks run first. The
-chart job ends with `ct lint`, `kubeconform` and `make ci-chart-tests`; the shell job runs the Kyverno tests before it
+chart job starts with `ct lint`, which also fetches the chart's dependencies for the renders, and ends with
+`kubeconform` and `make ci-chart-tests`; the shell job runs the Kyverno tests before it
 installs the project's tools and runs its bats files.
 
 Where this cannot hold, the check is only as good as the project's code is honest:
@@ -262,6 +263,8 @@ Where this cannot hold, the check is only as good as the project's code is hones
   code.
 - `migration-lint` renders the SQL with the project's Alembic, after the project's install.
 - The Lighthouse budgets judge what the project's build made.
+- The coverage floor is judged by the project's own Python environment, after `make unit-test`.
+- Where a job needs both languages, `setup-node` runs after the project's Python packages are installed.
 - `setup-node` checks the pnpm version after the project's script installed it, and Playwright's system packages and
   browser come from the project's own Playwright.
 - The image checks run what the project's Dockerfile built, in containers.
@@ -273,8 +276,8 @@ A configuration file of the project may not switch a check off (`scripts/config_
 | Tool | Refused | Named in the summary |
 |---|---|---|
 | hadolint (`.hadolint.yaml`, `.hadolint.yml`) | `no-fail`, `failure-threshold` `none` or `ignore` | another `failure-threshold`, `ignored`, `override` |
-| shellcheck (every tracked `.shellcheckrc` and `shellcheckrc`) | `disable=all`, a range of codes, a link | each `disable`; the folders of the relaxed list |
-| `ct` (`.github/ct.yaml`) | every key that can run a command, pass arguments to helm or leave a chart out, and any key not known | `chart-yaml-schema` (the project's schema); `validate-*` keys, which have no effect |
+| shellcheck (every tracked `.shellcheckrc` and `shellcheckrc`) | a `disable` with anything but single codes (`all`, a range, a comment inside), a link | each `disable`; the folders of the relaxed list |
+| `ct` (`.github/ct.yaml`) | every key that can run a command, pass arguments to helm or leave a chart out, and any key not known; a missing `lint-conf` or `chart-yaml-schema`, for which `ct` would look by itself | `chart-yaml-schema` (the project's schema); `validate-*` keys, which have no effect |
 | yamllint (`ct`'s `lint-conf` and what it extends) | `ignore`, `ignore-from-file` | disabled and warning-only rules, `extends` |
 
 Chart.yaml validation and YAML linting are turned on on the command line. `shfmt` gets its options on the command line
