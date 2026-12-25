@@ -13,6 +13,9 @@ setup() {
   mkdir -p "${PROJECT}/infra/security" "${BATS_TEST_TMPDIR}/bin"
   : >"${STUB_LOG}"
   printf 'dast:\n  health_path: /api/v1/health\n' >"${PROJECT}/infra/security/config.yaml"
+  # On a runner run.sh wants a checkout, as the job has one.
+  git -C "${PROJECT}" init -q
+  git -C "${PROJECT}" add infra/security/config.yaml
   cat >"${BATS_TEST_TMPDIR}/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 printf 'docker %s\n' "$*" >>"${STUB_LOG}"
