@@ -3,6 +3,10 @@
 `policy/generate/admission_policy.py` writes two Kyverno policies (Kyverno 1.20, `policies.kyverno.io/v1`) for one
 project. Images outside `ghcr.io/owner/repo/` are not judged.
 
+**For public repositories only, for now.** GitHub signs the statements of a private repository with its own Sigstore
+instance, which writes nothing to the public transparency log. The policy asks for that log, so it refuses every
+image of such a repository.
+
 ```text
 .tools/venv/bin/python policy/generate/admission_policy.py --profile P --repository OWNER/REPO [--accept-own-signer] [--out DIR]
 ```
@@ -22,8 +26,8 @@ Apply the output as it is:
 
 Then check that it works: a server-side dry run of an unsigned image of the project must be refused. Make the files
 again after a change of the profile, and after an update of this repository that changes them. The policy names hold
-the repository, so projects do not overwrite each other. A private package needs registry credentials in the
-policy's `spec.credentials`. Run at least two admission replicas: with `failurePolicy: Fail` no pod starts while
+the repository, so projects do not overwrite each other. A private package of a public repository also needs
+registry credentials in the policy's `spec.credentials`. Run at least two admission replicas: with `failurePolicy: Fail` no pod starts while
 Kyverno is down.
 
 ## What is admitted
@@ -43,17 +47,30 @@ An image below `ghcr.io/owner/repo/` is admitted only when all of this holds. It
 | `production` | test summary, vulnerability scan, licences, and DAST for the image `backend` alone |
 
 A statement that is missing, failed, of another profile (also a stronger one), unreadable or without the field is
-refused. The second policy refuses other spellings of the path (a port, capital letters), which the first one would
-not match. Containers, init containers and ephemeral containers are judged.
+refused. Containers, init containers and ephemeral containers are judged.
+
+The second policy refuses what the first one does not see:
+
+- other spellings of the path, which it would not match: any port, capital letters, and the old address
+  `docker.pkg.github.com/owner/repo/`;
+- an image of the project mounted as a volume (`spec.volumes[].image`), in any spelling: it is not verified there.
+  Images of other places may be mounted.
+
+The signature is not a check of its own. Kyverno's source says that for Sigstore bundles a provenance bundle of the
+same identity counts as a signature. No other signer gains by it: the identity asked for is the same. The kind proof
+reports what happens to an image with every statement and no signature; it does not judge it.
+
+Kyverno skips a bundle above 10 MB unpacked (its flag `--imageVerifyPayloadLimit`), so an SBOM above about 7.5 MB is
+refused as missing.
 
 ## Several statements of one kind
 
 This differs from `verify-image.sh`, which refuses when any of the statements is bad. Kyverno 1.20 reads **one**
 statement of a kind and has no function that reads them all. When several of the accepted identity differ, it takes the
-newest by the time in the transparency log or a timestamp, and refuses when none has a time. So expect a later
-`passed` statement to hide an earlier `failed` one of the same image, and the other way round. The refusal without a
-time was seen with the CLI; the choice by time is what Kyverno says of itself and is not proven here. Statements of
-other signers are not read.
+newest by the verified time of the bundle, and refuses when none has a time. So expect a later `passed` statement to
+hide an earlier `failed` one of the same image, and the other way round. The refusal without a time was seen with the
+CLI; the choice by time is read from Kyverno's source (`timestamp.go`) and was not tried here. Statements of other
+signers are not read.
 
 ## A gate override
 
@@ -71,10 +88,15 @@ DAST, so a `production` policy refuses such a `backend`.
 - The image `backend` is known by its path, `ghcr.io/owner/repo/backend`. A project that publishes it under another
   name is not asked for DAST.
 - Images of other places. Add a registry allow-list if every image must come from known registries.
-- A running pod: only creating and changing one is judged.
+- Every namespace. Kyverno's chart leaves `kube-system` and Kyverno's own namespace out by default, so an unsigned
+  image starts there. Close it by limiting who may create pods in them, or with the chart's setting
+  `config.webhooks.namespaceSelector`.
+- Which repository it is. Only the name `OWNER/REPO` is bound, not the repository's number: a deleted and newly
+  registered repository of the same name would pass.
+- A running pod: it is judged when it is created, and again at an update, not in between.
 
 The signature rules cannot be tested offline. `policy/tests/kind-proof.sh` proves them on a kind cluster of its own,
-with a throwaway key in place of the keyless identity and without the log; `policy/tests/kyverno/` holds the offline
+with a throwaway key in place of the keyless identity and without the log, and both policies' refusals; `policy/tests/kyverno/` holds the offline
 test of the second policy. The keyless identity, the log and GitHub's own bundles are proven by neither.
 
 ## The project's own signer (temporary)

@@ -9,7 +9,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 ### Added
 
 - `policy/generate/admission_policy.py` writes a project's Kyverno admission policies from its gate profile: signed by
-  the shared build at a final tag, with provenance, SBOM and the statements the profile requires (`docs/admission.md`).
+  the shared build at a final tag, with provenance, SBOM and the statements the profile requires; other spellings of
+  the image path and image volumes of the project are refused. For public repositories only (`docs/admission.md`).
   `policy/tests/kind-proof.sh` proves them on a throwaway kind cluster.
 - `reusable-chart-release.yml`: on a `v*` tag it packages the project's chart at the tag's version, pushes it once to
   `ghcr.io/OWNER/REPO/charts/NAME`, signs, attests and verifies it (`docs/README.md`, "Release the chart").
