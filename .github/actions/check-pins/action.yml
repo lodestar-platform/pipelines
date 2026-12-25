@@ -26,13 +26,17 @@ runs:
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
-        LOCKS: ${{ steps.what.outputs.locks }}
         BASE: ${{ steps.what.outputs.base }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
-        if [[ "$LOCKS" == true ]]; then
-          PROJECT_ROOT=. bash "$OWN/scripts/locks-check.sh"
-        fi
         args=(--check)
         [[ -z "$BASE" ]] || args+=(--base "$BASE")
         bash "$OWN/scripts/pins-refresh.sh" "${args[@]}"
+    # After the check above, which refuses option, -r and URL lines in a lock; without the token.
+    - name: The locks resolve
+      if: steps.what.outputs.locks == 'true'
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        PROJECT_ROOT=. bash "$OWN/scripts/locks-check.sh"

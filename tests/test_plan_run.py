@@ -1138,3 +1138,46 @@ def test_a_list_keeps_the_gate_of_a_removed_part_on(project, tmp_path, part, gon
     assert reasons(plan, GATE_OF[part]) == {GATE_OF[part]: ""}
     other = "chart" if part == "kind" else "images"
     assert plan["parts"][other] == "removed"
+
+
+# iac-scan is off only in a project that has nothing for Checkov, on either side.
+
+POD = "apiVersion: v1\nkind: Pod\n"
+NOTHING = {"project.yaml": "name: x\n", "src/a.py": "1\n", "a.yaml": "a: 1\n"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["charts/app/Chart.yaml", "Dockerfile", "docker/api.Dockerfile", "compose.yaml"]
+    + ["docker-compose.dev.yml", "infra/main.tf", "x.tf.json", "x.tofu"],
+)
+def test_a_file_checkov_could_read_keeps_the_iac_scan(project, tmp_path, name):
+    plan, _ = pr(project, tmp_path, NOTHING, {name: "x\n"})
+    assert reasons(plan, "iac-scan") == {"iac-scan": ""}
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("deploy/p.yaml", POD),
+        ("p.json", '{"apiVersion": "v1", "kind": "Pod"}'),
+        ("p.yml", '"api\\u0056ersion": v1\n'),
+        ("t.yaml", "AWSTemplateFormatVersion: 1\n"),
+        ("t.template", "Resources: {b: {Type: 'AWS::S3::Bucket'}}\n"),
+    ],
+)
+def test_a_manifest_or_a_template_keeps_the_iac_scan(project, tmp_path, name, text):
+    plan, _ = pr(project, tmp_path, NOTHING, {name: text})
+    assert reasons(plan, "iac-scan") == {"iac-scan": ""}
+
+
+def test_without_infrastructure_code_the_iac_scan_is_off(project, tmp_path):
+    plan, _ = pr(project, tmp_path, NOTHING, {"src/a.py": "2\n"})
+    assert reasons(plan, "iac-scan") == {"iac-scan": "no-iac"}
+    plan, _ = run(project, tmp_path, event="push")
+    assert reasons(plan, "iac-scan") == {"iac-scan": "no-iac"}
+
+
+def test_infrastructure_code_of_the_base_alone_keeps_the_scan(project, tmp_path):
+    plan, _ = pr(project, tmp_path, {**NOTHING, "p.yaml": POD}, {"p.yaml": None})
+    assert reasons(plan, "iac-scan") == {"iac-scan": ""}

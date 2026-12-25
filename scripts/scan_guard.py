@@ -5,16 +5,18 @@ Usage: scan_guard.py KIND [ARG...], in the project's checkout with its whole his
   licences          dependency review: the allowed licences (infra/security/grant.yaml, else ours)
                     and the excepted packages (.github/dependency-review-exceptions.txt)
   workflows OUT     the workflows and actions to check, and zizmor's configuration, into OUT
-  hardening         infra/security/ci_hardening_lint.py over the project, without osv-coverage
+  hardening LIST    infra/security/ci_hardening_lint.py over LIST, without osv-coverage
   pins              which rows to check, and whether there are Python locks
   config OUT        the scanners' configuration into OUT/config.yaml
-  iac OUT           the same, and the values of the IaC render (ci/scan-iac.yaml)
+  iac OUT           the same, the values of the IaC render (ci/scan-iac.yaml), and on a pull
+                    request the base's tree in OUT/base, for a second scan
+  skips HEAD BASE   refuse a check that Checkov skipped in HEAD's records and not in BASE's
   verdict NAME REPORT CODE   end with a scanner script's verdict: green needs exit 0 and GREEN
 
 On a pull request every setting is read from the base: from the base commit towards the default
 branch, else from the default branch. A comment that skips a check is refused when the base does
-not have it. An input that the pull request removes is named. On other events the checkout is the
-base.
+not have it (for Checkov an early message: `skips` judges what Checkov itself skipped). An input
+that the pull request removes is named. On other events the checkout is the base.
 
 Environment: EVENT_NAME, BASE_SHA, BASE_REF, DEFAULT_BRANCH; GITHUB_OUTPUT, GITHUB_STEP_SUMMARY.
 Exit codes: 0 done, 1 refused, 2 misuse; `verdict` the scanner's, 3 for an exit 0 without GREEN.
@@ -25,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -40,6 +43,9 @@ ACTIONLINT = (".github/actionlint.yaml", ".github/actionlint.yml")
 ZIZMOR_SKIP = r"zizmor:[[:space:]]*ignore"
 CHECKOV_SKIP = r"(checkov|bridgecrew|cortex):skip|(checkov\.io|bridgecrew\.(cloud|io))/skip"
 VALUES = "ci/scan-iac.yaml"
+# What scan-iac.sh gives Checkov to read, chart helpers included.
+IAC_FILES = [f":(glob,icase)**/*.{end}" for end in "tf tofu yaml yml json template tpl".split()]
+CALLED = re.compile(r"\./\.github/workflows/[^/]+\.ya?ml")
 LOCKS = ("uv.lock", "poetry.lock", "pyproject.toml", "package.json", "pnpm-lock.yaml")
 LOCKS += ("package-lock.json", "yarn.lock", "go.mod", "Cargo.lock")
 
@@ -134,9 +140,8 @@ def differs(base: str, names: tuple[str, ...], what: str) -> None:
             summary(f"`{name}` differs from the default branch: {what}")
 
 
-def matching(commit: str, pattern: str, names: list[str] | None = None) -> Counter:
+def matching(commit: str, pattern: str, spec: list[str]) -> Counter:
     """(file, line) of each line of the commit that matches, whatever git takes the file for."""
-    spec = [f":(literal){name}" for name in names] if names is not None else []
     argv = ["grep", "-z", "-a", "-i", "-E", "--full-name", "-e", pattern, commit, "--", *spec]
     found: Counter = Counter()
     for line in git(*argv, codes=(0, 1)).split(b"\n"):
@@ -147,9 +152,9 @@ def matching(commit: str, pattern: str, names: list[str] | None = None) -> Count
     return found
 
 
-def refuse_new(base: str, pattern: str, names: list[str] | None = None) -> None:
-    head = matching("HEAD", pattern, names)
-    old = matching(base, pattern, names) if pull_request() else Counter()
+def refuse_new(base: str, pattern: str, spec: list[str]) -> None:
+    head = matching("HEAD", pattern, spec)
+    old = matching(base, pattern, spec) if pull_request() else Counter()
     if not pull_request():
         for name in sorted({name for name, _ in head}):
             summary(f"not checked in full: `{shown(name)}` holds a comment that skips a check")
@@ -221,8 +226,13 @@ def workflows(args: list[str]) -> None:
             data = yaml.safe_load(content("HEAD", name) or b"")
         except (yaml.YAMLError, RecursionError) as error:
             raise Refused(f"{shown(name)}: cannot be read as YAML") from error
+        # Only a job's call of a workflow is no action: a step's folder may be named x.yml.
+        jobs = data.get("jobs") if name in flows and isinstance(data, dict) else None
+        for job in jobs.values() if isinstance(jobs, dict) else ():
+            if isinstance(job, dict) and CALLED.fullmatch(str(job.get("uses"))):
+                del job["uses"]
         for target in used(data):
-            if not target.startswith("./") or re.search(r"\.ya?ml$", target):
+            if not target.startswith("./"):
                 continue
             folder = os.path.normpath(target)
             found = [f"{folder}/{n}" for n in ("action.yml", "action.yaml")]
@@ -230,7 +240,7 @@ def workflows(args: list[str]) -> None:
             if not found or any(tracked[n] not in ("100644", "100755") for n in found):
                 raise Refused(f"{shown(name)}: uses {shown(target)}, with no action file to check")
             queue += found
-    refuse_new(base, ZIZMOR_SKIP, sorted(checked))
+    refuse_new(base, ZIZMOR_SKIP, [f":(literal){name}" for name in sorted(checked)])
     config = next((c for c in (content(base, n) for n in ZIZMOR) if c is not None), None)
     if config is not None:
         summary("zizmor: the configuration of the default branch applies")
@@ -245,11 +255,12 @@ def workflows(args: list[str]) -> None:
     print(f"scan_guard: {len(flows)} workflows and {len(checked) - len(flows)} actions")
 
 
-def hardening(_: list[str]) -> None:
+def hardening(args: list[str]) -> None:
     sys.path.insert(0, str(OWN / "infra/security"))
     import ci_hardening_lint as lint
 
-    docs, errors = lint.gather(Path())
+    listed = Path(args[0]).read_text(encoding="utf-8", errors="surrogateescape")
+    docs, errors = lint.gather(Path(), [Path(name) for name in listed.split("\0") if name])
     if not docs or errors:
         raise Refused(f"the hardening lint cannot read the project: {shown(errors)}")
     # osv-coverage asks for the template's security.yml; the gate advisory-scanners runs OSV here.
@@ -293,7 +304,12 @@ def config(args: list[str]) -> str:
 
 def iac(args: list[str]) -> None:
     base = config(args)
-    refuse_new(base, CHECKOV_SKIP)
+    refuse_new(base, CHECKOV_SKIP, IAC_FILES)
+    tree = Path(args[0]).resolve() / "base"
+    shutil.rmtree(tree, ignore_errors=True)
+    if pull_request():
+        git("clone", "--quiet", "--shared", "--no-checkout", str(Path.cwd()), str(tree))
+        git("-C", str(tree), "checkout", "--quiet", "--detach", base)
     head, old = files("HEAD"), files(base)
     for name in sorted(old):
         if name.rpartition("/")[2] == "Chart.yaml" and name not in head:
@@ -314,6 +330,40 @@ def iac(args: list[str]) -> None:
         summary(f"`{shown(name)}` differs from the default branch: the render takes the old one")
 
 
+def skipped(folder: Path) -> Counter:
+    """(check, file, resource) of each check that Checkov says it skipped."""
+    listed = folder / "charts"
+    charts = listed.read_text(encoding="utf-8").split("\0") if listed.is_file() else []
+    found: Counter = Counter()
+    for name in ("checkov.json", "checkov-charts.json"):
+        if not (folder / name).is_file():
+            continue
+        data = json.loads((folder / name).read_text(encoding="utf-8"))
+        for block in data if isinstance(data, list) else [data]:
+            for one in block.get("results", {}).get("skipped_checks", []):
+                file = re.sub(r"^(\./|/)+", "", one["file_path"])
+                if name == "checkov-charts.json":
+                    # The render's folders are numbers, which a new chart moves.
+                    number, _, rest = file.partition("/")
+                    file = f"{charts[int(number)]}: {rest}"
+                found[one["check_id"], file, one["resource"]] += 1
+    return found
+
+
+def skips(args: list[str]) -> None:
+    head, base = Path(args[0]), Path(args[1])
+    if not (head / "checkov.json").is_file():
+        raise Refused("Checkov left no records: what it skipped cannot be judged")
+    new = sorted(skipped(head) - skipped(base))
+    for check, file, resource in new:
+        summary(f"new skip: `{shown(check)}` of `{shown(resource)}` in `{shown(file)}`")
+    if new:
+        raise Refused(
+            "a pull request cannot make Checkov skip a check that it does not skip on the base; "
+            "merge it to the default branch first (the summary names each)"
+        )
+
+
 def verdict(args: list[str]) -> int:
     name, report, code = args[0], Path(args[1]), int(args[2])
     try:
@@ -332,10 +382,11 @@ def verdict(args: list[str]) -> int:
 KINDS = {
     "licences": (licences, 0),
     "workflows": (workflows, 1),
-    "hardening": (hardening, 0),
+    "hardening": (hardening, 1),
     "pins": (pins, 0),
     "config": (config, 1),
     "iac": (iac, 1),
+    "skips": (skips, 2),
     "verdict": (verdict, 3),
 }
 

@@ -633,7 +633,7 @@ It exits 1 on a problem, and 2 when it finds nothing to read or cannot read a fi
 
 `--root DIR --project` checks another repository (the `workflow-hardening` gate): in **a** an action of the project is
 `./PATH`, **b** also takes another repository's workflow at a full commit with its version comment, and **c** and **d**
-are off.
+are off. `--files LIST` checks the files of a NUL-ended list instead of those under `.github`.
 
 ## Run the checks
 

@@ -64,7 +64,7 @@ gates:
     not_applicable: []
   - id: iac-scan
     description: "Infrastructure-as-code scan (checkov)."
-    not_applicable: [paths-unchanged]
+    not_applicable: [no-iac, paths-unchanged]
   - id: sbom
     description: "A software bill of materials per image."
     not_applicable: [no-images]

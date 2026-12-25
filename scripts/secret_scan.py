@@ -11,7 +11,8 @@ default branch. A secret is never printed: only the rule, the place and the fing
 
 A pull request scans base..head (towards another branch: the default branch..head), also what a
 merge commit adds; other events scan every commit of the checkout. gitleaks exits 0 when its git
-fails, so a run counts only when it names at least as many commits as add lines.
+fails, so a run counts only when it names exactly as many commits as change a line of a file that
+stays.
 
 Environment: EVENT_NAME, BASE_SHA, BASE_REF, DEFAULT_BRANCH, HEAD_SHA; GITHUB_STEP_SUMMARY.
 Exit codes: 0 clean, 1 findings, 3 not scanned, 127 no gitleaks.
@@ -22,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -49,14 +51,22 @@ def commits() -> list[str]:
     return [f"{trusted()}..{commit_of(head)}"]
 
 
-def adding(scope: list[str]) -> tuple[int, int]:
-    """How many commits there are, and how many of them add a line."""
+def changing(scope: list[str]) -> tuple[int, int]:
+    """How many commits there are, and how many of them gitleaks counts: those with a changed line
+    in a file that stays."""
     if git("rev-list", "--min-parents=3", *scope):
         raise Refused("a merge of more than two parents cannot be scanned")
     count = int(git("rev-list", "--count", *scope))
-    log = git("log", "-p", "-U0", "--format=%x00%x00", *LOG, *scope)
-    added = re.compile(rb"(?m)^@@ .*\n(?:[-\\].*\n)*\+")
-    return count, sum(1 for one in log.split(b"\0\0") if added.search(one))
+    # A mark that no file can hold: a binary file is full of NUL bytes.
+    mark = secrets.token_hex(16)
+    log = git("log", "-p", "-U0", f"--format=%x00{mark}%H", *LOG, *scope)
+    found = set()
+    for part in log.split(b"\0" + mark.encode())[1:]:
+        commit, _, diff = part.partition(b"\n")
+        for one in re.split(rb"(?m)^diff --git ", diff)[1:]:
+            if re.search(rb"(?m)^@@ ", one) and not re.search(rb"(?m)^deleted file mode ", one):
+                found.add(commit)
+    return count, len(found)
 
 
 def accepted(work: Path) -> None:
@@ -75,7 +85,7 @@ def accepted(work: Path) -> None:
 
 def scan(work: Path, gitleaks: str) -> int:
     scope = commits()
-    count, expected = adding(scope)
+    count, expected = changing(scope)
     if not count:
         raise Refused("no commit to scan")
     accepted(work)
@@ -100,8 +110,8 @@ def scan(work: Path, gitleaks: str) -> int:
         print(f"gitleaks: {shown(line)}")
     if done.returncode not in (0, 1) or re.search(r"\b(ERR|FTL)\b|fatal:", log):
         raise Refused(f"gitleaks failed (exit {done.returncode})")
-    if not scanned or int(scanned[1]) < expected:
-        raise Refused(f"gitleaks did not scan the {expected} commit(s) that add lines")
+    if not scanned or int(scanned[1]) != expected:
+        raise Refused(f"gitleaks did not count the {expected} commit(s) that change lines")
     try:
         found = json.loads(report.read_text(encoding="utf-8"))
         rows = [(one["RuleID"], one["File"], one["StartLine"], one["Fingerprint"]) for one in found]

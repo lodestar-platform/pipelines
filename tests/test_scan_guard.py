@@ -207,6 +207,86 @@ def test_a_linked_folder_never_gets_the_base_s_values_written_through_it(repo, t
     assert done.returncode == 1 and not list((tmp_path / "outside").iterdir())
 
 
+# only what Checkov itself skipped counts
+
+
+def skips(repo: Repo, head: list, base: list, charts=(("", [], []),)):
+    """Two folders as scan-iac.sh leaves them; each row is (check, file, resource)."""
+    folders = []
+    for name, rows, chart_rows in (("head", head, charts[0][1]), ("base", base, charts[0][2])):
+        folder = repo.path.parent / f"ck-{name}"
+        folder.mkdir(exist_ok=True)
+        for file, found in (("checkov.json", rows), ("checkov-charts.json", chart_rows)):
+            entries = [{"check_id": c, "file_path": f, "resource": r} for c, f, r in found]
+            data = [{"check_type": "kubernetes", "results": {"skipped_checks": entries}}]
+            (folder / file).write_text(json.dumps(data))
+        (folder / "report.json").write_text('{"status": "GREEN"}')
+        folders.append(str(folder))
+    return folders
+
+
+ONE = ("CKV_K8S_40", "/pod.yaml", "Pod.default.p")
+
+
+@pytest.mark.parametrize(
+    ("head", "base", "code"),
+    [
+        ([ONE], [ONE], 0),
+        ([], [ONE], 0),
+        ([ONE], [], 1),
+        ([ONE, ONE], [ONE], 1),
+        ([("CKV_K8S_40", "/pod.yaml", "Pod.default.other")], [ONE], 1),
+        ([("CKV_K8S_1", "/pod.yaml", "Pod.default.p")], [ONE], 1),
+        ([("CKV_K8S_40", "/b.yaml", "Pod.default.p")], [ONE], 1),
+    ],
+)
+def test_a_skip_that_the_base_does_not_have_is_refused(repo, head, base, code):
+    done = guard(repo, {}, "skips", *skips(repo, head, base))
+    assert done.returncode == code, done.said
+    if code:
+        assert "Pod.default" in done.said
+
+
+def test_a_chart_is_known_by_its_folder_not_by_its_place_in_the_render(repo):
+    row = ("CKV_K8S_40", "/0/c/templates/p.yaml", "Pod.default.q")
+    moved = ("CKV_K8S_40", "/1/c/templates/p.yaml", "Pod.default.q")
+    head, base = skips(repo, [], [], charts=(("", [moved], [row]),))
+    (Path(head) / "charts").write_text("a/\0z/\0")
+    (Path(base) / "charts").write_text("z/\0")
+    assert guard(repo, {}, "skips", head, base).returncode == 0
+    (Path(base) / "charts").write_text("other/\0")
+    assert guard(repo, {}, "skips", head, base).returncode == 1
+
+
+def test_a_green_head_scan_without_records_is_refused_and_no_base_records_are_none(repo):
+    head, base = skips(repo, [ONE], [ONE])
+    (Path(base) / "checkov.json").unlink()
+    assert guard(repo, {}, "skips", head, base).returncode == 1
+    (Path(head) / "checkov.json").unlink()
+    assert guard(repo, {}, "skips", head, base).returncode == 1
+
+
+def test_the_base_s_tree_is_there_for_the_second_scan(repo):
+    base = repo.commit({"m.yaml": "kind: Pod\n"})
+    repo.commit({"m.yaml": "kind: Deployment\n"})
+    for _ in range(2):
+        done = guard(repo, repo.pull_request(base), "iac", work(repo))
+        assert done.returncode == 0, done.said
+        assert (Path(work(repo)) / "base/m.yaml").read_text() == "kind: Pod\n"
+    done = guard(repo, repo.main(), "iac", work(repo))
+    assert not (Path(work(repo)) / "base").exists()
+
+
+def test_the_early_message_reads_only_what_checkov_reads(repo):
+    base = repo.commit({"a": "a\n"})
+    skip = "Write `# checkov:skip=CKV_K8S_1:why`.\n"
+    repo.commit({"CHANGELOG.md": skip, "wiki/ci-cd.md": skip})
+    done = guard(repo, repo.pull_request(base), "iac", work(repo))
+    assert done.returncode == 0, done.said
+    repo.commit({"c/templates/_h.tpl": "# checkov:skip=CKV_K8S_1\n"})
+    assert guard(repo, repo.pull_request(base), "iac", work(repo)).returncode == 1
+
+
 # the verdict of a scanner script
 
 
@@ -277,6 +357,42 @@ def test_a_linked_workflow_fails(repo):
     assert guard(repo, repo.pull_request(base), "workflows", work(repo)).returncode == 1
 
 
+def test_a_step_s_folder_with_a_yaml_name_is_an_action(repo):
+    base = repo.commit(
+        {
+            ".github/workflows/ci.yml": FLOW + "      - uses: ./x.yml\n",
+            "x.yml/action.yml": "runs:\n  using: composite\n  steps: [{uses: a/b@v1}]\n",
+        }
+    )
+    done = guard(repo, repo.pull_request(base), "workflows", work(repo))
+    assert done.returncode == 0, done.said
+    assert listed(repo) == [".github/workflows/ci.yml", "x.yml/action.yml"]
+
+
+def test_only_a_job_s_call_of_a_workflow_is_no_action(repo):
+    call = "on: push\npermissions: {}\njobs:\n  a:\n    uses: ./.github/workflows/b.yml\n"
+    base = repo.commit({".github/workflows/a.yml": call, ".github/workflows/b.yml": FLOW})
+    assert guard(repo, repo.pull_request(base), "workflows", work(repo)).returncode == 0
+    for target in ("./x.yml", "./.github/workflows/b.yml"):
+        step = FLOW + f"      - uses: {target}\n"
+        repo.commit({".github/workflows/a.yml": step})
+        assert guard(repo, repo.pull_request(base), "workflows", work(repo)).returncode == 1
+
+
+def test_an_action_anywhere_gets_the_hardening_lint(repo):
+    repo.commit(
+        {
+            ".github/workflows/ci.yml": LOCAL.replace(
+                "    steps:\n", "    timeout-minutes: 5\n    steps:\n"
+            ),
+            "tools/act/action.yml": "runs:\n  using: composite\n  steps: [{uses: a/b@v1}]\n",
+        }
+    )
+    assert guard(repo, repo.main(), "workflows", work(repo)).returncode == 0
+    done = guard(repo, repo.main(), "hardening", str(Path(work(repo)) / "files"))
+    assert done.returncode == 1 and "tools/act/action.yml" in done.said, done.said
+
+
 def test_zizmor_s_configuration_and_ignore_comments_are_the_base_s(repo):
     ignore = "      - run: x # zizmor: ignore[github-env]\n"
     base = repo.commit(
@@ -306,10 +422,12 @@ def test_the_hardening_lint_runs_on_the_project_without_the_template_s_osv_rule(
     pinned = f"      - uses: actions/checkout@{SHA} # v7.0.1\n"
     good = FLOW.replace("    steps:\n", "    timeout-minutes: 5\n    steps:\n") + pinned
     repo.commit({".github/workflows/ci.yml": good})
-    done = guard(repo, repo.main(), "hardening")
+    listing = repo.path.parent / "listing"
+    listing.write_text(".github/workflows/ci.yml\0")
+    done = guard(repo, repo.main(), "hardening", str(listing))
     assert done.returncode == 0, done.said
     repo.commit({".github/workflows/ci.yml": good.replace(SHA, "v7")})
-    done = guard(repo, repo.main(), "hardening")
+    done = guard(repo, repo.main(), "hardening", str(listing))
     assert done.returncode == 1 and "pinned-uses" in done.said
     assert "osv-coverage" not in done.said
 
@@ -319,21 +437,54 @@ def test_the_hardening_lint_runs_on_the_project_without_the_template_s_osv_rule(
 PYPROJECT = '[project]\nname = "p"\nversion = "1"\nrequires-python = ">=3.12"\ndependencies = []\n'
 
 
-def tools(repo: Repo, export: str, audit: str, code: int) -> str:
-    """Stand-ins: `uv export` writes `export`; pip-audit writes `audit` and ends with `code`."""
+# Records its arguments; lists the file's requirements as pip-audit does: one whose marker does not
+# hold here is left out without a word, two versions of a name end it.
+PIP_AUDIT = """#!{python}
+import json, re, sys
+open({log!r}, "a").write(" ".join(["pip-audit", *sys.argv[1:]]) + chr(10))
+given = sys.argv[sys.argv.index("-r") + 1]
+out = sys.argv[sys.argv.index("-o") + 1]
+found = {{}}
+for line in open(given):
+    row = re.match(r"([A-Za-z0-9._-]+)==([^ ;\\\\]+)(.*)", line)
+    if not row or "win32" in row[3]:
+        continue
+    if found.setdefault(row[1].lower(), row[2]) != row[2]:
+        sys.exit(2)
+deps = [{{"name": n, "version": v, "vulns": []}} for n, v in found.items() if n != "lost"]
+json.dump({{"dependencies": deps}}, open(out, "w"))
+"""
+
+
+def tools(repo: Repo, export: str, audit: str | None, code: int) -> str:
+    """Stand-ins: `uv export` writes `export`, or the folder's `export-here`; pip-audit writes
+    `audit` and ends with `code`, or with audit=None reads its requirements."""
     folder = repo.path.parent / "bin"
     folder.mkdir(exist_ok=True)
+    log = str(folder / "log")
     (folder / "export").write_text(export)
-    (folder / "audit").write_text(audit)
     out = 'while [ $# -gt 1 ]; do case "$1" in -o|--output-file) out="$2";; esac; shift; done'
-    (folder / "uv").write_text(f'#!/bin/sh\n{out}\ncat "{folder}/export" >"$out"\n')
-    body = (
-        f'#!/bin/sh\n{out}\n[ -s "{folder}/audit" ] && cat "{folder}/audit" >"$out"\nexit {code}\n'
+    (folder / "uv").write_text(
+        f'#!/bin/sh\necho "uv $PWD $*" >>"{log}"\n{out}\n'
+        f'file="{folder}/export"; [ ! -f export-here ] || file=export-here\ncat "$file" >"$out"\n'
     )
+    if audit is None:
+        body = PIP_AUDIT.format(python=sys.executable, log=log)
+    else:
+        (folder / "audit").write_text(audit)
+        body = (
+            f'#!/bin/sh\necho "pip-audit $*" >>"{log}"\n{out}\n'
+            f'[ -s "{folder}/audit" ] && cat "{folder}/audit" >"$out"\nexit {code}\n'
+        )
     (folder / "pip-audit").write_text(body)
     for name in ("uv", "pip-audit"):
         (folder / name).chmod(0o755)
     return f"{folder}:{repo.env['PATH']}"
+
+
+def calls(repo: Repo, tool: str) -> list[str]:
+    lines = (repo.path.parent / "bin/log").read_text().splitlines()
+    return [line for line in lines if line.startswith(tool + " ")]
 
 
 REQUIREMENT = "a==1 --hash=sha256:00\n"
@@ -376,7 +527,7 @@ def test_pip_audit_is_green_only_when_every_package_was_audited(
     ("files", "expected"),
     [
         ({"a": "a\n"}, 0),
-        ({"pyproject.toml": PYPROJECT}, 3),
+        ({"pyproject.toml": PYPROJECT.replace("= []", '= ["x"]')}, 3),
         ({"requirements.txt": "a==1\n"}, 3),
         ({"uv.lock": "x\n"}, 3),
     ],
@@ -401,3 +552,80 @@ def test_a_pip_audit_that_is_missing_is_127(repo):
     (repo.path.parent / "bin" / "pip-audit").unlink()
     done = run(repo, repo.pull_request(base), "pip_audit.py", work(repo), PATH=path)
     assert done.returncode == 127, done.said
+
+
+def audit(repo: Repo, files: dict, export: str = REQUIREMENT, audit_: str | None = None):
+    base = repo.commit(files)
+    path = tools(repo, export, audit_, 0)
+    return run(repo, repo.pull_request(base), "pip_audit.py", work(repo), PATH=path)
+
+
+PROJECT_FILES = {"pyproject.toml": PYPROJECT, "uv.lock": "x\n"}
+HASH = " \\\n    --hash=sha256:00\n"
+FORKS = (
+    f"a==1 ; sys_platform == 'win32'{HASH}a==2 ; sys_platform != 'win32'{HASH}"
+    f"b==1 ; sys_platform == 'win32'{HASH}"
+)
+
+
+def test_what_a_marker_would_hide_is_audited(repo):
+    done = audit(repo, PROJECT_FILES, FORKS)
+    assert done.returncode == 0, done.said
+    assert "3 package(s)" in done.summary
+    for call in calls(repo, "pip-audit"):
+        for flag in ("--require-hashes", "--disable-pip"):
+            assert flag in call
+
+
+@pytest.mark.parametrize(
+    "export",
+    [f"a==1{HASH}lost==1{HASH}", f"a==1{HASH}./lib\n", f"-e ./lib\na==1{HASH}"],
+)
+def test_a_line_of_the_export_that_is_not_in_the_report_fails(repo, export):
+    assert audit(repo, PROJECT_FILES, export).returncode == 3
+
+
+def test_uv_exports_every_package_of_the_lock_without_configuration(repo):
+    assert audit(repo, PROJECT_FILES).returncode == 0
+    (call,) = calls(repo, "uv")
+    for flag in ("--frozen", "--offline", "--no-config", "--all-extras", "--all-groups"):
+        assert flag in call
+    assert "--all-packages" in call
+
+
+def test_every_lock_of_the_project_is_audited(repo):
+    files = PROJECT_FILES | {"tools/a b/uv.lock": "x\n", "tools/a b/pyproject.toml": PYPROJECT}
+    files |= {"tools/a b/export-here": f"c==1{HASH}"}
+    done = audit(repo, files)
+    assert done.returncode == 0, done.said
+    assert [c.split(" export ")[0] for c in calls(repo, "uv")] == [
+        f"uv {repo.path}/tools/a b",
+        f"uv {repo.path}",
+    ]
+    assert "2 package(s)" in done.summary
+
+
+DEPENDS = PYPROJECT.replace("dependencies = []", 'dependencies = ["x"]')
+MEMBER = PYPROJECT + '[tool.uv.workspace]\nmembers = ["libs/*"]\nexclude = ["libs/out"]\n'
+
+
+@pytest.mark.parametrize(
+    ("files", "code"),
+    [
+        ({"sub/pyproject.toml": DEPENDS}, 3),
+        ({"sub/pyproject.toml": PYPROJECT + '[dependency-groups]\ndev = ["x"]\n'}, 3),
+        ({"sub/pyproject.toml": PYPROJECT + '[project.optional-dependencies]\nd = ["x"]\n'}, 3),
+        ({"sub/pyproject.toml": "[\n"}, 3),
+        ({"sub/pyproject.toml": PYPROJECT}, 0),
+        ({"sub/pyproject.toml": "[tool.ruff]\n"}, 0),
+        ({"sub/requirements-dev.txt": "x==1\n"}, 3),
+        ({"sub/requirements.txt": "# none\n"}, 0),
+        (PROJECT_FILES | {"libs/in/pyproject.toml": DEPENDS, "pyproject.toml": MEMBER}, 0),
+        (PROJECT_FILES | {"libs/out/pyproject.toml": DEPENDS, "pyproject.toml": MEMBER}, 3),
+        (PROJECT_FILES | {"other/pyproject.toml": DEPENDS}, 3),
+        (PROJECT_FILES | {"requirements.txt": "x==1\n"}, 0),
+    ],
+)
+def test_a_manifest_with_dependencies_needs_a_lock(repo, files, code):
+    done = audit(repo, files)
+    assert done.returncode == code, done.said

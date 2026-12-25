@@ -416,6 +416,35 @@ def part_states(
     return states
 
 
+# File names that are infrastructure code by themselves.
+IAC_NAME = re.compile(
+    r"Chart\.yaml|(docker-)?compose[^/]*\.ya?ml|(Dockerfile|Containerfile)[^/]*"
+    r"|.+\.(Dockerfile|tf|tofu|template)|.+\.(tf|tofu)\.json",
+    re.IGNORECASE,
+)
+
+
+def has_iac(commits: list[str]) -> bool:
+    """Whether a commit holds anything Checkov could read. In doubt it does."""
+    if any(IAC_NAME.fullmatch(name.rsplit("/", 1)[-1]) for c in commits for name in tracked(c)):
+        return True
+    spec = ["--", ":(glob,icase)**/*.yaml", ":(glob,icase)**/*.yml", ":(glob,icase)**/*.json"]
+    # A manifest, a CloudFormation template, or a key written with escapes, which could be either.
+    wanted = (
+        ["--all-match", "-e", "apiVersion", "-e", "kind"],
+        ["-E", "-e", "AWSTemplateFormatVersion|AWS::"],
+        ["-E", "-e", r'\\[xuU][0-9a-fA-F]{2}[^":]*"[[:space:]]*:'],
+    )
+    for commit in commits:
+        for search in wanted:
+            done = subprocess.run(  # noqa: S603
+                ["git", "grep", "-q", "-a", *search, commit, *spec], check=False
+            )
+            if done.returncode != 1:  # found, or git could not tell
+                return True
+    return False
+
+
 def not_needed(states: dict[str, str]) -> dict[str, str]:
     """The gates that no part has to run, each with a reason its policy allows. Else it stays on."""
     off, rules = {}, load_gates()
@@ -474,6 +503,8 @@ def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
     openapi = openapi_of([b for b in bases if b])
     states = part_states(folder, [b for b in bases if b], unchanged, openapi)
     off = not_needed(states)
+    if not has_iac(["HEAD", *(b for b in bases if b)]):
+        off["iac-scan"] = "no-iac"
     if not os.path.lexists(DATABASE) and not any(b and entry(b, DATABASE) for b in bases):
         off["migration-lint"] = "no-database"
     plan = planned(folder, bases[0], off)

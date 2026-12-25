@@ -182,3 +182,37 @@ def test_an_empty_range_and_a_shallow_checkout_are_refused(repo, tmp_path):
     repo.git("clone", "-q", "--depth=1", f"file://{repo.path}", str(shallow))
     repo.path = shallow
     assert scan(repo, repo.main()).returncode == 3
+
+
+def test_a_binary_file_before_a_text_file_is_no_false_alarm(repo):
+    base = repo.commit({"a": "a\n"})
+    repo.commit({"a.png": "\x89PNG\0\0\0\0IHDR\0\0\ny\n", "b.txt": "b\n"})
+    repo.commit({"a.png": None})
+    done = scan(repo, repo.pull_request(base))
+    assert done.returncode == 0, said(done)
+    assert "2 commit(s)" in done.stdout
+
+
+def test_a_count_above_the_commits_with_additions_is_not_green_either(repo):
+    base = repo.commit({"a": "a\n"})
+    repo.commit({"b": "b\n"})
+    script = REPORT + "echo 'INF 2 commits scanned.' >&2"
+    done = scan(repo, repo.pull_request(base), stand_in(repo, script))
+    assert done.returncode == 3, said(done)
+
+
+def test_every_kind_of_commit_is_counted_as_gitleaks_counts_it(repo):
+    """Removed lines count; a deleted file, a mode change, a rename and an empty file do not."""
+    base = repo.commit({"a": "a\nb\n", "gone": "x\n"})
+    repo.commit({"a": "a\n"})
+    repo.commit({"gone": None})
+    repo.commit({"empty": ""})
+    (repo.path / "a").chmod(0o755)
+    repo.commit()
+    repo.git("mv", "a", "moved")
+    repo.commit()
+    repo.commit({"package-lock.json": "{}\n"})
+    repo.commit()
+    for event in (repo.pull_request(base), repo.main()):
+        done = scan(repo, event)
+        assert done.returncode == 0, said(done)

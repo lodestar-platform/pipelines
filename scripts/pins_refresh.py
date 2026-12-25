@@ -76,7 +76,7 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 # The pinned uv (installed by scripts/tools.sh) when present.
 UV = str(SELF / ".tools" / "bin" / "uv") if (SELF / ".tools" / "bin" / "uv").is_file() else "uv"
 UV_COMPILE = [
-    *(UV, "pip", "compile", "--quiet", "--generate-hashes", "--no-header"),
+    *(UV, "pip", "compile", "--no-config", "--quiet", "--generate-hashes", "--no-header"),
     *("--python-version", "3.13", "--python-platform", "x86_64-unknown-linux-gnu"),
 ]
 MIN_AGE = timedelta(

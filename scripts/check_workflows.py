@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check this repository's workflows and composite actions.
 
-Usage: check_workflows.py [--root DIR] [--project]
+Usage: check_workflows.py [--root DIR] [--project] [--files LIST]
 --project checks another repository's workflows: rules a and b take `./` for what lies in it, b also
 another repository's workflow at a full commit with its version comment; rules c and d, which are
 about this repository, are off.
@@ -309,6 +309,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--project", action="store_true", help="check another repository")
+    parser.add_argument("--files", type=Path, help="check the files of this NUL-ended list")
     args = parser.parse_args()
     root = args.root.resolve()
     github = root / ".github"
@@ -316,6 +317,9 @@ def main() -> int:
         [*github.glob("workflows/*.yml"), *github.glob("workflows/*.yaml")]
         + [*github.glob("actions/**/action.yml"), *github.glob("actions/**/action.yaml")]
     )
+    if args.files:
+        listed = args.files.read_text(encoding="utf-8", errors="surrogateescape")
+        paths = [root / name for name in listed.split("\0") if name]
     if not paths:
         print(f"check_workflows: no workflow or action under {github}", file=sys.stderr)
         return 2

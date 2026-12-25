@@ -518,7 +518,9 @@ def test_the_pull_request_side_is_strict(run, side):
 # What does not apply.
 
 
-REASONS = "no-backend no-database no-frontend no-chart no-images no-docs paths-unchanged".split()
+REASONS = (
+    "no-backend no-database no-frontend no-chart no-images no-docs no-iac paths-unchanged".split()
+)
 MAY_SWITCH_OFF = {
     "no-backend": "api-compatibility integration-tests dast",
     "no-database": "migration-lint",
@@ -526,6 +528,7 @@ MAY_SWITCH_OFF = {
     "no-chart": "chart kind",
     "no-images": "signed-images sbom vulnerability licences dast container-hardening live-suite",
     "no-docs": "docs",
+    "no-iac": "iac-scan",
     "paths-unchanged": "lint unit-tests container-hardening shell-policy-tests migration-lint "
     "api-compatibility accessibility lighthouse integration-tests chart kind live-suite dast "
     "iac-scan docs",

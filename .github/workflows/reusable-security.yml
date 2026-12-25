@@ -6,6 +6,9 @@ name: Security
 on:
   workflow_call:
     inputs:
+      run-iac-scan:
+        type: boolean
+        default: true
       required-secret-scan:
         type: boolean
         default: true
@@ -115,6 +118,7 @@ jobs:
 
   iac-scan:
     name: Infrastructure code (Checkov)
+    if: inputs.run-iac-scan
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     continue-on-error: ${{ !inputs.required-iac-scan }}

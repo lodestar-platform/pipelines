@@ -1093,8 +1093,12 @@ def test_the_security_gates_run_whatever_changed_each_in_a_job_of_its_own():
 def test_a_scan_job_reads_only_sees_the_history_and_runs_nothing_of_the_project(name):
     job = scan_job(name)
     assert job["permissions"] == {"contents": "read"}
-    # Only the dependency review is for pull requests: no other scan is ever skipped.
-    wanted = "github.event_name == 'pull_request'" if name == "dependency-review" else None
+    # Only the dependency review is for pull requests, and only the plan can say there is no
+    # infrastructure code: no other scan is ever skipped.
+    wanted = {
+        "dependency-review": "github.event_name == 'pull_request'",
+        "iac-scan": "inputs.run-iac-scan",
+    }.get(name)
     assert job.get("if") == wanted and "needs" not in job
     checkout = steps(job)[0]
     assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
@@ -1135,7 +1139,9 @@ def test_every_script_that_reads_the_base_is_told_it_by_github(name):
     for step in action(name):
         assert "${{" not in step.get("run", "")
         run = step.get("run", "")
-        if re.search(r"(secret_scan|pip_audit)\.py|scan_guard\.py\"? (?!verdict|hardening)", run):
+        if re.search(
+            r"(secret_scan|pip_audit)\.py|scan_guard\.py\"? (?!verdict|hardening|skips)", run
+        ):
             assert step["env"].items() >= EVENT.items(), step.get("name")
             found += 1
     assert found
@@ -1164,8 +1170,8 @@ def test_every_workflow_check_gets_the_files_and_the_shared_configuration():
     text = "\n".join(commands("check-workflow-hardening"))
     wanted = [
         'scan_guard.py" workflows',
-        'check_workflows.py" --root . --project',
-        'scan_guard.py" hardening',
+        'check_workflows.py" --root . --project --files "$RUNNER_TEMP/workflows-check/files"',
+        'scan_guard.py" hardening "$RUNNER_TEMP/workflows-check/files"',
         '-config-file "$OWN/.github/actionlint.yaml"',
         '-shellcheck="$OWN/.tools/bin/shellcheck"',
         "--strict-collection --config",
@@ -1235,16 +1241,113 @@ def test_a_security_action_runs_the_script_of_its_own_commit(name, script):
     test_an_action_runs_the_script_of_its_own_commit(name, script)
 
 
-@pytest.mark.parametrize(("locks", "base"), [("true", "abc"), ("false", "")])
-def test_the_pins_step_checks_what_scan_guard_says(tmp_path, locks, base):
+@pytest.mark.parametrize("base", ["abc", ""])
+def test_the_pins_step_checks_what_scan_guard_says(tmp_path, base):
     own = tmp_path / "own/scripts"
     own.mkdir(parents=True)
-    (own / "locks-check.sh").write_text('echo "locks $PROJECT_ROOT"\n')
     (own / "pins-refresh.sh").write_text('echo "pins $*"\n')
-    env = {"OWN": str(own.parent), "LOCKS": locks, "BASE": base, "PATH": "/usr/bin:/bin"}
+    env = {"OWN": str(own.parent), "BASE": base, "PATH": "/usr/bin:/bin"}
     run = step_of("check-pins", "Check the pins against the vendors")
     argv = ["bash", "-eo", "pipefail", "-c", run]
     done = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
-    assert ("locks ." in done.stdout) is (locks == "true")
-    assert done.stdout.splitlines()[-1] == ("pins --check --base abc" if base else "pins --check")
+    assert done.stdout.splitlines() == ["pins --check --base abc" if base else "pins --check"]
+
+
+def test_the_locks_resolve_after_the_pins_check_and_without_the_token():
+    found = action("check-pins")
+    names = [s.get("name") for s in found]
+    assert names.index("Check the pins against the vendors") < names.index("The locks resolve")
+    (locks,) = [s for s in found if s.get("name") == "The locks resolve"]
+    assert locks["run"].strip() == 'PROJECT_ROOT=. bash "$OWN/scripts/locks-check.sh"'
+    assert locks["if"] == "steps.what.outputs.locks == 'true'"
+    assert set(locks["env"]) == {"OWN"}
+    token = [s["name"] for s in found if "GITHUB_TOKEN" in s.get("env", {})]
+    assert token == ["Check the pins against the vendors"]
+
+
+def test_each_step_of_the_advisory_scan_has_its_scanner_and_a_verdict_is_required(tmp_path):
+    conditions = {s["name"]: s.get("if") for s in action("scan-advisory") if "run" in s}
+    assert conditions == {
+        "Install the pinned scanner": None,
+        "pip-audit": "inputs.scanner == 'pip-audit'",
+        "The configuration of the base": "inputs.scanner != 'pip-audit'",
+        "OSV-Scanner and GuardDog": "inputs.scanner != 'pip-audit'",
+        "A verdict for this scanner": None,
+    }
+    assert action("scan-advisory")[-2]["name"] == "A verdict for this scanner"
+    run = step_of("scan-advisory", "A verdict for this scanner")
+    env = {"RUNNER_TEMP": str(tmp_path), "SCANNER": "guarddog", "PATH": "/usr/bin:/bin"}
+    argv = ["bash", "-eo", "pipefail", "-c", run]
+    (tmp_path / "verdict-pip-audit").write_text("")
+    assert subprocess.run(argv, env=env, cwd=tmp_path).returncode != 0
+    (tmp_path / "verdict-guarddog").write_text("")
+    assert subprocess.run(argv, env=env, cwd=tmp_path).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("step", "scanner", "code"),
+    [("pip-audit", "pip-audit", 0), ("pip-audit", "pip-audit", 1)]
+    + [("OSV-Scanner and GuardDog", "osv-scanner", 0), ("OSV-Scanner and GuardDog", "guarddog", 1)],
+)
+def test_only_a_green_scan_leaves_a_verdict(tmp_path, step, scanner, code):
+    own = tmp_path / "own"
+    (own / "infra/security").mkdir(parents=True)
+    (own / "scripts").mkdir()
+    (own / "infra/security/run.sh").write_text("exit 0\n")
+    for script in ("scan_guard.py", "pip_audit.py"):
+        (own / "scripts" / script).write_text(f"raise SystemExit({code})\n")
+    env = {"OWN": str(own), "RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    env["SCANNER"] = scanner
+    argv = ["bash", "-eo", "pipefail", "-c", step_of("scan-advisory", step)]
+    assert subprocess.run(argv, env=env, cwd=tmp_path).returncode == code
+    assert (tmp_path / f"verdict-{scanner}").exists() is (code == 0)
+
+
+# Writes what Checkov writes: one skipped check for each word of the project's file `skipped`.
+CHECKOV = """#!{python}
+import json, os, pathlib, sys
+out = pathlib.Path(sys.argv[2]) / "iac"
+out.mkdir(parents=True)
+found = pathlib.Path(os.environ["PROJECT_ROOT"], "skipped")
+rows = found.read_text().split() if found.is_file() else []
+entries = [{{"check_id": r, "file_path": "/m.yaml", "resource": "Pod.default.p"}} for r in rows]
+data = [{{"check_type": "kubernetes", "results": {{"skipped_checks": entries}}}}]
+(out / "checkov.json").write_text(json.dumps(data))
+(out / "report.json").write_text(json.dumps({{"status": "GREEN"}}))
+"""
+
+
+@pytest.mark.parametrize(
+    ("head", "base", "code"),
+    [("A", "A", 0), ("A B", "A", 1), ("A", "", 1), ("", "A", 0), ("A", None, 0)],
+)
+def test_checkov_s_own_skips_are_compared_with_the_base_s(tmp_path, head, base, code):
+    """base=None: no base tree, as on the default branch."""
+    own = tmp_path / "own"
+    (own / "infra/security").mkdir(parents=True)
+    (own / "scripts").mkdir()
+    (own / "scripts/scan_guard.py").write_text((ROOT / "scripts/scan_guard.py").read_text())
+    (tmp_path / "checkov").write_text(CHECKOV.format(python=sys.executable))
+    (tmp_path / "checkov").chmod(0o755)
+    (own / "infra/security/run.sh").write_text(f'shift; exec "{tmp_path}/checkov" scan "$@"\n')
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "skipped").write_text(head)
+    (tmp_path / "temp").mkdir()
+    if base is not None:
+        folder = tmp_path / "temp/scan-config/base"
+        folder.mkdir(parents=True)
+        (folder / "skipped").write_text(base)
+    env = {"OWN": str(own), "RUNNER_TEMP": str(tmp_path / "temp"), "PATH": "/usr/bin:/bin"}
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "s")
+    argv = ["bash", "-eo", "pipefail", "-c", step_of("scan-iac", "Checkov")]
+    done = subprocess.run(argv, env=env, cwd=project, capture_output=True, text=True)
+    assert done.returncode == code, done.stdout + done.stderr
+
+
+def test_the_iac_scan_is_off_only_when_the_plan_says_so():
+    spec = load(SECURITY)["on"]["workflow_call"]["inputs"]["run-iac-scan"]
+    assert spec == {"type": "boolean", "default": True}
+    given = CI["jobs"]["security"]["with"]["run-iac-scan"]
+    assert given == "${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode != 'off' }}"

@@ -1025,11 +1025,13 @@ PER_DOC_CHECKS: tuple[Check, ...] = (
 )
 
 
-def gather(root: Path) -> tuple[list[Doc], list[str]]:
-    """Parse every workflow and composite action; return (docs, parse-error lines)."""
+def gather(root: Path, listed: list[Path] | None = None) -> tuple[list[Doc], list[str]]:
+    """Parse the listed files, else every workflow and composite action; (docs, error lines)."""
     wf, ac = root / ".github" / "workflows", root / ".github" / "actions"
     paths = sorted(
-        [
+        listed
+        if listed is not None
+        else [
             *wf.glob("*.yml"),
             *wf.glob("*.yaml"),
             *ac.glob("**/action.yml"),

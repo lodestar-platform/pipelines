@@ -681,3 +681,15 @@ def test_a_project_s_workflow_passes(tmp_path):
 def test_a_project_s_workflow_is_still_held_to_the_rules(tmp_path, old, new, rule):
     assert old in PROJECT_WORKFLOW
     refused(project(tmp_path, PROJECT_WORKFLOW.replace(old, new, 1)), rule)
+
+
+def test_an_action_anywhere_is_checked_when_it_is_listed(tmp_path):
+    action = tmp_path / "tools/act/action.yml"
+    action.parent.mkdir(parents=True)
+    action.write_text("runs:\n  using: composite\n  steps: [{uses: a/b@v1}]\n")
+    listing = tmp_path / "list"
+    listing.write_text("tools/act/action.yml\0")
+    argv = [sys.executable, str(SCRIPT), "--root", str(tmp_path), "--project"]
+    argv += ["--files", str(listing)]
+    done = subprocess.run(argv, capture_output=True, text=True)
+    assert done.returncode == 1 and "tools/act/action.yml:3: rule a:" in done.stdout, done.stdout

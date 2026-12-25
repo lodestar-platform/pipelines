@@ -330,6 +330,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/reusable-security.yml
     with:
+      run-iac-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode != 'off' }}
       required-secret-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.secret-scan.mode == 'required' }}
       required-workflow-hardening: ${{ fromJSON(needs.plan.outputs.plan).gates.workflow-hardening.mode == 'required' }}
       required-dependency-review: ${{ fromJSON(needs.plan.outputs.plan).gates.dependency-review.mode == 'required' }}

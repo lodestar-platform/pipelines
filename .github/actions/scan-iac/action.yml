@@ -31,6 +31,14 @@ runs:
         PROJECT_ROOT=. CONFIG_FILE="$RUNNER_TEMP/scan-config/config.yaml" \
           bash "$OWN/infra/security/run.sh" scan-iac.sh "$RUNNER_TEMP/scan" || code=$?
         python3 "$OWN/scripts/scan_guard.py" verdict iac-scan "$RUNNER_TEMP/scan/iac/report.json" "$code"
+        # On a pull request the base is scanned too: what Checkov skips now and did not there is refused,
+        # however the skip is written. Its findings are not judged here.
+        base="$RUNNER_TEMP/scan-config/base"
+        if [[ -d "$base" ]]; then
+          PROJECT_ROOT="$base" CONFIG_FILE="$RUNNER_TEMP/scan-config/config.yaml" \
+            bash "$OWN/infra/security/run.sh" scan-iac.sh "$RUNNER_TEMP/scan-base" || true
+          python3 "$OWN/scripts/scan_guard.py" skips "$RUNNER_TEMP/scan/iac" "$RUNNER_TEMP/scan-base/iac"
+        fi
     - if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

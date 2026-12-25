@@ -129,3 +129,19 @@ setup() {
   [ "${status}" -eq 0 ]
   [[ "${output}" == *"==> k8s-openapi "* && "${output}" != *"==> mise "* && "${output}" != *python* ]]
 }
+
+@test "no uv call reads the configuration of the folder or the UV_ and PIP_ of the caller" {
+  unset PINS
+  root="$(cd "${BATS_TEST_DIRNAME}/.." && pwd -P)"
+  mkdir -p "${TOOLS_DIR}/bin" "${BATS_TEST_TMPDIR}/project"
+  printf 'python-install-mirror = "file:///planted"\n' >"${BATS_TEST_TMPDIR}/project/uv.toml"
+  # shellcheck disable=SC2016 # the stand-in expands it
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "cwd=$(pwd -P) $* $(env | grep -E "^(UV|PIP)_" | sort | tr "\n" " ")" >>"${TOOLS_DIR}/uv.log"' >"${TOOLS_DIR}/bin/uv"
+  chmod +x "${TOOLS_DIR}/bin/uv"
+  cd "${BATS_TEST_TMPDIR}/project"
+  UV_INDEX_URL=https://planted.invalid UV_CONFIG_FILE=uv.toml PIP_INDEX_URL=https://planted.invalid run bash "${script}" checkov
+  [ "${status}" -eq 0 ]
+  [ "$(wc -l <"${TOOLS_DIR}/uv.log")" -eq 3 ]
+  [ "$(grep -c -- "^cwd=${root} .*--no-config" "${TOOLS_DIR}/uv.log")" -eq 3 ]
+  ! grep -E 'planted|UV_CONFIG_FILE' "${TOOLS_DIR}/uv.log"
+}

@@ -33,6 +33,11 @@ done
   echo "locks-check: no pin for python in tools/pins.tsv" >&2
   exit 1
 }
+# The row is the project's, and uv would start a path as the interpreter.
+[[ "${pinned}" =~ ^3\.[0-9]+(\.[0-9]+)?$ ]] || {
+  echo "locks-check: the python row of tools/pins.tsv is no version like 3.13" >&2
+  exit 1
+}
 shopt -s nullglob
 locks=("${project}"/tools/requirements/*.txt)
 ((${#locks[@]} > 0)) || {
@@ -42,6 +47,7 @@ locks=("${project}"/tools/requirements/*.txt)
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
+cd "${work}" # uv reads nothing of the folder it was called in
 status=0 count=0
 for lock in "${locks[@]}"; do
   # Without a pinned row uv resolves nothing and succeeds.

@@ -42,6 +42,7 @@ runs:
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         PATH="$OWN/.tools/bin:$PATH" python3 "$OWN/scripts/pip_audit.py" "$RUNNER_TEMP/scan"
+        : >"$RUNNER_TEMP/verdict-pip-audit"
     - name: The configuration of the base
       if: inputs.scanner != 'pip-audit'
       shell: bash
@@ -69,6 +70,14 @@ runs:
         PATH="$PATH:$RUNNER_TEMP/scanner-bin" PROJECT_ROOT=. CONFIG_FILE="$RUNNER_TEMP/scan-config/config.yaml" \
           bash "$OWN/infra/security/run.sh" "$script" "$RUNNER_TEMP/scan" || code=$?
         python3 "$OWN/scripts/scan_guard.py" verdict "$SCANNER" "$RUNNER_TEMP/scan/$folder/report.json" "$code"
+        : >"$RUNNER_TEMP/verdict-$SCANNER"
+    # Each step above has a condition: an action in which none ran must not pass.
+    - name: A verdict for this scanner
+      shell: bash
+      env:
+        SCANNER: ${{ inputs.scanner }}
+      run: |
+        [[ -f "$RUNNER_TEMP/verdict-$SCANNER" ]]
     - if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
