@@ -343,14 +343,14 @@ reader of the change sees them.
 ## The security scans
 
 `reusable-security.yml` runs whatever changed, one job for each scanner, without any code of the project. Each has
-`contents: read` and nothing more, but for CodeQL: the scan also has `security-events: read`, and the job that uploads
-its findings, alone, `security-events: write`. A gate's verdict is its scanner's own result. Only CodeQL's findings go to
-code scanning; the other scanners leave artifacts.
+`contents: read` and nothing more, but for the CodeQL scan, which also has `security-events: read`, and the upload jobs,
+which alone have `security-events: write`. A gate's verdict is its scanner's own result. The findings of CodeQL, pip-audit,
+OSV-Scanner and Checkov go to code scanning ([below](#findings-in-code-scanning)); every scanner leaves artifacts.
 
 | Gate | What runs | Green means |
 |---|---|---|
 | `secret-scan` | gitleaks (`scripts/secret_scan.py`): base..head of a pull request, every commit of the checkout else | gitleaks counted exactly the commits that change a line of a file that stays, and found nothing |
-| `workflow-hardening` | `check_workflows.py --project`, the hardening lint without `osv-coverage`, actionlint (workflows), zizmor with its online audits (workflows and actions), `nested-actions-check.sh` | no finding; a missing file list, token or `.github/allowed-actions.txt` fails |
+| `workflow-hardening` | `check_workflows.py --project`, the hardening lint without `osv-coverage`, actionlint (workflows), zizmor with its online audits (workflows, actions and `.github/dependabot.yml`), `nested-actions-check.sh` (also after a red lint) | no finding; a missing file list, token or `.github/allowed-actions.txt` fails |
 | `dependency-review` | the dependency review action, pull requests only: from `high`, licences of `grant.yaml` | the action passed; where GitHub refuses it (no dependency graph, no paid feature on a private repository) the gate fails |
 | `pins` | `pins-refresh.sh --check` (changed rows towards the default branch, else all) and `locks-check.sh` over the project's `tools/requirements` | every vendor answered and agreed |
 | `iac-scan` | Checkov (`scan-iac.sh`) over the files and rendered charts, the bootstrap chart among them; on a pull request over the base too | report `GREEN` and exit 0, and no skipped check that the base does not have |
@@ -408,6 +408,15 @@ What these scans do not see:
 - Kubescape stays with the template for now.
 
 `sbom`, `vulnerability`, `licences` and `signed-images` come with the build on the default branch.
+
+### Findings in code scanning
+
+pip-audit, OSV-Scanner and Checkov upload as CodeQL does: in a job of their own, the only one that may write, with the
+category `pip-audit`, `osv-scanner` or `checkov`, the ones of today's `security.yml`, so open alerts carry over. The
+upload runs after findings too, and only for a complete scan: an upload from a part of the project would close the alerts
+of the rest. Then the summary says that nothing was uploaded, and the scan's own job is already red. A complete scan
+whose file is missing, and an upload that fails, fail the gate. A pull request from a fork uploads nothing. A private
+repository needs GitHub's paid code security for this, as for CodeQL. GuardDog uploads nothing.
 
 ### CodeQL
 

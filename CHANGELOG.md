@@ -14,6 +14,9 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   that CodeQL did not read; CodeQL settings of the project are removed before the scan (`docs/gates.md`). A caller must now grant
   `security-events: write`, and a project with a chart and a backend needs the make target `ci-kind-dast`. Without a chart
   `dast` is off (`no-chart`).
+- The findings of pip-audit, OSV-Scanner and Checkov go to code scanning, from complete scans only, under the
+  categories of the template. The workflow check also reads `.github/dependabot.yml` with zizmor and checks the nested
+  actions after a red lint; the versions of Checkov and GuardDog are printed.
 - `reusable-override-report.yml`: a weekly list of a project's gate overrides, with their reasons and end dates.
 - The security scans that only read code in the shared CI: `reusable-security.yml` with `secret-scan`,
   `workflow-hardening`, `dependency-review`, `pins`, `iac-scan` and `advisory-scanners`. A pull request cannot silence

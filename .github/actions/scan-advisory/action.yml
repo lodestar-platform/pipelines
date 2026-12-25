@@ -6,6 +6,10 @@ inputs:
   scanner:
     description: pip-audit, osv-scanner or guarddog.
     required: true
+outputs:
+  sarif:
+    description: true when the scan was complete and its findings are in the artifact sarif-<scanner>.
+    value: ${{ steps.sarif.outputs.complete }}
 runs:
   using: composite
   steps:
@@ -28,10 +32,13 @@ runs:
           guarddog)
             bash "$OWN/scripts/tools.sh" only yq jq uv
             bash "$OWN/scripts/tools.sh" guarddog
+            version="$("$OWN/.tools/bin/guarddog" --version)"
+            echo "guarddog version: $version"
             ;;
           *) exit 2 ;;
         esac
-    - name: pip-audit
+    - id: pip-audit
+      name: pip-audit
       if: inputs.scanner == 'pip-audit'
       shell: bash
       env:
@@ -54,7 +61,8 @@ runs:
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         python3 "$OWN/scripts/scan_guard.py" config "$RUNNER_TEMP/scan-config"
-    - name: OSV-Scanner and GuardDog
+    - id: scan
+      name: OSV-Scanner and GuardDog
       if: inputs.scanner != 'pip-audit'
       shell: bash
       env:
@@ -71,6 +79,29 @@ runs:
           bash "$OWN/infra/security/run.sh" "$script" "$RUNNER_TEMP/scan" || code=$?
         python3 "$OWN/scripts/scan_guard.py" verdict "$SCANNER" "$RUNNER_TEMP/scan/$folder/report.json" "$code"
         : >"$RUNNER_TEMP/verdict-$SCANNER"
+    # For code scanning, which only the upload job writes to: a file of a complete scan, or none, since an upload
+    # from a part of the project closes the alerts of the rest.
+    - id: sarif
+      name: Keep the findings of a complete scan
+      if: ${{ !cancelled() && inputs.scanner != 'guarddog' }}
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        SCANNER: ${{ inputs.scanner }}
+        OUTCOME: ${{ (steps.pip-audit.outcome == 'success' || steps.scan.outcome == 'success') && 'success' || 'failure' }}
+      run: |
+        case "$SCANNER" in
+          pip-audit) file=pip-audit.sarif ;;
+          osv-scanner) file=osv/osv.sarif ;;
+          *) exit 2 ;;
+        esac
+        python3 "$OWN/scripts/scan_guard.py" sarif "$RUNNER_TEMP/scan/$file" "$RUNNER_TEMP/sarif/$SCANNER.sarif" "$OUTCOME"
+    - if: ${{ !cancelled() && steps.sarif.outputs.complete == 'true' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: sarif-${{ inputs.scanner }}
+        path: ${{ runner.temp }}/sarif/${{ inputs.scanner }}.sarif
+        if-no-files-found: error
     # Each step above has a condition: an action in which none ran must not pass.
     - name: A verdict for this scanner
       shell: bash

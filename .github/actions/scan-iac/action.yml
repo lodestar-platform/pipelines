@@ -2,6 +2,10 @@ name: Scan the infrastructure code
 description: >-
     Checkov over the project's Terraform, CloudFormation, Kubernetes files and rendered Helm charts
     (infra/security/local/scan-iac.sh of this repository). Exceptions and the render's values are the base's.
+outputs:
+  sarif:
+    description: true when the scan was complete and its findings are in the artifact sarif-checkov.
+    value: ${{ steps.sarif.outputs.complete }}
 runs:
   using: composite
   steps:
@@ -12,6 +16,8 @@ runs:
       run: |
         bash "$OWN/scripts/tools.sh" only helm yq jq uv
         bash "$OWN/scripts/tools.sh" checkov
+        version="$("$OWN/.tools/bin/checkov" --version)"
+        echo "checkov version: $version"
     - name: The configuration of the base
       shell: bash
       env:
@@ -22,7 +28,8 @@ runs:
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         python3 "$OWN/scripts/scan_guard.py" iac "$RUNNER_TEMP/scan-config"
-    - name: Checkov
+    - id: scan
+      name: Checkov
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
@@ -39,6 +46,21 @@ runs:
             bash "$OWN/infra/security/run.sh" scan-iac.sh "$RUNNER_TEMP/scan-base" || true
           python3 "$OWN/scripts/scan_guard.py" skips "$RUNNER_TEMP/scan/iac" "$RUNNER_TEMP/scan-base/iac"
         fi
+    - id: sarif
+      name: Keep the findings of a complete scan
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTCOME: ${{ steps.scan.outcome }}
+      run: |
+        python3 "$OWN/scripts/scan_guard.py" sarif "$RUNNER_TEMP/scan/iac/iac.sarif" "$RUNNER_TEMP/sarif/checkov.sarif" "$OUTCOME"
+    - if: ${{ !cancelled() && steps.sarif.outputs.complete == 'true' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: sarif-checkov
+        path: ${{ runner.temp }}/sarif/checkov.sarif
+        if-no-files-found: error
     - if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

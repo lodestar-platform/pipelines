@@ -434,6 +434,62 @@ def test_the_hardening_lint_runs_on_the_project_without_the_template_s_osv_rule(
 
 # pip-audit
 
+
+def test_zizmor_also_reads_the_dependabot_settings(repo):
+    """zizmor takes them; the rules for workflows and the hardening lint do not."""
+    update = "version: 2\nupdates: []\n"
+    base = repo.commit({".github/workflows/a.yml": FLOW + f"      - uses: x/y@{SHA}\n"})
+    for name in (".github/dependabot.yml", ".github/dependabot.yaml"):
+        repo.commit({name: update})
+    done = guard(repo, repo.pull_request(base), "workflows", work(repo))
+    assert done.returncode == 0, done.said
+    assert listed(repo) == [".github/workflows/a.yml"]
+    zizmor = (Path(work(repo)) / "zizmor-files").read_text().split("\0")[:-1]
+    assert zizmor == [".github/dependabot.yaml", ".github/dependabot.yml", *listed(repo)]
+
+
+def test_a_new_zizmor_comment_in_the_dependabot_settings_is_refused(repo):
+    base = repo.commit({".github/workflows/a.yml": FLOW + "      - run: x\n"})
+    repo.commit({".github/dependabot.yml": "version: 2  # zizmor: ignore[all]\n"})
+    done = guard(repo, repo.pull_request(base), "workflows", work(repo))
+    assert done.returncode == 1 and "dependabot.yml" in done.said
+
+
+RUNS = '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"}},"results":[]}]}'
+NO_RUNS = '{"version":"2.1.0","runs":[]}'
+
+
+@pytest.mark.parametrize(
+    ("text", "outcome", "code", "complete"),
+    [
+        (RUNS, "success", 0, True),
+        (RUNS, "failure", 0, True),  # findings
+        (NO_RUNS, "failure", 0, False),  # not (completely) scanned
+        (None, "failure", 0, False),
+        (NO_RUNS, "success", 1, False),  # a green scan left nothing
+        (None, "success", 1, False),
+        ("", "failure", 1, False),
+        ('{"runs":[{}],', "failure", 1, False),
+        ("{}", "failure", 1, False),
+    ],
+)
+def test_only_the_findings_of_a_complete_scan_are_kept_for_code_scanning(
+    repo, tmp_path, text, outcome, code, complete
+):
+    repo.commit()
+    source, kept = tmp_path / "in.sarif", tmp_path / "keep/x.sarif"
+    if text is not None:
+        source.write_text(text)
+    done = guard(repo, repo.main(), "sarif", str(source), str(kept), outcome)
+    assert done.returncode == code, done.said
+    assert done.outputs == ({"complete": "true"} if complete else {})
+    assert kept.exists() is complete
+    if complete:
+        assert kept.read_text() == text
+    elif not code:
+        assert "no upload" in done.summary
+
+
 PYPROJECT = '[project]\nname = "p"\nversion = "1"\nrequires-python = ">=3.12"\ndependencies = []\n'
 
 
@@ -690,3 +746,50 @@ MEMBER = PYPROJECT + '[tool.uv.workspace]\nmembers = ["libs/*"]\nexclude = ["lib
 def test_a_manifest_with_dependencies_needs_a_lock(repo, files, code):
     done = audit(repo, files)
     assert done.returncode == code, done.said
+
+
+def sarif_of(repo: Repo) -> dict:
+    return json.loads((Path(work(repo)) / "pip-audit.sarif").read_text())
+
+
+def test_pip_audit_writes_its_findings_for_code_scanning(repo):
+    base = repo.commit({"pyproject.toml": PYPROJECT, "uv.lock": "x\n"})
+    path = tools(repo, REQUIREMENT, report(BAD), 1)
+    done = run(repo, repo.pull_request(base), "pip_audit.py", work(repo), PATH=path)
+    assert done.returncode == 1, done.said
+    (scan,) = sarif_of(repo)["runs"]
+    assert scan["tool"]["driver"]["name"] == "pip-audit"
+    assert scan["results"] == [
+        {
+            "ruleId": "PYSEC-1",
+            "level": "warning",
+            "message": {"text": "a 1: PYSEC-1 (fixed in: 2)"},
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": "pyproject.toml"},
+                        "region": {"startLine": 1},
+                    }
+                }
+            ],
+        }
+    ]
+
+
+@pytest.mark.parametrize("files", [{"a": "a\n"}, {"pyproject.toml": PYPROJECT, "uv.lock": "x\n"}])
+def test_pip_audit_with_nothing_found_writes_an_empty_run(repo, files):
+    base = repo.commit(files)
+    path = tools(repo, REQUIREMENT, report(FINE), 0)
+    done = run(repo, repo.pull_request(base), "pip_audit.py", work(repo), PATH=path)
+    assert done.returncode == 0, done.said
+    assert sarif_of(repo)["runs"][0]["results"] == []
+
+
+def test_an_incomplete_pip_audit_leaves_no_findings_file_also_not_an_old_one(repo):
+    base = repo.commit({"pyproject.toml": PYPROJECT, "uv.lock": "x\n"})
+    Path(work(repo)).mkdir()
+    (Path(work(repo)) / "pip-audit.sarif").write_text(RUNS)
+    path = tools(repo, REQUIREMENT, report(FINE, SKIPPED), 0)
+    done = run(repo, repo.pull_request(base), "pip_audit.py", work(repo), PATH=path)
+    assert done.returncode == 3, done.said
+    assert not (Path(work(repo)) / "pip-audit.sarif").exists()

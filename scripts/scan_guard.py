@@ -4,13 +4,17 @@
 Usage: scan_guard.py KIND [ARG...], in the project's checkout with its whole history.
   licences          dependency review: the allowed licences (infra/security/grant.yaml, else ours)
                     and the excepted packages (.github/dependency-review-exceptions.txt)
-  workflows OUT     the workflows and actions to check, and zizmor's configuration, into OUT
+  workflows OUT     the workflows and actions to check, and zizmor's configuration, into OUT;
+                    zizmor also reads the Dependabot settings
   hardening LIST    infra/security/ci_hardening_lint.py over LIST, without osv-coverage
   pins              which rows to check, and whether there are Python locks
   config OUT        the scanners' configuration into OUT/config.yaml
   iac OUT           the same, the values of the IaC render (ci/scan-iac.yaml), and on a pull
                     request the base's tree in OUT/base, for a second scan
   skips HEAD BASE   refuse a check that Checkov skipped in HEAD's records and not in BASE's
+  sarif FILE OUT OUTCOME
+                    copy a scanner's SARIF file to OUT, for code scanning, only when its scan was
+                    complete: a file without a run is one that was not (the output `complete`)
   verdict NAME REPORT CODE   end with a scanner script's verdict: green needs exit 0 and GREEN; for
                     a scan of REPORTED also findings of a scan that finished
 
@@ -245,7 +249,9 @@ def workflows(args: list[str]) -> None:
             if not found or any(tracked[n] not in ("100644", "100755") for n in found):
                 raise Refused(f"{shown(name)}: uses {shown(target)}, with no action file to check")
             queue += found
-    refuse_new(base, ZIZMOR_SKIP, [f":(literal){name}" for name in sorted(checked)])
+    dependabot = [n for n in (".github/dependabot.yml", ".github/dependabot.yaml") if n in tracked]
+    zizmor = sorted([*checked, *dependabot])
+    refuse_new(base, ZIZMOR_SKIP, [f":(literal){name}" for name in zizmor])
     config = next((c for c in (content(base, n) for n in ZIZMOR) if c is not None), None)
     if config is not None:
         summary("zizmor: the configuration of the default branch applies")
@@ -254,7 +260,8 @@ def workflows(args: list[str]) -> None:
     for name in ACTIONLINT:
         if name in tracked:
             summary(f"`{name}` is not read: actionlint runs with the shared configuration")
-    for name, found in (("files", sorted(checked)), ("workflows", flows)):
+    lists = {"files": sorted(checked), "workflows": flows, "zizmor-files": zizmor}
+    for name, found in lists.items():
         text = "".join(f"{one}\0" for one in found)
         (out / name).write_text(text, encoding="utf-8", errors="surrogateescape")
     print(f"scan_guard: {len(flows)} workflows and {len(checked) - len(flows)} actions")
@@ -369,6 +376,21 @@ def skips(args: list[str]) -> None:
         )
 
 
+def sarif(args: list[str]) -> None:
+    source, target, outcome = Path(args[0]), Path(args[1]), args[2]
+    runs = json.loads(source.read_text(encoding="utf-8"))["runs"] if source.is_file() else []
+    if not isinstance(runs, list):
+        raise Refused(f"{shown(source.name)}: `runs` is no list")
+    if not runs:
+        if outcome == "success":
+            raise Refused(f"the scan is green and left no findings file: {shown(source.name)}")
+        summary(f"{shown(source.name)}: no upload to code scanning: the scan was not complete")
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    output(complete="true")
+
+
 def verdict(args: list[str]) -> int:
     name, report, code = args[0], Path(args[1]), int(args[2])
     try:
@@ -397,6 +419,7 @@ KINDS = {
     "config": (config, 1),
     "iac": (iac, 1),
     "skips": (skips, 2),
+    "sarif": (sarif, 3),
     "verdict": (verdict, 3),
 }
 

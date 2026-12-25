@@ -45,7 +45,7 @@ jobs:
   ci:
     permissions:
       contents: read
-      security-events: write # only the job that uploads CodeQL's findings gets it
+      security-events: write # only the jobs that upload findings to code scanning get it
     uses: lodestar-platform/pipelines/.github/workflows/reusable-ci.yml@COMMIT_OF_THE_RELEASE_TAG # vX.Y.Z
 ```
 
