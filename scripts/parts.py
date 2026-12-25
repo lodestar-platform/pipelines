@@ -46,7 +46,8 @@ CALLS = {
         ("lint", "migration-lint", "unit-tests", "integration-tests"), ("backend",)
     ),
     "frontend": {
-        "lint": ("frontend",),
+        # The guards of both frontends run in this call.
+        "lint": ("frontend", "frontend-astro"),
         "unit-tests": ("frontend",),
         # The OpenAPI drift check needs both: the backend dumps the schema.
         "api-compatibility": ("frontend", "backend"),

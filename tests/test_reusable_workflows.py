@@ -85,6 +85,15 @@ def report_step(workflow: str) -> dict:
     return step
 
 
+def listed_gates(workflow: str, switch: bool = True) -> dict:
+    """gate -> jobs of the report; with an input that switches, the list for `switch`."""
+    text = report_step(workflow)["with"]["gates"]
+    found = re.fullmatch(r"\$\{\{ inputs\.[\w-]+ && '(.*)' \|\| '(.*)' \}\}", text)
+    if found:
+        text = found[1] if switch else found[2]
+    return json.loads(text)
+
+
 def test_ci_ok_is_the_last_job_and_always_runs():
     job = CI["jobs"]["ci-ok"]
     assert job["name"] == "CI OK" and job["if"] == "always()"
@@ -98,7 +107,7 @@ def test_ci_ok_is_the_last_job_and_always_runs():
 def test_the_job_map_the_inputs_and_the_report_name_the_same_gates(call):
     gates = gates_of_inputs(CALLED[call])
     assert sorted(job_map()[call]) == sorted(gates) and set(gates) <= set(GATES)
-    assert sorted(json.loads(report_step(CALLED[call])["with"]["gates"])) == sorted(gates)
+    assert sorted(listed_gates(CALLED[call])) == sorted(gates)
 
 
 @pytest.mark.parametrize("call", list(CALLED))
@@ -121,7 +130,7 @@ def test_each_called_workflow_ends_with_a_report_of_all_its_jobs(call):
     jobs = workflow["jobs"]
     report = jobs["report"]
     assert report["if"] == "always()"
-    listed = json.loads(report_step(CALLED[call])["with"]["gates"])
+    listed = listed_gates(CALLED[call])
     used = {job for names in listed.values() for job in names}
     assert set(report["needs"]) == used == set(jobs) - {"report", "unit-advisory"}
     assert report_step(CALLED[call])["with"]["needs"] == "${{ toJSON(needs) }}"
@@ -133,7 +142,7 @@ def test_each_called_workflow_ends_with_a_report_of_all_its_jobs(call):
 @pytest.mark.parametrize("call", list(CALLED))
 def test_every_gate_job_says_when_it_failed_and_follows_its_gate_s_mode(call):
     workflow = load(CALLED[call])
-    listed = json.loads(report_step(CALLED[call])["with"]["gates"])
+    listed = listed_gates(CALLED[call])
     inputs = workflow["on"]["workflow_call"]["inputs"]
     for gate, names in listed.items():
         name = f"required-{gate}" if "required" not in inputs else "required"
@@ -404,6 +413,11 @@ def test_a_frontend_call_gets_its_places_from_the_callers_settings(call):
     inputs = load(CALLED[call])["on"]["workflow_call"]["inputs"]
     passed = {n: v for n, v in job["with"].items() if not n.startswith("required")}
     changed = passed.pop("frontend-changed", None)
+    there = passed.pop("backend-present", None), passed.pop("site", None)
+    part = {"frontend": ("backend", there[0]), "docs-site": ("site", there[1])}.get(call)
+    if part:
+        plan = f"fromJSON(needs.plan.outputs.plan).parts.{part[0]}"
+        assert part[1] == "${{ " + f"{plan} != 'absent' && {plan} != 'removed'" + " }}"
     assert passed == {n: "${{ inputs." + v + " }}" for n, v in PASSED[call].items()}
     for name, ours in PASSED[call].items():
         default = {**SETTINGS, **PLACES}[ours]
@@ -421,7 +435,8 @@ def test_no_frontend_job_uses_a_setting_before_it_is_checked(call):
             continue
         assert "settings" in job["needs"], name
         for found in re.findall(r"inputs\.([\w-]+)", json.dumps(job)):
-            assert found.startswith("required") or found == "frontend-changed", (name, found)
+            switches = ("frontend-changed", "backend-present", "site")
+            assert found.startswith("required") or found in switches, (name, found)
 
 
 @pytest.mark.parametrize("call", FRONTENDS)
@@ -467,6 +482,9 @@ GATE_COMMANDS = {
     },
     "docs-site": {
         "docs": [
+            "scripts/tools.sh install lychee",
+            "make docs-links",
+            "make docs-shell-lint",
             "pnpm install --frozen-lockfile",
             "pnpm test",
             "pnpm run build",
@@ -479,7 +497,7 @@ GATE_COMMANDS = {
 
 @pytest.mark.parametrize("call", FRONTENDS)
 def test_each_gate_runs_today_s_commands(call):
-    listed = json.loads(report_step(CALLED[call])["with"]["gates"])
+    listed = listed_gates(CALLED[call])
     for gate, commands in GATE_COMMANDS[call].items():
         found = [run for job in listed[gate] if job != "settings" for run in runs_of(call, job)]
         # setup-node installs the dependencies; the docs check names it as a command of its own.
@@ -521,3 +539,47 @@ def test_the_budget_check_gets_the_mode_of_the_gate(call):
     assert step["with"]["required"] == "${{ inputs.required-lighthouse }}"
     (check,) = [s for s in action("check-lighthouse-budgets") if "PROJECT_ROOT" in s.get("env", {})]
     assert check["env"]["LIGHTHOUSE_REQUIRED"] == "${{ inputs.required }}"
+
+
+def job_runs(expression: str, **values: object) -> bool:
+    """The `if:` of a job: inputs, and the settings job's outputs."""
+    text = expression.replace("needs.settings.outputs.", "").replace("inputs.", "")
+    text = re.sub(r"[a-z][\w-]*(?![\w']| *')", lambda m: repr(values[m[0]]), text)
+    return eval(text.replace("||", " or ").replace("&&", " and "), {"__builtins__": {}})
+
+
+@pytest.mark.parametrize("present", ["true", "false"])
+@pytest.mark.parametrize("astro", ["true", "false"])
+def test_the_frontend_guards_run_when_either_frontend_is_there(present, astro):
+    job = load("reusable-frontend.yml")["jobs"]["guards"]
+    found = job_runs(job["if"], **{"present": present, "astro-present": astro})
+    assert found is ("true" in (present, astro))
+
+
+def test_an_unchanged_frontend_counts_only_the_guards_as_lint():
+    full = listed_gates("reusable-frontend.yml")
+    other = listed_gates("reusable-frontend.yml", switch=False)
+    assert full["lint"] == ["settings", "eslint", "prettier", "type-check", "guards"]
+    assert other == {**full, "lint": ["settings", "guards"]}
+    assert "inputs.frontend-changed &&" in report_step("reusable-frontend.yml")["with"]["gates"]
+
+
+def test_without_a_backend_there_is_no_drift_check_and_no_python_for_the_guards():
+    jobs = load("reusable-frontend.yml")["jobs"]
+    assert jobs["openapi-drift"]["if"] == "inputs.backend-present"
+    (python,) = [s for s in steps(jobs["guards"]) if "setup-python" in s.get("uses", "")]
+    assert python["if"] == "inputs.backend-present"
+
+
+def test_without_a_docs_site_only_its_jobs_are_left_out():
+    workflow = load("reusable-docs-site.yml")
+    jobs = workflow["jobs"]
+    assert jobs["build"]["if"] == jobs["guards"]["if"] == "inputs.site"
+    assert "if" not in jobs["checks"]
+    assert listed_gates("reusable-docs-site.yml") == {
+        "docs": ["settings", "checks", "build", "guards"]
+    }
+    assert listed_gates("reusable-docs-site.yml", switch=False) == {"docs": ["settings", "checks"]}
+    assert "inputs.site &&" in report_step("reusable-docs-site.yml")["with"]["gates"]
+    (settings,) = [s for s in steps(jobs["settings"]) if s.get("id") == "settings"]
+    assert settings["with"]["changed"] == "${{ inputs.site }}"

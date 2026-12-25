@@ -1,5 +1,5 @@
-# The docs site's gate (docs) for the project that calls it: the strict build, the axe scan and the project's own
-# configuration guards. It uploads nothing to Pages: the project's deploy workflow does that, so this needs no right
+# The docs gate for the project that calls it: the doc links and the docs' shell blocks, and with a docs site its
+# strict build, axe scan and the project's own configuration guards. It uploads nothing to Pages: the project's deploy workflow does that, so this needs no right
 # to publish. Install scripts run in the checkout: no secret, a read-only token that no step keeps.
 name: Docs site
 
@@ -14,6 +14,10 @@ on:
         description: The folder of the docs site.
         type: string
         default: docs-site
+      site:
+        description: Whether the docs site is there; without it only its jobs are skipped.
+        type: boolean
+        default: true
       python-version:
         description: The Python of the guards.
         type: string
@@ -43,11 +47,39 @@ jobs:
         uses: $/.github/actions/check-frontend-settings
         with:
           directory: ${{ inputs.directory }}
+          changed: ${{ inputs.site }}
           python-version: ${{ inputs.python-version }}
+
+  # The project's own targets: every link in its Markdown, and the shell blocks of its guides.
+  checks:
+    name: Doc links and shell lint
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned lychee
+        run: scripts/tools.sh install lychee
+      - name: Doc links (lychee, offline)
+        run: make docs-links
+      - name: Setup guide shell blocks paste safely (zsh and bash)
+        run: make docs-shell-lint
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   build:
     name: Docs site (build and axe)
     needs: [settings]
+    if: inputs.site
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     continue-on-error: ${{ !inputs.required }}
@@ -104,6 +136,7 @@ jobs:
   guards:
     name: Docs site (configuration guards)
     needs: [settings]
+    if: inputs.site
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required }}
@@ -128,7 +161,7 @@ jobs:
   # One result for each gate: the caller's final check reads this, not the result of the call.
   report:
     name: Gate report
-    needs: [settings, build, guards]
+    needs: [settings, checks, build, guards]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -140,4 +173,6 @@ jobs:
         uses: $/.github/actions/report-gates
         with:
           needs: ${{ toJSON(needs) }}
-          gates: '{"docs": ["settings", "build", "guards"]}'
+          gates: >-
+            ${{ inputs.site && '{"docs": ["settings", "checks", "build", "guards"]}'
+            || '{"docs": ["settings", "checks"]}' }}

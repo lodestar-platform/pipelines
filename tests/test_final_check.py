@@ -461,6 +461,15 @@ def test_both_parts_unchanged_with_the_gates_off_may_skip_both(run):
 
 @pytest.mark.parametrize(("mode", "code"), [("required", 1), ("advisory", 0)])
 def test_a_gate_that_no_part_runs_is_not_passed_in_silence(run, mode, code):
-    states = {"backend": "absent", "frontend": "absent"}
+    states = {"backend": "absent", "frontend": "absent", "frontend-astro": "absent"}
     found, out, _ = of(run, states, SKIPPED, SKIPPED, lint=mode, drift="off")
     assert found == code and "no part" in out
+
+
+def test_a_change_of_the_static_frontend_alone_needs_the_frontend_guards(run):
+    states = {"backend": "unchanged", "frontend": "unchanged", "frontend-astro": "run"}
+    skipped = {"unit_tests": "skipped", "api_compatibility": "skipped"}
+    code, out, _ = of(run, states, SKIPPED, part_call("frontend", lint="skipped", **skipped))
+    assert code == 1 and "lint" in out
+    code, out, _ = of(run, states, SKIPPED, SKIPPED)
+    assert code == 1 and "`frontend`" in out and "lint" in out

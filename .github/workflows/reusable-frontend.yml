@@ -34,6 +34,10 @@ on:
         description: The folder of the frontend.
         type: string
         default: frontend-nextjs
+      backend-present:
+        description: Whether the project has a backend; without one there is no drift check.
+        type: boolean
+        default: true
       astro-directory:
         description: The static frontend's folder; the drift check covers it when it is there.
         type: string
@@ -157,6 +161,7 @@ jobs:
   openapi-drift:
     name: OpenAPI drift
     needs: [settings]
+    if: inputs.backend-present
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-api-compatibility }}
@@ -188,11 +193,11 @@ jobs:
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # The project's own guards of its frontends (package manager settings, the task interface). Also on a change of
-  # the backend alone, like the drift check.
+  # the static frontend or of the backend alone.
   guards:
     name: Frontend guards
     needs: [settings]
-    if: needs.settings.outputs.present == 'true'
+    if: needs.settings.outputs.present == 'true' || needs.settings.outputs.astro-present == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-lint }}
@@ -206,6 +211,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: $/.github/actions/setup-python
+        if: inputs.backend-present
         with:
           python-version: ${{ needs.settings.outputs.python-version }}
       - uses: $/.github/actions/setup-node
@@ -477,4 +483,6 @@ jobs:
         uses: $/.github/actions/report-gates
         with:
           needs: ${{ toJSON(needs) }}
-          gates: '{"lint": ["settings", "eslint", "prettier", "type-check", "guards"], "unit-tests": ["settings", "build", "unit", "integration", "playwright-list"], "api-compatibility": ["settings", "openapi-drift"], "accessibility": ["settings", "a11y"], "lighthouse": ["settings", "lighthouse"]}'
+          gates: >-
+            ${{ inputs.frontend-changed && '{"lint": ["settings", "eslint", "prettier", "type-check", "guards"], "unit-tests": ["settings", "build", "unit", "integration", "playwright-list"], "api-compatibility": ["settings", "openapi-drift"], "accessibility": ["settings", "a11y"], "lighthouse": ["settings", "lighthouse"]}'
+            || '{"lint": ["settings", "guards"], "unit-tests": ["settings", "build", "unit", "integration", "playwright-list"], "api-compatibility": ["settings", "openapi-drift"], "accessibility": ["settings", "a11y"], "lighthouse": ["settings", "lighthouse"]}' }}
