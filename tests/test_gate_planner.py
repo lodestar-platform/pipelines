@@ -584,7 +584,14 @@ def test_the_gate_list_refuses_a_bad_not_applicable(run, tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize(
     ("gate", "key", "value"),
-    [("lint", "max", "most"), ("secret-scan", "max", "advisory"), ("lint", "not_applicable", None)],
+    [
+        ("lint", "max", "most"),
+        ("secret-scan", "max", "advisory"),
+        ("lint", "not_applicable", None),
+        ("signed-images", "workflow", "another"),
+        ("lint", "workflow", "reusable-build-sign-attest"),  # it also runs on a pull request
+        ("signed-images", "only", None),
+    ],
 )
 def test_the_gate_list_refuses_a_bad_field(run, tmp_path, monkeypatch, gate, key, value):
     def change(data):

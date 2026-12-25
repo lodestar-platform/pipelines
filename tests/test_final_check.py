@@ -172,6 +172,34 @@ def test_an_advisory_gate_needs_a_job_too(run):
     assert code == 1 and "lint" in out
 
 
+RELEASED = ("signed-images", "sbom", "vulnerability", "licences")
+
+
+def test_the_gates_of_the_release_workflow_are_named_and_not_judged(run):
+    modes = dict.fromkeys(("signed_images", "sbom", "vulnerability", "licences"), "required")
+    jobs = {"a": ["secret-scan", "workflow-hardening"]}
+    code, out, err = run(make_plan(**modes), results(a="success"), jobs, floor=False)
+    assert code == 0, out + err
+    for gate in RELEASED:
+        assert f"gate {gate} (required): runs in reusable-build-sign-attest.yml" in out
+
+
+def test_a_gate_of_the_release_workflow_that_runs_here_is_judged(run):
+    jobs = {"a": ["secret-scan", "workflow-hardening"], "b": ["signed-images"]}
+    needs = results(a="success", b="failure")
+    code, out, _ = run(make_plan(signed_images="required"), needs, jobs, floor=False)
+    assert code == 1 and "signed-images" in out
+
+
+def test_a_gate_of_no_job_still_fails_beside_the_released_ones(run):
+    jobs = {"a": ["secret-scan"]}
+    plan = make_plan(signed_images="required", lint="required")
+    code, out, _ = run(plan, results(a="success"), jobs, floor=False)
+    assert code == 1
+    assert "gate lint (required): no job runs it" in out
+    assert "gate workflow-hardening (required): no job runs it" in out
+
+
 def test_a_name_cannot_start_a_workflow_command(run):
     name = "x\n::error::y ##[debug]z"
     code, out, err = run(make_plan(), results(**{name: "failure"}), {name: []})

@@ -16,6 +16,10 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import gate_planner  # noqa: E402
+import image_release  # noqa: E402
+
 ACTIONS = ROOT / ".github" / "actions"
 NAME = "reusable-build-sign-attest.yml"
 TEXT = (ROOT / ".github" / "workflows" / NAME).read_text()
@@ -788,3 +792,12 @@ def test_a_dast_without_a_backend_image_says_so(tmp_path, mode, status):
     )
     assert done.returncode == status
     assert "no image has the id backend" in done.stdout and output == "failed=true\n"
+
+
+def test_every_gate_that_the_policy_gives_to_this_workflow_is_run_by_it():
+    """`CI OK` does not judge these gates, so a gate that is not run here would never be."""
+    rules = gate_planner.load_gates()
+    given = {gate for gate, rule in rules.items() if rule["workflow"]}
+    assert given == {"signed-images", "sbom", "vulnerability", "licences"}
+    assert given <= set(image_release.GATES)
+    assert (ROOT / f".github/workflows/{gate_planner.RELEASE_WORKFLOW}.yml").is_file()
