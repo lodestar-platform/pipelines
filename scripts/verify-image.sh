@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# verify-image.sh — is this image ours, and what is proven about it?
+# verify-image.sh — is this image or chart ours, and what is proven about it?
 #
 # It checks the image's signature, its provenance, its SBOM and each statement of --required, all made by this
 # repository's reusable-build-sign-attest.yml at a final tag, for this project and commit. Each check prints one
@@ -8,19 +8,21 @@
 #
 #   --required KIND,…     our own statements that must say `passed` for this commit and profile:
 #                         vulnerability-scan, licences, dast, test-summary. An advisory kind is left out.
+#   --chart               a chart, not an image: made by reusable-chart-release.yml. Its provenance and test
+#                         summary are required, it has no SBOM, and no other kind may be asked for.
 #   --candidate IDENTITY  take exactly this identity instead of a final tag: the same workflow file at a full
 #                         commit id. The result says that such an image is not admitted anywhere.
 #
 # Exit codes: 0 all proven; 1 something is refused; 2 misuse, or a tool that could not answer (network,
 # registry): then nothing is said about that check.
 #
-# Usage: verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profile P [--required KIND,…] [--candidate IDENTITY]
+# Usage: verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profile P [--chart] [--required KIND,…] [--candidate IDENTITY]
 set -euo pipefail
 
 ISSUER=https://token.actions.githubusercontent.com
 WORKFLOW=https://github.com/lodestar-platform/pipelines/.github/workflows/reusable-build-sign-attest.yml
+CHART_WORKFLOW=https://github.com/lodestar-platform/pipelines/.github/workflows/reusable-chart-release.yml
 NUMBER='(0|[1-9][0-9]*)'
-FINAL_TAG="^${WORKFLOW//./\\.}@refs/tags/v${NUMBER}\\.${NUMBER}\\.${NUMBER}\$"
 TYPES=https://lodestar-platform.github.io/attestations
 # What gh and cosign say when they looked and it is not proven. Anything else is no answer.
 NOT_PROVEN='no matching (signatures|attestations)|no signatures (found|associated)|no attestations (found|were verified)'
@@ -38,7 +40,7 @@ case "${1:-}" in
     exit 0
     ;;
 esac
-image="" repository="" commit="" profile="" required="" candidate="" is_candidate=0
+image="" repository="" commit="" profile="" required="" candidate="" is_candidate=0 chart=0
 while (($#)); do
   case "$1" in
     --repository | --commit | --profile | --required | --candidate)
@@ -51,6 +53,10 @@ while (($#)); do
         --candidate) candidate="$2" is_candidate=1 ;;
       esac
       shift 2
+      ;;
+    --chart)
+      chart=1
+      shift
       ;;
     -*) misuse "unknown option $1" ;;
     *)
@@ -74,6 +80,12 @@ for kind in "${kinds[@]}"; do
     *) misuse "unknown kind: ${kind}" ;;
   esac
 done
+if ((chart)); then
+  WORKFLOW="${CHART_WORKFLOW}"
+  for kind in "${kinds[@]}"; do [[ "${kind}" == test-summary ]] || misuse "a chart has no ${kind} statement"; done
+  kinds=(test-summary)
+fi
+FINAL_TAG="^${WORKFLOW//./\\.}@refs/tags/v${NUMBER}\\.${NUMBER}\\.${NUMBER}\$"
 
 if ((is_candidate)); then
   [[ "${candidate%@*}" == "${WORKFLOW}" && "${candidate##*@}" =~ ^[0-9a-f]{40}$ ]] ||
@@ -144,7 +156,7 @@ statement() {
 }
 
 statement provenance https://slsa.dev/provenance/v1 false
-statement sbom https://cyclonedx.org/bom false
+((chart)) || statement sbom https://cyclonedx.org/bom false
 for kind in "${kinds[@]}"; do
   statement "${kind}" "${TYPES}/${kind}/v1" true
 done
