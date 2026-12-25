@@ -55,13 +55,28 @@ starts. The required check is `ci / CI OK`. `edited` covers a new title and a ne
 |---|---|---|
 | `reusable-ci.yml` | plans, calls the others, ends with `CI OK` | `project.yaml`; `.github/changes.yml` if parts are to be skipped |
 | `reusable-backend.yml` | `lint`, `migration-lint`, `unit-tests`, `integration-tests` | `uv.lock`, `mise.toml`, `scripts/tools.sh`, `.squawk.toml`, `alembic.ini`, and the make targets `ruff-format-check`, `ruff-lint`, `mypy-check`, `env-docs-check`, `unit-test`, `ci-test-integration`, `e2e-test` |
-| `reusable-frontend.yml` | `lint`, `unit-tests`, `api-compatibility` (OpenAPI drift only), `accessibility`, `lighthouse` | `mise.toml`, `scripts/tools.sh`; in the frontend's folder `package.json` with `packageManager`, `pnpm-lock.yaml`, `lighthouserc.json`, the scripts `lint`, `format-check`, `typecheck`, `build`, `test:unit`, `test:coverage`, `test:a11y` and Playwright and `lhci`; the make targets `openapi-drift-check` and `ci-frontend-guards` |
+| `reusable-frontend.yml` | `lint`, `unit-tests`, `api-compatibility` (OpenAPI drift only), `accessibility`, `lighthouse` | `mise.toml`, `scripts/tools.sh`; in the frontend's folder `package.json` with `packageManager`, `pnpm-lock.yaml`, `lighthouserc.json`, the scripts `lint`, `format-check`, `typecheck`, `build`, `test:unit`, `test:coverage`, `test:a11y` and Playwright and `lhci`; the make targets `openapi-drift-check` and `ci-frontend-guards`. Its guards also run for the static frontend and count as `lint` |
 | `reusable-frontend-astro.yml` | `lint`, `unit-tests`, `accessibility` (all browser tests and axe), `lighthouse` | the same files in its folder, the scripts `lint`, `format-check`, `typecheck`, `test:unit`, `build`, `test:e2e`; a Dockerfile whose server takes `PORT` and answers `/healthz` |
-| `reusable-docs-site.yml` | `docs` | `mise.toml`, `scripts/tools.sh`; in the docs site's folder the scripts `test`, `build`, `test:a11y`; the make target `ci-docs-guards`. It uploads nothing to Pages |
+| `reusable-docs-site.yml` | `docs` | `mise.toml`, `scripts/tools.sh` with `lychee`, the make targets `docs-links` and `docs-shell-lint`; with a docs site also its scripts `test`, `build`, `test:a11y` and the make target `ci-docs-guards`. It uploads nothing to Pages |
 | `reusable-pr-title.yml` | `pr-title` | nothing |
 
 `make ci-frontend-guards` and `make ci-docs-guards` run the project's own configuration tests; a missing target fails
-the gate. The guards of the frontends run with the frontends installed.
+the gate. The guards of the frontends run with the frontends installed, and with the backend when there is one.
+
+**A project with a backend and no frontend cannot pass `api-compatibility` yet:** the only check of that gate here is
+the OpenAPI drift check, which needs a frontend. The next group brings oasdiff. A project with a frontend and no backend
+has the gate off (`no-backend`).
+
+**A `pyproject.toml` or `package.json` outside the parts' folders stops the plan.** The parts' folders are the three
+folder settings, `src`, `alembic`, `tests` and the `pyproject.toml` at the top. A project that has such a file on purpose
+lists its folder in `project.yaml` (`.` is the top folder alone), and merges that before the file is added, because the
+list is read from the base:
+
+```yaml
+manifest_folders: [tools/report, "."]
+```
+
+A project that adopts the shared CI merges this list before it makes `ci / CI OK` required.
 
 `CI OK` fails for every gate of the plan that no called workflow runs yet. Today only the gates above are run, so
 a project cannot pass it before the other workflows are here.
@@ -82,9 +97,11 @@ Settings, under `with:` of the `uses:` job. None switches a gate off; a wrong va
 | `astro-lighthouse-port` | `3419` | the port of the URLs in its `lighthouserc.json` |
 
 A folder is a path inside the project, without `..` or a link. A folder other than the default must be in the project,
-in the pull request or its base. Node and pnpm are the versions of the project's `mise.toml`.
+in the pull request or its base. Write a folder setting as a plain value: the planner reads it from the base's caller too,
+and a part whose setting differs between base and pull request runs. Node and pnpm are the versions of the project's `mise.toml`.
 
-A part is skipped only when it did not change, or the project does not have it ([gates.md](gates.md#parts)). So give a
+A part is skipped only when it did not change, the project does not have it, or the pull request removes it
+([gates.md](gates.md#parts)). So give a
 project that skips parts these names in `.github/changes.yml`: `backend`, `frontend`, `frontend_astro`, `docs`.
 
 Group the runs by the pull request's number, as above: after a merge `github.ref` of a pull request's event is the
@@ -113,7 +130,7 @@ on `PATH`, so a project's copy never replaces them.
 | `squawk.sh` | the migrations' PostgreSQL SQL, or the given files, pass squawk with the project's `.squawk.toml` | `[FILE...]` (from the current folder) | `PROJECT_ROOT`, `SQUAWK_LEGACY_REVISION` (`0001`), `SQUAWK_LEGACY_EXCLUDE` (`prefer-text-field`), `SQUAWK_DB_URL` (`postgresql+asyncpg://`), `SQUAWK_SCRIPT_LOCATION` (`alembic.ini`'s) | 0 clean; 1 findings or no input; 2 misuse; 127 missing tool; else squawk's | squawk; the project's `.venv` with Alembic |
 | `oasdiff.sh` | no breaking change in the OpenAPI snapshot, unless labelled. Skips on events other than `pull_request`, and when the base has no snapshot yet | `[BASE REVISION]` (from the current folder) | `PROJECT_ROOT`, `EVENT_NAME` (`pull_request`), `BREAKING_CHANGE_LABEL` (`false`), `OPENAPI_SNAPSHOT` (`frontend-nextjs/lib/api/openapi.json`), `OASDIFF_GUIDE` (`wiki/api-lifecycle.md`) | 0 passed or skipped; 1 breaking or unreadable input; 2 misuse; 127 missing tool; else oasdiff's | oasdiff, jq, git |
 | `check-secrets.sh` | Secret templates hold only placeholders (`check_secrets.py`). With no secret file it skips with exit 0, on purpose | none | `PROJECT_ROOT` | 0 clean or skipped; 1 a real value, an unreadable file or a failed run; 2 misuse; 127 no python3 | python3 |
-| `lighthouse-assert.sh` | Lighthouse budgets: misses are warnings, no report or a tool error fails. `PROJECT_ROOT` is the frontend folder, after `lhci collect` | `[CONFIG]` (`lighthouserc.json`) | `PROJECT_ROOT`, `LIGHTHOUSE_REPORTS_ARTIFACT` (`lighthouse-reports`), `GITHUB_STEP_SUMMARY` | 0 met or findings only; 1 no report or unreadable results; 2 misuse; 127 missing tool; else lhci's | jq, pnpm with the project's `lhci` |
+| `lighthouse-assert.sh` | Lighthouse budgets: a miss is a warning, or a failure when the gate is required; no report or a tool error fails. `PROJECT_ROOT` is the frontend folder, after `lhci collect` | `[CONFIG]` (`lighthouserc.json`) | `PROJECT_ROOT`, `LIGHTHOUSE_REPORTS_ARTIFACT` (`lighthouse-reports`), `LIGHTHOUSE_REQUIRED` (off), `GITHUB_STEP_SUMMARY` | 0 met, or advisory findings only; 1 a finding when required, no report or unreadable results; 2 misuse; 127 missing tool; else lhci's | jq, pnpm with the project's `lhci` |
 | `retry.sh` | runs one command again, with a time limit for each try. It reads nothing of a project | `ATTEMPTS DELAY TIMEOUT COMMAND [ARG...]` | none | the command's; 2 misuse; 143 or 130 on a signal | timeout |
 | `check-pnpm-version.mjs` | the `pnpm` on `PATH` (the project's) is the one in `package.json`'s `packageManager`. `PROJECT_ROOT` is the folder with that file | none | `PROJECT_ROOT`, `PINNED_PNPM_VERSION` | 0 same; 1 differs or unreadable; 2 misuse | node, pnpm |
 | `pr-title.sh` | the pull request title is a Conventional Commit; with the breaking-change label it has `!`. The title is never printed | none | `PR_TITLE` and `PR_BREAKING` (`true` or `false`), both required; `GITHUB_STEP_SUMMARY`. It reads nothing of a project | 0 fine; 1 refused; 2 misuse | bash |
@@ -212,7 +229,7 @@ to `main`, for a pull request to another branch and once a week (`.github/workfl
 
 The same job runs `scripts/locks-check.sh` on every run: each `tools/requirements/*.txt` must resolve with its hashes,
 from wheels only, for the Python of `tools/pins.tsv` (`pyyaml.txt` also for the machine's `python3`). Nothing is
-installed. It takes no argument and needs `uv` and the network. Exit codes: 0 resolves; 1 a lock does not, or there is
+installed. A lock without a `==` row fails. It takes no argument and needs `uv` and the network. Exit codes: 0 resolves; 1 a lock does not, or there is
 none; 2 misuse; 127 missing tool.
 
 ## The image and release scripts

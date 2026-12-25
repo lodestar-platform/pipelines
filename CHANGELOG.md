@@ -10,8 +10,10 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 - The frontends and the docs site in the shared CI: `reusable-frontend.yml`, `reusable-frontend-astro.yml` and
   `reusable-docs-site.yml`. The plan now says for each part (backend, frontends, docs) whether it runs, did not change
-  or is absent, and the final check accepts a skip only by that. A project needs the make targets
-  `ci-frontend-guards` and `ci-docs-guards`.
+  is absent or is removed by the pull request, and the final check accepts a skip only by that. A project needs the
+  make targets `ci-frontend-guards`, `ci-docs-guards`, `docs-links` and `docs-shell-lint`. A `pyproject.toml` or
+  `package.json` outside the parts' folders stops the plan unless `manifest_folders` of `project.yaml` lists it. A
+  missed Lighthouse budget fails a required gate.
 - The pins job resolves every Python lock (`scripts/locks-check.sh`), so an update that cannot be installed is red.
 - The frame of the shared CI: `reusable-ci.yml` plans the gates from the project's base and head, calls the
   workflows and ends with `CI OK`, which reads a report of each gate from every call. `reusable-backend.yml`
