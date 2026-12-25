@@ -818,6 +818,8 @@ LATE_IN_A_JOB = {
     ("reusable-frontend.yml", "guards"): {"setup-node"},
     ("reusable-frontend.yml", "lighthouse"): {*BROWSER, "check-lighthouse-budgets"},
     ("reusable-frontend.yml", "openapi-drift"): {"setup-node"},
+    ("reusable-kind.yml", "kind"): {*BROWSER, "setup-node", "run-suites", "end-kind-cluster"},
+    ("reusable-live-suite.yml", "live"): {*BROWSER, "setup-node", "run-suites"},
 }
 
 
