@@ -143,5 +143,6 @@ setup() {
   [ "${status}" -eq 0 ]
   [ "$(wc -l <"${TOOLS_DIR}/uv.log")" -eq 3 ]
   [ "$(grep -c -- "^cwd=${root} .*--no-config" "${TOOLS_DIR}/uv.log")" -eq 3 ]
-  ! grep -E 'planted|UV_CONFIG_FILE' "${TOOLS_DIR}/uv.log"
+  run grep -E 'planted|UV_CONFIG_FILE' "${TOOLS_DIR}/uv.log"
+  [ "${status}" -eq 1 ]
 }
