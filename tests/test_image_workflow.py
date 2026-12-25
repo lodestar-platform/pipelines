@@ -133,7 +133,7 @@ def test_every_job_that_may_write_names_the_push_and_the_ref_itself():
 
 
 def test_a_download_that_may_find_nothing_takes_a_pattern():
-    """A check that is off, or left no report, uploads no artifact; a download by name would fail."""
+    """A check that is off, or left no report, uploads nothing; a download by name would fail."""
     optional = ("release-evidence-", "release-vulnerability-", "release-licences-", "release-dast")
     for name in used_actions():
         for step in yaml.safe_load((ACTIONS / name / "action.yml").read_text())["runs"]["steps"]:
@@ -696,7 +696,8 @@ def run_step(tmp_path, action: str, title: str, stubs: dict, **env: str):
 
 @pytest.mark.parametrize(("mode", "status"), [("required", 1), ("advisory", 0)])
 def test_the_scan_keeps_its_json_and_blocks_by_the_mode(tmp_path, mode, status):
-    scan = 'mkdir -p "${@: -1}/grype"; echo "{}" >"${@: -1}/grype/backend.linux-amd64.image.vuln.grype.json"'
+    name = "backend.linux-amd64.image.vuln.grype.json"
+    scan = f'mkdir -p "${{@: -1}}/grype"; echo "{{}}" >"${{@: -1}}/grype/{name}"'
     done, output, log = run_step(
         tmp_path,
         "scan-release-image",
