@@ -12,6 +12,9 @@ inputs:
   project-root:
     description: The folder of the project, relative to the workspace; for a project below the repository root.
     default: "."
+  cache:
+    description: '`false` restores and saves no cache.'
+    default: "true"
 outputs:
   node-version:
     description: The Node version taken from mise.toml.
@@ -56,6 +59,7 @@ runs:
     # The store is the projects' shared storeDir (see pnpm-workspace.yaml). Restored everywhere, saved only from a push
     # to main (never from a pull request or a tag).
     - id: restore
+      if: inputs.cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.project-root == '.' && '.tools/pnpm/store' || format('{0}/.tools/pnpm/store', inputs.project-root) }}
@@ -66,7 +70,7 @@ runs:
       env:
         pnpm_config_pm_on_fail: ignore
       run: pnpm install --frozen-lockfile
-    - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+    - if: inputs.cache == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.project-root == '.' && '.tools/pnpm/store' || format('{0}/.tools/pnpm/store', inputs.project-root) }}

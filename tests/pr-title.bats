@@ -17,7 +17,7 @@ check() { PR_TITLE="$1" PR_BREAKING="${2:-false}" run bash "${script}"; }
 
 @test "another title fails" {
   for title in "" "Add a thing" "feat:add" "feat: " "feature: x" "Feat: x" "feat(): x" "feat(A): x" \
-    "feat (x): y" " feat: x" $'feat: x\ny' $'feat: x\ty' $'x\nfeat: y'; do
+    "feat (x): y" " feat: x" "docs,build: x" "release: 1.2.3" $'feat: x\ny' $'feat: x\ty' $'x\nfeat: y'; do
     check "${title}"
     [ "${status}" -eq 1 ] || { echo "${title@Q}: ${status} ${output}"; false; }
   done

@@ -107,6 +107,7 @@ echo "curl $*" >> "$CURL_LOG"
 url="${*: -1}"
 while (($#)); do case "$1" in -o) out="$2"; shift ;; -H) hdr="$2"; shift ;; esac; shift; done
 [[ -z "${hdr-}" ]] || cat "${hdr#@}" >> "$CURL_LOG"
+[[ -z "${hdr-}" ]] || stat -c '%a %n' "${hdr#@}" >> "${CURL_LOG}.header"
 if [[ -n "${CURL_BODY+x}" ]]; then printf '%s' "$CURL_BODY" > "$out"
 elif [[ "$url" == */attest-build-provenance/* || "$url" == */attest-sbom/* ]]; then
   printf 'runs:\n  using: composite\n  steps:\n    - uses: actions/attest@%s\n' "$(printf 'a%.0s' {1..40})" > "$out"
@@ -777,6 +778,38 @@ step() {
   [[ "${output}" == *"calls acme/wrap/.github/actions/own, which is not in the Actions allow-list"* ]]
   [[ "${output}" == *"calls evil/inner"* ]]
   printf '%s@*\n' acme/wrap/.github/actions/own evil/inner >>"${ALLOWED_ACTIONS_FILE}"
+  run "${SCRIPT}"
+  [ "${status}" -eq 0 ]
+}
+
+@test "the header file has mode 600 and is gone afterwards, also when curl fails" {
+  stub_curl
+  uses acme/wrap
+  for code in 200 503; do
+    rm -f "${CURL_LOG}.header"
+    run env GITHUB_TOKEN=ghs_secrettoken123 CURL_CODE="${code}" "${SCRIPT}"
+    read -r mode file <"${CURL_LOG}.header"
+    [ "${mode}" = 600 ]
+    [ -n "${file}" ] && [ ! -e "${file}" ]
+  done
+}
+
+@test "curl retries, and has a connect timeout, a stall limit and a time limit" {
+  stub_curl
+  uses acme/wrap
+  run -0 "${SCRIPT}"
+  grep -q -- '--retry 3 --retry-connrefused --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 60 ' "${CURL_LOG}"
+}
+
+@test "a \$/ step in a called workflow file of another repository is read there, and has to be on the allow-list" {
+  printf 'jobs:\n  b:\n    uses: acme/flows/.github/workflows/call.yml@%s\n' "${SHA_A}" >"${T}/.github/workflows/w.yml"
+  mkdir -p "${FX}/acme/flows/.github/workflows"
+  printf 'jobs:\n  x:\n    steps:\n      - uses: $/.github/actions/own\n' >"${FX}/acme/flows/.github/workflows/call.yml"
+  fixture acme/flows/.github/actions/own 'runs: {using: node24, main: index.js}'
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"calls acme/flows/.github/actions/own, which is not in the Actions allow-list"* ]]
+  printf '%s\n' 'acme/flows/.github/actions/own@*' >>"${ALLOWED_ACTIONS_FILE}"
   run "${SCRIPT}"
   [ "${status}" -eq 0 ]
 }

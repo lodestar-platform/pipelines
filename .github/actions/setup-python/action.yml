@@ -11,6 +11,9 @@ inputs:
   project-root:
     description: The folder of the project, relative to the workspace; for a project below the repository root.
     default: "."
+  cache:
+    description: '`false` restores and saves no cache.'
+    default: "true"
 runs:
   using: composite
   steps:
@@ -30,6 +33,7 @@ runs:
       working-directory: ${{ inputs.project-root }}
       run: echo "dir=$(.tools/bin/uv cache dir)" >> "$GITHUB_OUTPUT"
     - id: restore
+      if: inputs.cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.uv-cache.outputs.dir }}
@@ -44,12 +48,12 @@ runs:
         python_bin="$(command -v python)"
         .tools/bin/uv lock --check --python "$python_bin"
         .tools/bin/uv sync --locked --python "$python_bin"
-    - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+    - if: inputs.cache == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
       name: Prune the uv cache
       shell: bash
       working-directory: ${{ inputs.project-root }}
       run: .tools/bin/uv cache prune --ci
-    - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+    - if: inputs.cache == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.uv-cache.outputs.dir }}

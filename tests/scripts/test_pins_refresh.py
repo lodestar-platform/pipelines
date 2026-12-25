@@ -1709,3 +1709,63 @@ def test_a_write_of_a_dockerfile_stopped_at_the_rename_leaves_the_old_one(
         "mise.lock",
         "mise.toml",
     ]
+
+
+def test_a_lock_entry_that_mise_toml_no_longer_names_is_a_problem() -> None:
+    lock = MISE_LOCK.read_text()
+    stale = '\n[[tools."aqua:example/gone"]]\nversion = "1.0.0"\nbackend = "aqua:example/gone"\n'
+    found = pr.mise_problems(MISE_TOML.read_text(), lock + stale)
+    assert "aqua:example/gone: in mise.lock, not in mise.toml" in found
+
+
+def test_a_lock_entry_with_no_origin_rule_is_a_problem() -> None:
+    entry = {"version": "1.0.0", "backend": "asdf:example"}
+    assert pr.entry_url_problems("example", "asdf:example", entry) == [
+        "example: no origin rule for asdf:example"
+    ]
+
+
+def test_a_foreign_url_in_the_vendor_comparison_is_refused_before_any_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock = MISE_LOCK.read_text()
+    changed = lock.replace(
+        "github.com/oasdiff/oasdiff/releases", "github.com/evil/oasdiff/releases"
+    )
+    assert changed != lock
+    seen = _stub(monkeypatch, {})
+    config = '[tools]\n"github:oasdiff/oasdiff" = "1.0.0"\n'
+    only = changed[changed.index('[[tools."github:oasdiff/oasdiff"]]') :]
+    only = only[: only.find("\n[[tools.", 1)]
+    found = VENDOR_CROSS_CHECK(config, only)
+    assert found and all("is not a plain url under" in line for line in found)
+    assert seen == []
+
+
+def test_a_run_checks_and_rewrites_the_pnpm_arguments_of_both_frontend_dockerfiles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _mise_files(tmp_path, PNPM_CONFIG, PNPM_LOCK)
+    monkeypatch.setattr(pr, "mise_problems", lambda _config, _lock: [])
+    names = ("Dockerfile.frontend", "Dockerfile.frontend-astro")
+    for name in names:
+        (tmp_path / name).write_text(STALE)
+    _pnpm_release(monkeypatch, "d" * 64)
+    assert pr.main(["--check"]) == 1
+    out = capsys.readouterr().out
+    assert all(f"DRIFT {name} pnpm" in out for name in names)
+    assert pr.main([]) == 0
+    assert all("ARG PNPM_VERSION=1.0.0" in (tmp_path / name).read_text() for name in names)
+
+
+def test_an_empty_setting_counts_as_not_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub(monkeypatch, GOOD_SUMS)
+    _tools_pins(tmp_path)
+    for setting in pr.SETTINGS:
+        monkeypatch.setenv(setting, "")
+    assert pr.main(["--check"]) == 0
+    out = capsys.readouterr().out
+    assert "ok helm4" in out and "not checked: mise.toml is not there" in out
+    assert "an empty\nsetting counts as not set" in pr.__doc__

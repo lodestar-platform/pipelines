@@ -130,9 +130,10 @@ def test_an_unchanged_backend_switches_its_gates_off(project, tmp_path):
     assert off(plan) == dict.fromkeys(BACKEND, "paths-unchanged")
 
 
-def test_main_runs_everything(project, tmp_path):
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_main_runs_everything(project, tmp_path, event):
     commit(project, BASE)
-    plan, changes = run(project, tmp_path, event="push")
+    plan, changes = run(project, tmp_path, event=event)
     assert plan["context"] == "main" and changes == {"backend": True, "docs": True}
     assert off(plan) == {}
 

@@ -5,7 +5,7 @@
 # Settings, each a path in the project (default): PINS (tools/pins.tsv), SECURITY_CONFIG (infra/security/config.yaml),
 # REQS (tools/requirements), CRD_SOURCES (charts/app/ci/crds/sources.tsv), MISE_TOML (mise.toml), MISE_LOCK (mise.lock),
 # PNPM_DOCKERFILE (Dockerfile.frontend), PNPM_DOCKERFILE_ASTRO (Dockerfile.frontend-astro). A default that is not there
-# is named as not checked; a setting that names nothing is an error. GITHUB_TOKEN (read-only) goes to api.github.com only.
+# is named as not checked; a setting that names nothing is an error; an empty one counts as not set. GITHUB_TOKEN (read-only) goes to api.github.com only.
 # Exit codes: 0 all pins match (or --help), 1 a difference or an error (also: no pin at all), 2 a bad command line or a
 # PROJECT_ROOT that is no folder, 127 a tool is missing (uv, python3 3.11 or newer).
 set -Eeuo pipefail

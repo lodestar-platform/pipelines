@@ -282,6 +282,8 @@ verdict is the exit status of the project's make targets, after the project's ow
 - Code of the deploy or of a suite can replace the tools or scripts of the later steps. The list itself is read in a
   job of its own, before any of it, and the job's result comes from GitHub.
 
+The cluster job restores no cache and gets no token.
+
 ### The ZAP baseline
 
 `dast` scans the app that the `kind` job deployed. The first `kind_suites` entry of the newest node (without one, the

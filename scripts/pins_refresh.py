@@ -8,8 +8,9 @@
 
 The project is PROJECT_ROOT (default: the current folder). The pin sources, each where its setting
 says (a path in the project; the default in brackets). A project may lack any of them: a default
-that is not there is named as "not checked", a setting that names nothing is an error, and a run
-that finds no pin at all is an error.
+that is not there is named as "not checked", a setting that names nothing is an error, an empty
+setting counts as not set (a workflow input that was not given), and a run that finds no pin at
+all is an error.
   * PINS [tools/pins.tsv]: the recorded sha256 must equal the vendor's published one for that
     exact version and url; `uv:` rows must have a hashed lock in REQS pinning the same version.
   * REQS [tools/requirements]: every entry of every hashed lock matches PyPI's published hashes

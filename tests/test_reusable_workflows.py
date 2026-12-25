@@ -2104,3 +2104,147 @@ def test_a_refused_upload_is_red_and_one_line_names_the_artifact(tmp_path):
     done = subprocess.run(argv, env=env, capture_output=True, text=True, check=True)
     (line,) = done.stdout.splitlines()
     assert line.startswith("::error::") and "sarif-x" in line
+
+
+def test_zizmor_runs_with_its_online_audits():
+    (run,) = [r for r in commands("check-workflow-hardening") if 'bin/zizmor"' in r]
+    assert "--offline" not in run and "--no-online-audits" not in run
+
+
+def test_the_pyyaml_environment_installs_only_hashed_files():
+    text = (ROOT / "scripts" / "yaml-venv.sh").read_text()
+    assert re.search(r"pip install .*--require-hashes --no-deps -r ", text)
+
+
+def test_each_advisory_scanner_runs_its_own_script():
+    (run,) = [r for r in commands("scan-advisory") if "run.sh" in r]
+    assert "osv-scanner) script=scan-osv.sh " in run
+    assert "guarddog) script=scan-malware-heuristic.sh " in run
+
+
+def test_the_image_build_of_a_pull_request_has_no_push_no_login_and_no_cache():
+    paths = [
+        ACTIONS / "check-image/action.yml",
+        WORKFLOWS / "reusable-container-hardening.yml",
+        ROOT / "scripts/ci/build-image.sh",
+    ]
+    words = ("cache-from", "cache-to", "actions/cache", "docker push", "push: true", "--push")
+    words += ("push=true", "type=registry", "docker/login", "secrets.")
+    for path in paths:
+        text = "\n".join(
+            line for line in path.read_text().splitlines() if not line.lstrip().startswith("#")
+        )
+        for word in words:
+            assert word not in text, (path.name, word)
+
+
+def test_the_cluster_job_has_no_token_no_push_no_cache_and_a_limit():
+    job = load("reusable-kind.yml")["jobs"]["kind"]
+    assert job["timeout-minutes"] == "${{ matrix.dast && inputs.run-dast && 95 || 60 }}"
+    texts = [json.dumps(job)]
+    for step in steps(job):
+        if not step.get("uses", "").startswith("$/"):
+            continue
+        name = step["uses"].rsplit("/", 1)[1]
+        if name.startswith("setup-"):
+            assert step["with"]["cache"] == "false", name
+        else:
+            texts.append(json.dumps(action(name)))
+    for word in (
+        "GITHUB_TOKEN",
+        "github.token",
+        "secrets.",
+        "--push",
+        "cache-from",
+        "actions/cache",
+    ):
+        assert not any(word in text for text in texts), word
+
+
+@pytest.mark.parametrize("name", ["setup-python", "setup-node"])
+def test_a_setup_action_uses_no_cache_when_told_and_saves_only_from_main(name):
+    assert (
+        yaml.safe_load((ACTIONS / name / "action.yml").read_text())["inputs"]["cache"]["default"]
+        == "true"
+    )
+    found = [s for s in action(name) if "actions/cache/" in s.get("uses", "")]
+    assert len(found) == 2
+    restore, save = found
+    assert restore["if"] == "inputs.cache == 'true'"
+    assert save["if"].startswith(
+        "inputs.cache == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
+
+
+@pytest.mark.parametrize("job", ["unit", "unit-advisory"])
+def test_the_unit_matrix_is_the_versions_input_and_installs_the_tools_input(job):
+    settings = BACKEND["jobs"]["settings"]["steps"][0]["with"]
+    for name in ("python-versions", "advisory-python-versions", "unit-tools"):
+        assert settings[name] == "${{ inputs." + name + " }}"
+    spec = BACKEND["jobs"][job]
+    output = "python-versions" if job == "unit" else "advisory-python-versions"
+    assert spec["strategy"] == {
+        "fail-fast": False,
+        "matrix": {"python-version": "${{ fromJSON(needs.settings.outputs." + output + ") }}"},
+    }
+    (run,) = [s for s in steps(spec) if s.get("uses") == "$/.github/actions/run-unit-tests"]
+    assert run["with"]["tools"] == "${{ needs.settings.outputs.unit-tools }}"
+
+
+def test_the_unit_tools_are_installed_before_the_tests():
+    found = commands("run-unit-tests")
+    (install,) = [n for n, r in enumerate(found) if 'scripts/tools.sh install "${tools[@]}"' in r]
+    (tests,) = [n for n, r in enumerate(found) if "make unit-test" in r]
+    assert install < tests
+
+
+def test_the_browser_list_job_installs_no_browser():
+    job = load("reusable-frontend.yml")["jobs"]["playwright-list"]
+    assert "playwright install" not in json.dumps(job)
+    assert not re.search(
+        "chromium|playwright-deps", json.dumps([s.get("uses") for s in steps(job)])
+    )
+
+
+def test_the_docs_site_tests_then_builds_then_scans():
+    found = [s["run"] for s in steps(load("reusable-docs-site.yml")["jobs"]["build"]) if "run" in s]
+    wanted = [r for r in found if r.startswith("pnpm")]
+    assert wanted == ["pnpm test", "pnpm run build", "pnpm run test:a11y"]
+
+
+def test_the_drift_check_dumps_once_on_its_own_condition_with_both_toolchains():
+    job = load("reusable-frontend.yml")["jobs"]["openapi-drift"]
+    assert "frontend-changed" not in job["if"]
+    assert {"setup-python", "setup-node"} <= set(uses(job))
+    assert [s["run"] for s in steps(job) if "make " in s.get("run", "")] == [
+        "make openapi-drift-check"
+    ]
+    every = "".join(p.read_text() for p in WORKFLOWS.glob("reusable-*.yml"))
+    assert every.count("make openapi-drift-check") == 1 and "backend.openapi dump" not in every
+
+
+def test_the_accessibility_scan_waits_for_the_build_and_has_a_limit():
+    job = load("reusable-frontend.yml")["jobs"]["a11y"]
+    assert "build" in job["needs"] and job["timeout-minutes"] <= 40
+
+
+def test_lighthouse_exports_the_browser_and_uploads_the_hidden_folder():
+    for workflow in ("reusable-frontend.yml", "reusable-frontend-astro.yml"):
+        job = load(workflow)["jobs"]["lighthouse"]
+        (collect,) = [s["run"] for s in steps(job) if "lhci collect" in s.get("run", "")]
+        assert "export CHROME_PATH" in collect
+        (upload,) = [s for s in steps(job) if "upload-artifact@" in s.get("uses", "")]
+        assert upload["with"]["path"].strip().endswith("/.lighthouseci")
+        assert upload["with"]["include-hidden-files"] is True
+
+
+def test_each_cluster_job_is_named_by_its_row():
+    assert load("reusable-kind.yml")["jobs"]["kind"]["name"] == "Kind (${{ matrix.name }})"
+
+
+def test_the_title_and_the_label_come_from_the_event():
+    assert step_env("check-pr-title", "Check the title") == {
+        "OWN": OWN,
+        "PR_TITLE": "${{ github.event.pull_request.title }}",
+        "PR_BREAKING": "${{ contains(github.event.pull_request.labels.*.name, 'breaking-change') }}",
+    }

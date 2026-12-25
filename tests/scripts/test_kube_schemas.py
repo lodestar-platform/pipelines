@@ -518,3 +518,8 @@ def test_without_the_cache_the_check_fails_and_names_the_fetch(tmp_path: Path) -
     result = _run("crds", "check", env=env)
     assert result.returncode == 1
     assert "run `kube_schemas.py crds fetch` first" in result.stderr
+
+
+def test_the_kubeconform_script_fetches_nothing_itself() -> None:
+    code = "\n".join(line for line in TEXT.splitlines() if not line.lstrip().startswith("#"))
+    assert not re.search(r"\b(curl|wget)\b|crds fetch", code)
