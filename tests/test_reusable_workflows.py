@@ -2242,9 +2242,12 @@ def test_each_cluster_job_is_named_by_its_row():
     assert load("reusable-kind.yml")["jobs"]["kind"]["name"] == "Kind (${{ matrix.name }})"
 
 
+LABELLED = "contains(github.event.pull_request.labels.*.name, 'breaking-change')"
+
+
 def test_the_title_and_the_label_come_from_the_event():
     assert step_env("check-pr-title", "Check the title") == {
         "OWN": OWN,
         "PR_TITLE": "${{ github.event.pull_request.title }}",
-        "PR_BREAKING": "${{ contains(github.event.pull_request.labels.*.name, 'breaking-change') }}",
+        "PR_BREAKING": "${{ " + LABELLED + " }}",
     }
