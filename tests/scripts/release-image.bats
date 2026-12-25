@@ -161,3 +161,21 @@ release() { run --separate-stderr bash "${SCRIPT}" "$@"; }
   [ "${status}" -eq 2 ]
   [[ "${output}" != *ran* ]]
 }
+
+@test "unused: a tag that names nothing may be pushed" {
+  export STUB_TAG=none
+  release unused "${REPO}" 1.0.0
+  [ "${status}" -eq 0 ]
+  run ! grep -q 'imagetools create' "${STUB_LOG}"
+}
+
+@test "unused: a tag that names anything is refused with what to do, and a silent registry stops" {
+  export STUB_TAG="${ONE}"
+  release unused "${REPO}" 1.0.0
+  [ "${status}" -eq 1 ]
+  [[ "${stderr}" == *"already exists (${ONE})"*"Release a new"*"delete that version"* ]]
+  export STUB_TAG=down
+  release unused "${REPO}" 1.0.0
+  [ "${status}" -eq 1 ]
+  [[ "${stderr}" == *"did not say"*"nothing was pushed"* ]]
+}
