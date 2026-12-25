@@ -89,4 +89,5 @@ runs:
         OWN: ${{ github.action_path }}/../../..
         CHART: ${{ inputs.chart-directory }}
         SERVICE_NAME: ${{ steps.release.outputs.name }}
-      run: PATH="$OWN/.tools/bin:$PATH" HELM_PLUGINS="$OWN/.tools/helm-plugins" make ci-chart-tests
+      # HELM_PLUGINS is an argument of make, not its environment: a project's Makefile may set the variable for its own tools.
+      run: PATH="$OWN/.tools/bin:$PATH" make ci-chart-tests HELM_PLUGINS="$OWN/.tools/helm-plugins"
