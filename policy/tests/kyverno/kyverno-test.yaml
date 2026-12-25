@@ -54,3 +54,33 @@ results:
       - ephemeral-alias
     kind: Pod
     result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - port-0443
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - port-80
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - old-address
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - volume-canonical
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - volume-alias
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - volume-foreign
+    kind: Pod
+    result: pass

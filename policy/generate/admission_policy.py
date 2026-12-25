@@ -23,6 +23,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import gate_planner  # noqa: E402
+import image_release  # noqa: E402
 
 PREDICATES = ROOT / "policy" / "predicates"
 ISSUER = "https://token.actions.githubusercontent.com"
@@ -49,15 +50,17 @@ def own_identity(repository: str) -> str:
 def statements(profile: str) -> list[tuple[str, str]]:
     """(kind, predicate type) of each of our statements that an image of this profile needs.
 
-    A kind with a gate of its name is needed when the gate is required on main; one without a
-    gate (the test summary) always.
+    The test summary always; another kind when its gate (image_release.KINDS) is required on main.
     """
     gates = gate_planner.load_gates()
     rows = gate_planner.load_profile(profile, gates)["gates"]
     found = []
     for path in sorted(PREDICATES.glob("*.schema.json")):
         kind = path.name.removesuffix(".schema.json")
-        gate = next((g for g in gates if kind == g or kind.startswith(f"{g}-")), None)
+        gate = image_release.KINDS.get(kind)
+        gate_planner.need(
+            kind == "test-summary" or gate in gates, f"no gate for the statement {kind}"
+        )
         if gate is None or rows[gate]["main"]["mode"] == "required":
             found.append((kind, json.loads(path.read_text(encoding="utf-8"))["$id"]))
     return found
@@ -182,27 +185,52 @@ def verify_policy(profile: str, repository: str, own: bool, name: str) -> dict:
     )
 
 
-def alias_policy(repository: str, name: str) -> dict:
-    """The signature policy matches the image string literally: refuse the other spellings."""
-    prefix = f"ghcr.io/{repository.lower()}/"
-    images = (
-        "object.spec.containers.map(c, c.image) + "
-        "object.spec.?initContainers.orValue([]).map(c, c.image) + "
-        "object.spec.?ephemeralContainers.orValue([]).map(c, c.image)"
-    )
-    expression = (
-        f"variables.images.all(i, i.startsWith('{prefix}') || "
-        f"!i.lowerAscii().replace('ghcr.io:443/', 'ghcr.io/').startsWith('{prefix}'))"
-    )
-    message = (
-        f"use the lowercase image name {prefix}...; a port or another case would skip verification"
-    )
+def alias_policy(name: str, canonical: str, hosts: list[str], path: str) -> dict:
+    """What the signature policy cannot judge: it matches a container's image string literally.
+
+    Refused: an image of `path` at one of `hosts`, with any port or case, that is not spelled
+    `canonical`; and every image of it that a volume mounts, as no policy verifies those.
+    """
+    escaped = "|".join(host.replace(".", r"\.") for host in hosts)
+    name_of = path.replace(".", r"\.")
+    pattern = rf"^({escaped})(:[0-9]+)?/{name_of}/"
+    variables = [
+        (
+            "images",
+            "object.spec.containers.map(c, c.image) + "
+            "object.spec.?initContainers.orValue([]).map(c, c.image) + "
+            "object.spec.?ephemeralContainers.orValue([]).map(c, c.image)",
+        ),
+        (
+            "volumes",
+            "object.spec.?volumes.orValue([]).filter(v, v.?image.?reference.orValue('') != '')"
+            ".map(v, v.image.reference)",
+        ),
+        (
+            "ours",
+            "(variables.images + variables.volumes)"
+            f".filter(i, i.lowerAscii().matches(r'{pattern}'))",
+        ),
+    ]
+    checks = [
+        (
+            "!variables.volumes.exists(i, i in variables.ours)",
+            f"an image below {canonical} is mounted as a volume, where it is not verified",
+        ),
+        (
+            f"variables.images.all(i, !(i in variables.ours) || i.startsWith('{canonical}'))",
+            f"use the lowercase image name {canonical}...; a port or another case would skip"
+            " verification",
+        ),
+    ]
     return policy(
         "ValidatingPolicy",
         name,
         {
-            "variables": [{"name": "images", "expression": images}],
-            "validations": [{"expression": expression, "message": message}],
+            "variables": [{"name": n, "expression": e} for n, e in variables],
+            "validations": [
+                {"expression": e, "message": f"{m} (docs/admission.md)"} for e, m in checks
+            ],
         },
     )
 
@@ -237,7 +265,12 @@ def render(profile: str, repository: str, own: bool) -> dict[str, str]:
     )
     documents = {
         "verify-images.yaml": verify_policy(profile, repository, own, verify),
-        "deny-image-aliases.yaml": alias_policy(repository, alias),
+        "deny-image-aliases.yaml": alias_policy(
+            alias,
+            f"ghcr.io/{repository.lower()}/",
+            ["ghcr.io", "docker.pkg.github.com"],
+            repository.lower(),
+        ),
     }
     return {
         file: head + yaml.dump(doc, Dumper=Dumper, sort_keys=False, width=10**6)

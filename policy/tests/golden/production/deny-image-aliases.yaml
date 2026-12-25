@@ -22,6 +22,12 @@ spec:
   variables:
   - name: images
     expression: object.spec.containers.map(c, c.image) + object.spec.?initContainers.orValue([]).map(c, c.image) + object.spec.?ephemeralContainers.orValue([]).map(c, c.image)
+  - name: volumes
+    expression: object.spec.?volumes.orValue([]).filter(v, v.?image.?reference.orValue('') != '').map(v, v.image.reference)
+  - name: ours
+    expression: (variables.images + variables.volumes).filter(i, i.lowerAscii().matches(r'^(ghcr\.io|docker\.pkg\.github\.com)(:[0-9]+)?/acme/shop/'))
   validations:
-  - expression: variables.images.all(i, i.startsWith('ghcr.io/acme/shop/') || !i.lowerAscii().replace('ghcr.io:443/', 'ghcr.io/').startsWith('ghcr.io/acme/shop/'))
-    message: use the lowercase image name ghcr.io/acme/shop/...; a port or another case would skip verification
+  - expression: '!variables.volumes.exists(i, i in variables.ours)'
+    message: an image below ghcr.io/acme/shop/ is mounted as a volume, where it is not verified (docs/admission.md)
+  - expression: variables.images.all(i, !(i in variables.ours) || i.startsWith('ghcr.io/acme/shop/'))
+    message: use the lowercase image name ghcr.io/acme/shop/...; a port or another case would skip verification (docs/admission.md)

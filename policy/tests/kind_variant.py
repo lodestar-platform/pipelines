@@ -7,6 +7,11 @@ the images are below the test registry. tests/test_admission_policy.py keeps the
 from __future__ import annotations
 
 import copy
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "generate"))
+import admission_policy  # noqa: E402
 
 
 def swap(node: object, old: str, new: str) -> object:
@@ -27,3 +32,9 @@ def variant(document: dict, prefix: str, registry_prefix: str, keys: dict[str, s
             "ctlog": {"insecureIgnoreTlog": True, "insecureIgnoreSCT": True},
         }
     return swap(found, prefix, registry_prefix)
+
+
+def alias(name: str, registry: str, path: str) -> dict:
+    """The second policy for `path` of the test registry `registry` (host:port)."""
+    host = registry.partition(":")[0]
+    return admission_policy.alias_policy(name, f"{registry}/{path}/", [host], path)
