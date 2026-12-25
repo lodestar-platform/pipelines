@@ -77,5 +77,6 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- The chart gate finds the Helm plugin of the chart tests in a project whose Makefile sets `HELM_PLUGINS`.
 - `nested-actions-check.sh` reads `$/PATH` in another repository's workflow or action as that repository at the
   same commit; it refused it.
