@@ -223,7 +223,7 @@ jobs:
   overrides:
     permissions:
       contents: read
-    uses: lodestar-platform/pipelines/.github/workflows/reusable-override-report.yml@COMMIT_OF_THE_RELEASE_TAG # vX.Y.Z
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-override-report.yml@vX.Y.Z
 ```
 
 ## The gate scripts
