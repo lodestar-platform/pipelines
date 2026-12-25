@@ -1,0 +1,52 @@
+name: Run make targets of the project
+description: >-
+  The project's make targets in order, each with a time limit (scripts/ci/run-suites.sh). A missing target or one with
+  nothing to do fails. The project's tools in .tools/bin come first on PATH.
+inputs:
+  targets:
+    description: Make targets with one space between.
+    required: true
+  required:
+    description: '`false` only warns beside the failure.'
+    required: true
+  frontend:
+    description: nextjs, astro or none.
+    required: true
+  limit:
+    description: The time limit of each target, as timeout reads it.
+    default: 30m
+  cluster:
+    description: The kind cluster's name; empty outside the kind gate.
+    default: ""
+  base:
+    description: The checked base commit, for the upgrade from it; empty installs fresh.
+    default: ""
+  chart-tools:
+    description: '`true` puts yamllint, yamale and a Python with PyYAML (PYTHON) before the project''s tools.'
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Run the targets
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        TARGETS: ${{ inputs.targets }}
+        REQUIRED: ${{ inputs.required }}
+        SUITE_LIMIT: ${{ inputs.limit }}
+        FRONTEND: ${{ inputs.frontend }}
+        CLUSTER: ${{ inputs.cluster }}
+        KIND_BASE: ${{ inputs.base }}
+        CHART_TOOLS: ${{ inputs.chart-tools }}
+        SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+        VCS_REF: ${{ github.sha }}
+        VCS_BRANCH: ${{ github.ref_name }}
+      run: |
+        export PATH="$PWD/.tools/bin:$PATH" FRONTEND_KIND="$FRONTEND"
+        if [ "$FRONTEND" != none ]; then export KIND_FRONTEND="$FRONTEND"; fi
+        if [ -n "$CLUSTER" ]; then export KIND_CLUSTER="$CLUSTER" KUBECONFIG="$PWD/.local/kind/kubeconfig"; fi
+        if [ "$CHART_TOOLS" = true ]; then
+          export PATH="$RUNNER_TEMP/yamllint/bin:$RUNNER_TEMP/yamale/bin:$PATH"
+          export PYTHON="$RUNNER_TEMP/pyyaml/bin/python"
+        fi
+        bash "$OWN/scripts/ci/run-suites.sh"

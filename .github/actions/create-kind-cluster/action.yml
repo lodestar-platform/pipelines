@@ -1,0 +1,37 @@
+name: Create the kind cluster
+description: >-
+  This repository's pinned kind, a cluster of one pinned node image (tools/kind-nodes.tsv) with its kubeconfig in
+  .local/kind/kubeconfig of the workspace, and the chart lint's Python tools for the project's deploy. Run it before
+  any code of the project.
+inputs:
+  cluster:
+    description: The cluster's name (checked by check-part-settings).
+    required: true
+  node:
+    description: The leg of tools/kind-nodes.tsv.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned kind
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/tools.sh" only kind
+    - name: Install PyYAML, yamllint and yamale
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/pyyaml"
+        for tool in yamllint yamale; do
+          python3 -I -m venv "$RUNNER_TEMP/$tool"
+          "$RUNNER_TEMP/$tool/bin/python" -I -m pip install --quiet --require-hashes --no-deps -r "$OWN/tools/requirements/$tool.txt"
+        done
+    - name: Create the cluster
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CLUSTER: ${{ inputs.cluster }}
+        NODE: ${{ inputs.node }}
+      run: bash "$OWN/scripts/ci/kind-cluster.sh" create "$CLUSTER" "$NODE"

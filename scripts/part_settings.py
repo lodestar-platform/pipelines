@@ -8,6 +8,11 @@ Usage: part_settings.py, in the project's checkout, with any of
   BATS_TOOLS              names for the project's scripts/tools.sh install, one space between
   UNSIGNED_BASE_IMAGES    a file of the project: the unsigned base images it accepts
   HEALTHCHECK_EXEMPT_IDS  image ids that may declare no health check, one space between
+  KIND_CLUSTER            the name of the kind cluster
+  KIND_TOOLS, LIVE_TOOLS  as BATS_TOOLS, for the kind and live-suite jobs
+  FRONTEND_DIRECTORY, ASTRO_DIRECTORY
+                          the frontends' folders
+  PYTHON_VERSION          3.N
 
 A path lies inside the project and behind no link. Writes each given value to GITHUB_OUTPUT, and
 `bats-tools-key` for a cache key. No setting can switch a gate off.
@@ -29,6 +34,18 @@ NAMES = r"[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*"
 
 def checked(name: str, value: str) -> list[str]:
     what = name.lower().replace("_", "-")
+    if name == "KIND_CLUSTER":
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", value):
+            raise ValueError(f"{what}: a cluster name")
+        return [f"{what}={value}"]
+    if name == "PYTHON_VERSION":
+        if not re.fullmatch(r"3\.[0-9]{1,2}", value):
+            raise ValueError(f"{what}: one version, 3.N")
+        return [f"{what}={value}"]
+    if name in ("KIND_TOOLS", "LIVE_TOOLS"):
+        if not re.fullmatch(NAMES, value):
+            raise ValueError(f"{what}: names with one space between")
+        return [f"{what}={value}"]
     if name == "BATS_TOOLS":
         if not re.fullmatch(NAMES, value):
             raise ValueError(f"{what}: names with one space between")
@@ -61,6 +78,12 @@ def main() -> int:
             "BATS_TOOLS",
             "UNSIGNED_BASE_IMAGES",
             "HEALTHCHECK_EXEMPT_IDS",
+            "KIND_CLUSTER",
+            "KIND_TOOLS",
+            "LIVE_TOOLS",
+            "FRONTEND_DIRECTORY",
+            "ASTRO_DIRECTORY",
+            "PYTHON_VERSION",
         ):
             if os.environ.get(name):
                 lines += checked(name, os.environ[name])

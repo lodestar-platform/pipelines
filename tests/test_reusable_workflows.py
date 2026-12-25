@@ -37,6 +37,12 @@ PLACES = {
     "policy-directory": "deploy/policies",
     "bats-directories": "infra/security/local/tests tests/scripts",
     "bats-tools": "shellcheck shfmt bats yq kyverno squawk oasdiff lychee helm4 promtool jq mise",
+    "kind-cluster": "fst",
+    "kind-tools": (
+        "helm4 kubectl kubectl-floor kind ct yq jq node pnpm uv crd-sources cosign kyverno-chart"
+        " external-secrets-chart"
+    ),
+    "live-tools": "jq",
 }
 # call -> input of the called workflow -> what reusable-ci passes into it.
 PASSED = {
@@ -62,6 +68,19 @@ NEW_PASSED = {
         "bats-directories": "bats-directories",
         "bats-tools": "bats-tools",
         "policy-directory": "policy-directory",
+    },
+    "kind": {
+        "kind-cluster": "kind-cluster",
+        "kind-tools": "kind-tools",
+        "frontend-directory": "frontend-directory",
+        "astro-directory": "astro-directory",
+        "python-version": "python-version",
+    },
+    "live-suite": {
+        "live-tools": "live-tools",
+        "frontend-directory": "frontend-directory",
+        "astro-directory": "astro-directory",
+        "python-version": "python-version",
     },
 }
 # The settings the planning job takes.
@@ -641,7 +660,7 @@ def test_a_call_of_group_3_gets_its_places_from_the_callers_settings(call):
     passed.pop("policies", None)
     assert passed == {n: "${{ inputs." + v + " }}" for n, v in NEW_PASSED[call].items()}
     for name, ours in NEW_PASSED[call].items():
-        assert inputs[name]["default"] == PLACES[ours]
+        assert inputs[name]["default"] == {**SETTINGS, **PLACES}[ours]
     assert job["permissions"] == {"contents": "read"}
     for name, inner in load(CALLED[call])["jobs"].items():
         assert inner["permissions"] in ({}, {"contents": "read"}), name
@@ -779,7 +798,7 @@ def test_the_shell_action_runs_the_scripts_of_its_own_commit(name):
 
 PROJECT_CODE = re.compile(
     r"\bmake [a-z]|\bpnpm (install|run|exec|test|build)\b|\buv (sync|run)\b"
-    r"|(^|\s)(bash )?scripts/tools\.sh|project-bats\.sh|kubeconform\.sh",
+    r"|(^|\s)(bash )?scripts/tools\.sh|project-bats\.sh|kubeconform\.sh|run-suites\.sh",
     re.M,
 )
 # What may follow project code, each with the reason in docs/gates.md.
@@ -864,3 +883,63 @@ def test_ct_is_told_to_validate_on_the_command_line():
 def test_a_configuration_is_looked_at_before_its_check(name, kind, check):
     text = "\n".join(commands(name))
     assert text.index(f'config_guard.py" {kind}') < text.index(check)
+
+
+RUNNERS = {"kind": "reusable-kind.yml", "live-suite": "reusable-live-suite.yml"}
+RUN_JOB = {"kind": "kind", "live-suite": "live"}
+
+
+def uses(job: dict) -> list[str]:
+    return [s["uses"].rsplit("/", 1)[1] for s in steps(job) if s.get("uses", "").startswith("$/")]
+
+
+def place(job: dict, title: str) -> int:
+    (found,) = [
+        n for n, s in enumerate(steps(job)) if title in (s.get("uses", "") + s.get("run", ""))
+    ]
+    return found
+
+
+@pytest.mark.parametrize("call", list(RUNNERS))
+def test_the_list_of_suites_is_read_before_any_project_code(call):
+    jobs = load(RUNNERS[call])["jobs"]
+    listing = jobs["suites"]
+    assert uses(listing) == ["plan-suites"]
+    assert steps(listing)[0]["with"] == {"persist-credentials": False, "fetch-depth": 0}
+    job = jobs[RUN_JOB[call]]
+    assert sorted(job["needs"]) == ["settings", "suites"]
+    assert job["if"] == "needs.suites.outputs.matrix != ''"
+    assert job["strategy"]["matrix"] == "${{ fromJSON(needs.suites.outputs.matrix) }}"
+    assert job["strategy"]["fail-fast"] is False
+    for name, inner in jobs.items():
+        assert inner["permissions"] in ({}, {"contents": "read"}), name
+
+
+def test_the_cluster_is_ours_and_is_always_deleted():
+    job = load("reusable-kind.yml")["jobs"]["kind"]
+    create = place(job, "create-kind-cluster")
+    first = min(n for n, s in enumerate(steps(job)) if "run-suites" in s.get("uses", ""))
+    assert create < place(job, "scripts/tools.sh") < first
+    end = steps(job)[place(job, "end-kind-cluster")]
+    assert end["if"] == "always()"
+    assert end["with"]["failed"] == "${{ job.status != 'success' }}"
+    assert job["timeout-minutes"] == 60
+    show, delete = action("end-kind-cluster")
+    assert show["if"] == "inputs.failed == 'true'" and 'kind-cluster.sh" state' in show["run"]
+    assert 'kind-cluster.sh" delete' in delete["run"] and delete["if"] == "always()"
+
+
+def test_the_deploy_gets_the_checked_base_and_runs_before_the_suites():
+    job = load("reusable-kind.yml")["jobs"]["kind"]
+    deploy, suites = [s for s in steps(job) if "run-suites" in s.get("uses", "")]
+    assert deploy["with"]["targets"] == "ci-kind-deploy"
+    assert deploy["with"]["base"] == "${{ needs.suites.outputs.base }}"
+    assert suites["with"]["targets"] == "${{ matrix.targets }}"
+    assert "base" not in suites["with"]
+
+
+def test_no_cluster_or_live_job_is_given_a_secret_or_a_registry():
+    for workflow in RUNNERS.values():
+        text = (WORKFLOWS / workflow).read_text()
+        for word in ("secrets.", "docker/login", "docker login", "docker.sock", "packages:"):
+            assert word not in text, (workflow, word)

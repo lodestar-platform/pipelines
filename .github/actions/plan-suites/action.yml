@@ -1,0 +1,34 @@
+name: List the suites
+description: >-
+  Read the jobs of the kind or live-suite gate from the project's project.yaml and check the base commit
+  (scripts/suites.py). The workspace is the project's checkout with its whole history. No script of the project runs.
+inputs:
+  gate:
+    description: '`kind` or `live`.'
+    required: true
+outputs:
+  matrix:
+    description: The jobs, for strategy.matrix.
+    value: ${{ steps.suites.outputs.matrix }}
+  base:
+    description: The checked base commit; empty outside a pull request.
+    value: ${{ steps.suites.outputs.base }}
+runs:
+  using: composite
+  steps:
+    - name: Install PyYAML
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/suites-venv"
+    - id: suites
+      name: List the suites
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        GATE: ${{ inputs.gate }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+      run: |
+        "$RUNNER_TEMP/suites-venv/bin/python" "$OWN/scripts/suites.py" "$GATE"

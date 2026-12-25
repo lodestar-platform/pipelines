@@ -1,7 +1,7 @@
 name: Check the settings of a part
 description: >-
   Check the project's settings of the chart, image and shell workflows before a job uses one
-  (scripts/part_settings.py). The workspace is the project's checkout. An empty input is not checked.
+  (scripts/part_settings.py), and those of the kind and live-suite workflows. The workspace is the project's checkout. An empty input is not checked.
 inputs:
   chart-directory:
     description: The chart's folder.
@@ -20,6 +20,24 @@ inputs:
     default: ""
   healthcheck-exempt-ids:
     description: Image ids that may declare no health check.
+    default: ""
+  kind-cluster:
+    description: A setting of the kind or live-suite jobs.
+    default: ""
+  kind-tools:
+    description: A setting of the kind or live-suite jobs.
+    default: ""
+  live-tools:
+    description: A setting of the kind or live-suite jobs.
+    default: ""
+  frontend-directory:
+    description: A setting of the kind or live-suite jobs.
+    default: ""
+  astro-directory:
+    description: A setting of the kind or live-suite jobs.
+    default: ""
+  python-version:
+    description: A setting of the kind or live-suite jobs.
     default: ""
 outputs:
   chart-directory:
@@ -43,6 +61,24 @@ outputs:
   healthcheck-exempt-ids:
     description: Checked.
     value: ${{ steps.settings.outputs.healthcheck-exempt-ids }}
+  kind-cluster:
+    description: Checked.
+    value: ${{ steps.settings.outputs.kind-cluster }}
+  kind-tools:
+    description: Checked.
+    value: ${{ steps.settings.outputs.kind-tools }}
+  live-tools:
+    description: Checked.
+    value: ${{ steps.settings.outputs.live-tools }}
+  frontend-directory:
+    description: Checked.
+    value: ${{ steps.settings.outputs.frontend-directory }}
+  astro-directory:
+    description: Checked.
+    value: ${{ steps.settings.outputs.astro-directory }}
+  python-version:
+    description: Checked.
+    value: ${{ steps.settings.outputs.python-version }}
 runs:
   using: composite
   steps:
@@ -57,4 +93,10 @@ runs:
         BATS_TOOLS: ${{ inputs.bats-tools }}
         UNSIGNED_BASE_IMAGES: ${{ inputs.unsigned-base-images }}
         HEALTHCHECK_EXEMPT_IDS: ${{ inputs.healthcheck-exempt-ids }}
+        KIND_CLUSTER: ${{ inputs.kind-cluster }}
+        KIND_TOOLS: ${{ inputs.kind-tools }}
+        LIVE_TOOLS: ${{ inputs.live-tools }}
+        FRONTEND_DIRECTORY: ${{ inputs.frontend-directory }}
+        ASTRO_DIRECTORY: ${{ inputs.astro-directory }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
       run: python3 "$OWN/scripts/part_settings.py"

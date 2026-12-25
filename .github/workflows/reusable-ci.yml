@@ -74,6 +74,18 @@ on:
         description: The committed OpenAPI file that oasdiff compares with the base's.
         type: string
         default: frontend-nextjs/lib/api/openapi.json
+      kind-cluster:
+        description: The name of the kind cluster.
+        type: string
+        default: fst
+      kind-tools:
+        description: Tools for the project's scripts/tools.sh install in the kind jobs, one space between.
+        type: string
+        default: helm4 kubectl kubectl-floor kind ct yq jq node pnpm uv crd-sources cosign kyverno-chart external-secrets-chart
+      live-tools:
+        description: The same for the live-suite jobs.
+        type: string
+        default: jq
 
 permissions: {}
 
@@ -266,12 +278,49 @@ jobs:
       bats-directories: ${{ inputs.bats-directories }}
       bats-tools: ${{ inputs.bats-tools }}
 
+  kind:
+    name: Kind
+    needs: [plan]
+    if: >-
+      fromJSON(needs.plan.outputs.plan).parts.kind != 'unchanged' &&
+      fromJSON(needs.plan.outputs.plan).parts.kind != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.kind != 'removed' &&
+      fromJSON(needs.plan.outputs.plan).gates.kind.mode != 'off'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-kind.yml
+    with:
+      required: ${{ fromJSON(needs.plan.outputs.plan).gates.kind.mode == 'required' }}
+      kind-cluster: ${{ inputs.kind-cluster }}
+      kind-tools: ${{ inputs.kind-tools }}
+      frontend-directory: ${{ inputs.frontend-directory }}
+      astro-directory: ${{ inputs.astro-directory }}
+      python-version: ${{ inputs.python-version }}
+
+  live-suite:
+    name: Live suites
+    needs: [plan]
+    if: >-
+      fromJSON(needs.plan.outputs.plan).parts.live != 'unchanged' &&
+      fromJSON(needs.plan.outputs.plan).parts.live != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.live != 'removed' &&
+      fromJSON(needs.plan.outputs.plan).gates.live-suite.mode != 'off'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-live-suite.yml
+    with:
+      required: ${{ fromJSON(needs.plan.outputs.plan).gates.live-suite.mode == 'required' }}
+      live-tools: ${{ inputs.live-tools }}
+      frontend-directory: ${{ inputs.frontend-directory }}
+      astro-directory: ${{ inputs.astro-directory }}
+      python-version: ${{ inputs.python-version }}
+
   # The one required check. It reads each call's report: a gate that is missing, or skipped without the plan's
   # reason, fails it. So does a gate of the plan that no job here runs.
   ci-ok:
     name: CI OK
     if: always()
-    needs: [plan, backend, frontend, frontend-astro, docs-site, pr-title, chart, container-hardening, shell-policy-tests]
+    needs: [plan, backend, frontend, frontend-astro, docs-site, pr-title, chart, container-hardening, shell-policy-tests, kind, live-suite]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -286,4 +335,5 @@ jobs:
             "frontend-astro": ["lint", "unit-tests", "accessibility", "lighthouse"], "docs-site": ["docs"],
             "pr-title": ["pr-title"], "chart": ["chart"],
             "container-hardening": ["container-hardening"],
-            "shell-policy-tests": ["shell-policy-tests"]}
+            "shell-policy-tests": ["shell-policy-tests"],
+            "kind": ["kind"], "live-suite": ["live-suite"]}

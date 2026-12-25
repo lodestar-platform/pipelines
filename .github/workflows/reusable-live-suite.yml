@@ -1,0 +1,172 @@
+# The live-suite gate for the project that calls it: the listed suites against the running stack (live_suites of
+# project.yaml). Each job's make targets start the stack, test it and stop it. No secret, no registry login; a
+# read-only token. A called workflow takes the gate's mode as an input and reports the gate's result (docs/gates.md).
+name: Live suites
+
+on:
+  workflow_call:
+    inputs:
+      required:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      live-tools:
+        description: Tools for the project's scripts/tools.sh install, one space between.
+        type: string
+        default: jq
+      frontend-directory:
+        description: The frontend's folder.
+        type: string
+        default: frontend-nextjs
+      astro-directory:
+        description: The static frontend's folder.
+        type: string
+        default: frontend-astro
+      python-version:
+        description: The Python of the project's environment.
+        type: string
+        default: "3.13"
+    outputs:
+      report:
+        description: One result for each gate, as JSON.
+        value: ${{ jobs.report.outputs.report }}
+
+permissions: {}
+
+jobs:
+  settings:
+    name: Settings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      live-tools: ${{ steps.settings.outputs.live-tools }}
+      frontend-directory: ${{ steps.settings.outputs.frontend-directory }}
+      astro-directory: ${{ steps.settings.outputs.astro-directory }}
+      python-version: ${{ steps.settings.outputs.python-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: settings
+        uses: $/.github/actions/check-part-settings
+        with:
+          live-tools: ${{ inputs.live-tools }}
+          frontend-directory: ${{ inputs.frontend-directory }}
+          astro-directory: ${{ inputs.astro-directory }}
+          python-version: ${{ inputs.python-version }}
+
+  # The list of jobs, read and checked before any code of the project runs.
+  suites:
+    name: Suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      matrix: ${{ steps.suites.outputs.matrix }}
+      base: ${{ steps.suites.outputs.base }}
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: suites
+        uses: $/.github/actions/plan-suites
+        with:
+          gate: live
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  live:
+    name: Live (${{ matrix.name }})
+    needs: [settings, suites]
+    if: needs.suites.outputs.matrix != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.suites.outputs.matrix) }}
+    steps:
+      # The full history: the upgrade starts from the base, and a project may take its version from the tags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the project's tools
+        env:
+          TOOLS: ${{ needs.settings.outputs.live-tools }}
+        run: |
+          read -ra tools <<<"$TOOLS"
+          scripts/tools.sh install "${tools[@]}"
+      - name: Set up the project's Python environment
+        if: hashFiles('uv.lock') != ''
+        uses: $/.github/actions/setup-python
+        with:
+          python-version: ${{ needs.settings.outputs.python-version }}
+      - name: Set up the frontend
+        if: matrix.frontend != 'none'
+        uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ matrix.frontend == 'astro' && needs.settings.outputs.astro-directory || needs.settings.outputs.frontend-directory }}
+      - name: Install the Playwright system deps
+        if: matrix.browser
+        timeout-minutes: 22
+        uses: $/.github/actions/install-playwright-deps
+        with:
+          directory: ${{ matrix.frontend == 'astro' && needs.settings.outputs.astro-directory || needs.settings.outputs.frontend-directory }}
+      - name: Download the Playwright browser
+        if: matrix.browser
+        timeout-minutes: 5
+        uses: $/.github/actions/download-chromium
+        with:
+          directory: ${{ matrix.frontend == 'astro' && needs.settings.outputs.astro-directory || needs.settings.outputs.frontend-directory }}
+      - name: Run the suites
+        uses: $/.github/actions/run-suites
+        with:
+          targets: ${{ matrix.targets }}
+          required: ${{ inputs.required }}
+          frontend: ${{ matrix.frontend }}
+      - name: Upload the test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-suite-reports-${{ strategy.job-index }}
+          path: |
+            ${{ needs.settings.outputs.frontend-directory }}/test-results
+            ${{ needs.settings.outputs.frontend-directory }}/playwright-report
+            ${{ needs.settings.outputs.astro-directory }}/test-results
+            ${{ needs.settings.outputs.astro-directory }}/playwright-report
+          if-no-files-found: ignore
+          retention-days: 7
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # One result for each gate: the caller's final check reads this, not the result of the call.
+  report:
+    name: Gate report
+    needs: [settings, suites, live]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - id: report
+        uses: $/.github/actions/report-gates
+        with:
+          needs: ${{ toJSON(needs) }}
+          gates: '{"live-suite": ["settings", "suites", "live"]}'
