@@ -1655,8 +1655,9 @@ def test_only_the_uploads_may_write_and_only_codeql_reads_the_alerts():
     assert all(found == read for found in rights.values())
     assert CI["jobs"]["security"]["permissions"] == {**read, "security-events": "write"}
     writers = [p.name for p in WORKFLOWS.glob("reusable-*.yml") if ": write" in p.read_text()]
-    # The image workflow writes on a push alone: tests/test_image_workflow.py.
-    assert sorted(writers) == ["reusable-build-sign-attest.yml", "reusable-ci.yml", SECURITY]
+    # The release workflows write on a push alone: test_image_workflow.py, test_chart_workflow.py.
+    releases = ["reusable-build-sign-attest.yml", "reusable-chart-release.yml"]
+    assert sorted(writers) == [*releases, "reusable-ci.yml", SECURITY]
 
 
 @pytest.mark.parametrize("name", [*CODEQL, "scorecard"])
