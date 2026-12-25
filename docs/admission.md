@@ -57,8 +57,8 @@ The second policy refuses what the first one does not see:
   Images of other places may be mounted.
 
 The signature is not a check of its own. Kyverno's source says that for Sigstore bundles a provenance bundle of the
-same identity counts as a signature. No other signer gains by it: the identity asked for is the same. The kind proof
-reports what happens to an image with every statement and no signature; it does not judge it.
+same identity counts as a signature. No other signer gains by it: the identity asked for is the same. Seen on
+the kind proof's cluster: an image with every statement and no signature was admitted.
 
 Kyverno skips a bundle above 10 MB unpacked (its flag `--imageVerifyPayloadLimit`), so an SBOM above about 7.5 MB is
 refused as missing.
