@@ -1,0 +1,177 @@
+#!/usr/bin/env bats
+# -----------------------------------------------------------------------------
+# verify-image.bats — scripts/verify-image.sh: an image passes only when its signature and every statement asked
+# for are proven. `gh` and `cosign` are stand-ins (fixtures/image-evidence/fake.py).
+# -----------------------------------------------------------------------------
+
+# shellcheck disable=SC2016 # stub bodies are single-quoted on purpose
+bats_require_minimum_version 1.5.0
+
+SHA=0123456789abcdef0123456789abcdef01234567
+OTHER=89abcdef0123456789abcdef0123456789abcdef
+WORKFLOW=https://github.com/lodestar-platform/pipelines/.github/workflows/reusable-build-sign-attest.yml
+ATT=https://lodestar-platform.github.io/attestations
+PROVENANCE=https://slsa.dev/provenance/v1
+SBOM=https://cyclonedx.org/bom
+
+setup() {
+  load lib/stubs
+  stubs_init
+  REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
+  SCRIPT="${REPO_ROOT}/scripts/verify-image.sh"
+  IMAGE="ghcr.io/acme/shop/api@sha256:$(printf 'a%.0s' {1..64})"
+  export STUB_FAKE="${BATS_TEST_DIRNAME}/fixtures/image-evidence/fake.py"
+  export STUB_ATTESTATIONS="${BATS_TEST_TMPDIR}/attestations.json"
+  export STUB_SIGNER="${WORKFLOW}@refs/tags/v1.2.3" STUB_PROJECT=acme/shop STUB_COMMIT="${SHA}"
+  stub gh 'exec python3 "$STUB_FAKE" gh "$@"'
+  stub cosign 'exec python3 "$STUB_FAKE" cosign "$@"'
+  jq -n --arg att "${ATT}" --arg prov "${PROVENANCE}" --arg sbom "${SBOM}" --arg sha "${SHA}" '
+    {result: "passed", commit: $sha, profile: "production"} as $good
+    | {($prov): [{}], ($sbom): [{}], ($att + "/vulnerability-scan/v1"): [$good],
+       ($att + "/test-summary/v1"): [$good, $good]}' >"${STUB_ATTESTATIONS}"
+}
+
+verify() {
+  run --separate-stderr bash "${SCRIPT}" "${IMAGE}" --repository acme/shop --commit "${SHA}" --profile production \
+    --required vulnerability-scan,test-summary "$@"
+}
+# edit JQ — change the statements that the stand-in holds
+edit() {
+  jq --arg att "${ATT}" --arg prov "${PROVENANCE}" "$1" "${STUB_ATTESTATIONS}" >"${STUB_ATTESTATIONS}.new"
+  mv "${STUB_ATTESTATIONS}.new" "${STUB_ATTESTATIONS}"
+}
+refused() { grep -c '^REFUSED ' <<<"${output}"; }
+
+@test "a signed image with every statement passes" {
+  verify
+  [ "${status}" -eq 0 ]
+  [ "$(grep -c '^ok ' <<<"${output}")" -eq 5 ]
+  [[ "${output}" != *candidate* ]]
+}
+
+@test "another workflow, repository, project or commit, or no final tag, is refused" {
+  local signer
+  for signer in \
+    "${WORKFLOW%-sign-attest.yml}.yml@refs/tags/v1.2.3" \
+    "${WORKFLOW/pipelines/pipelines-x}@refs/tags/v1.2.3" \
+    "${WORKFLOW/lodestar-platform/evil}@refs/tags/v1.2.3" \
+    "${WORKFLOW}@${SHA}" \
+    "${WORKFLOW}@refs/heads/main" \
+    "${WORKFLOW}@refs/tags/v1.0.0-rc.1" \
+    "${WORKFLOW}@refs/tags/v1.0" \
+    "${WORKFLOW}@refs/tags/v01.0.0" \
+    "${WORKFLOW}@refs/tags/v1.0.0"$'\n' \
+    "${WORKFLOW}@refs/tags/v1.0.0"$'\n'"x" \
+    "${WORKFLOW}@refs/tags/v1.0.0 x" \
+    "x${WORKFLOW}@refs/tags/v1.0.0"; do
+    STUB_SIGNER="${signer}" verify
+    [ "${status}" -eq 1 ]
+    [ "$(refused)" -eq 5 ]
+  done
+  STUB_PROJECT=acme/other verify
+  [ "${status}" -eq 1 ]
+  [ "$(refused)" -eq 5 ]
+  STUB_COMMIT="${OTHER}" verify
+  [ "${status}" -eq 1 ]
+  [ "$(refused)" -eq 5 ]
+}
+
+@test "the identity expression itself takes final tags only" {
+  verify
+  local expression
+  expression="$(sed -n 's/^cosign .*--certificate-identity-regexp \([^ ]*\).*/\1/p' "${STUB_LOG}")"
+  [ -n "${expression}" ]
+  run python3 - "${expression}" "${WORKFLOW}" "${SHA}" <<'PY'
+import re, sys
+expression, workflow, sha = sys.argv[1:]
+assert expression.startswith("^") and expression.endswith("$")
+whole = expression[:-1] + r"\Z"  # as RE2 reads `$`
+for tag in ("v0.0.0", "v1.2.3", "v10.20.30"):
+    assert re.search(whole, f"{workflow}@refs/tags/{tag}"), tag
+bad = [f"{workflow}@{sha}", f"{workflow}@refs/heads/main"]
+bad += [f"{workflow}@refs/tags/{t}" for t in ("v1.0.0-rc.1", "v1.0", "v01.0.0", "v1.00.0", "v1.0.0\n", "v1.0.0\nx", "v1.0.0x")]
+good = f"{workflow}@refs/tags/v1.0.0"
+bad += ["x" + good, good.replace("github.com", "githubXcom"), good.replace(".github/", "xgithub/")]
+bad += [good.replace("-sign-attest", ""), good.replace("/pipelines/", "/pipelines-x/"), good.replace("lodestar-platform", "evil")]
+for one in bad:
+    assert not re.search(whole, one), repr(one)
+PY
+  [ "${status}" -eq 0 ]
+}
+
+@test "a missing kind, a failed one, a second failed one, another commit or profile is refused, the rest checked" {
+  local case
+  cp "${STUB_ATTESTATIONS}" "${BATS_TEST_TMPDIR}/good.json"
+  for case in \
+    'del(.[$att + "/test-summary/v1"])' \
+    'del(.[$prov])' \
+    '.[$att + "/test-summary/v1"][0].result = "failed"' \
+    '.[$att + "/test-summary/v1"][1].result = "failed"' \
+    '.[$att + "/test-summary/v1"][1].profile = "fast"' \
+    '.[$att + "/test-summary/v1"][0].commit = "other"' \
+    'del(.[$att + "/test-summary/v1"][0].result)'; do
+    cp "${BATS_TEST_TMPDIR}/good.json" "${STUB_ATTESTATIONS}"
+    edit "${case}"
+    verify
+    [ "${status}" -eq 1 ]
+    [ "$(refused)" -eq 1 ]
+    [ "$(grep -c '^ok ' <<<"${output}")" -eq 4 ]
+  done
+}
+
+@test "an advisory kind is not asked for" {
+  edit '.[$att + "/dast/v1"] = [{result: "failed"}]'
+  verify
+  [ "${status}" -eq 0 ]
+  run ! stub_called "${ATT}/dast/v1"
+}
+
+@test "a candidate identity replaces the final tags, and says so" {
+  STUB_SIGNER="${WORKFLOW}@${OTHER}" verify --candidate "${WORKFLOW}@${OTHER}"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"candidate: not admitted anywhere"* ]]
+  run ! stub_called identity-regex
+  STUB_SIGNER="${WORKFLOW}@refs/tags/v1.2.3" verify --candidate "${WORKFLOW}@${OTHER}"
+  [ "${status}" -eq 1 ]
+}
+
+@test "a candidate that is no full commit reference of the same workflow is misuse" {
+  local candidate
+  for candidate in "${WORKFLOW}@refs/heads/main" "${WORKFLOW}@refs/tags/v1.0.0" "${WORKFLOW}@${SHA:0:7}" \
+    "${WORKFLOW/pipelines/pipelines-x}@${SHA}" "${WORKFLOW%-sign-attest.yml}.yml@${SHA}" "${WORKFLOW}@${SHA}"$'\n'x ""; do
+    verify --candidate "${candidate}"
+    [ "${status}" -eq 2 ]
+  done
+  run ! stub_called "cosign "
+}
+
+@test "a tool that cannot answer ends with 2, never refused and never ok" {
+  STUB_COSIGN_DOWN=1 verify
+  [ "${status}" -eq 2 ]
+  [[ "${output}" == *"NO ANSWER signature"* ]]
+  [ "$(refused)" -eq 0 ]
+  STUB_GH_DOWN="${SBOM}" verify
+  [ "${status}" -eq 2 ]
+  [[ "${output}" == *"NO ANSWER sbom"* ]]
+  [ "$(grep -c '^ok ' <<<"${output}")" -eq 4 ]
+  stub gh 'echo not-json'
+  verify
+  [ "${status}" -eq 2 ]
+  [ "$(refused)" -eq 0 ]
+}
+
+@test "an image by tag and other misuse end with 2 and ask nothing" {
+  local image
+  for image in ghcr.io/acme/shop/api:v1 ghcr.io/acme/shop/api "ghcr.io/acme/shop/api@sha256:abc" "-x@${IMAGE#*@}"; do
+    IMAGE="${image}" verify
+    [ "${status}" -eq 2 ]
+  done
+  verify --required nonsense
+  [ "${status}" -eq 2 ]
+  verify --what
+  [ "${status}" -eq 2 ]
+  run bash "${SCRIPT}" "${IMAGE}" --repository acme/shop --commit "${SHA}"
+  [ "${status}" -eq 2 ]
+  run ! stub_called "cosign "
+  run ! stub_called "gh "
+}
