@@ -1,0 +1,72 @@
+// The Renovate preset of every Lodestar project (docs/renovate.md). A project extends it at a final release tag:
+//   "extends": ["github>lodestar-platform/pipelines//renovate/default.json5#vX.Y.Z"]
+// Keep this file to whole comment lines and plain JSON (quoted keys, no trailing commas): a test reads it with the
+// standard library.
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests", "docker:pinDigests"],
+  "timezone": "UTC",
+
+  // Conventional Commits: every update is `fix(deps)` (the last rule), so it cuts a patch release.
+  "semanticCommits": "enabled",
+  "semanticCommitType": "fix",
+  "semanticCommitScope": "deps",
+
+  // A release must be 7 days old. A release without a date is held back too.
+  "minimumReleaseAge": "7 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
+  "internalChecksFilter": "strict",
+
+  // Nothing merges by itself.
+  "automerge": false,
+
+  // .copier-answers.yml belongs to the template updates, not to Renovate.
+  "copier": { "enabled": false },
+
+  "packageRules": [
+    {
+      "description": "Weekly group for minor and patch updates",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "minor and patch updates",
+      "schedule": ["before 6am on monday"]
+    },
+    {
+      "description": "Major updates: one pull request each, never grouped",
+      "matchUpdateTypes": ["major"],
+      "groupName": null,
+      "addLabels": ["major"]
+    },
+    {
+      // The tag is part of the identity that signs an image: verify-image.sh and the admission policy refuse a
+      // shared workflow named by a commit or by a candidate (-rc) tag.
+      "description": "Lodestar releases: at once, by final tag, never by commit or candidate",
+      "matchPackageNames": ["lodestar-platform/**", "ghcr.io/lodestar-platform/**"],
+      "pinDigests": false,
+      "minimumReleaseAge": null,
+      "allowedVersions": "/^v?\\d+\\.\\d+\\.\\d+$/",
+      "ignoreUnstable": true,
+      "schedule": ["at any time"]
+    },
+    {
+      "description": "Lodestar minor and patch releases: their own group, not the weekly one",
+      "matchPackageNames": ["lodestar-platform/**", "ghcr.io/lodestar-platform/**"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "lodestar releases"
+    },
+    {
+      // To let our own patch releases merge once the checks are green, set "automerge" to true here. This is the
+      // owner's decision; until then it stays false.
+      "description": "Lodestar patch releases: automerge is off",
+      "matchPackageNames": ["lodestar-platform/**", "ghcr.io/lodestar-platform/**"],
+      "matchUpdateTypes": ["patch"],
+      "automerge": false
+    },
+    {
+      // Last, so it overrides the types that config:recommended sets per dependency type.
+      "description": "Every update's pull request title is fix(deps)",
+      "matchPackageNames": ["*"],
+      "semanticCommitType": "fix",
+      "semanticCommitScope": "deps"
+    }
+  ]
+}

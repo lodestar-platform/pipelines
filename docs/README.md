@@ -16,6 +16,7 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `.github/scripts/`, `scripts/release/`, `infra/security/local/` | the image manifest reader, the chart push and the base image check (below) |
 | `infra/security/` | the scanner scripts (frozen), their default policy files and `run.sh` (below) |
 | `.github/actions/` | `setup-python` and `setup-node`, the setup steps of a project (below) |
+| `renovate/default.json5` | the Renovate preset a project extends ([renovate.md](renovate.md)) |
 | `policy/` | the gates, the three profiles and the schema of the override file |
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
 | `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/part_settings.py`, `scripts/config_guard.py`, `scripts/unbuilt_dockerfiles.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
