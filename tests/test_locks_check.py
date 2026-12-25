@@ -121,3 +121,23 @@ def test_the_pins_job_resolves_the_locks(workflow):
     (step,) = [s for s in job["steps"] if "locks-check.sh" in s.get("run", "")]
     assert step["run"].split("\n")[:2] == ["scripts/tools.sh only uv", "scripts/locks-check.sh"]
     assert "if" not in step
+
+
+def test_project_root_names_whose_locks_are_resolved(tree, tmp_path):
+    project = tmp_path / "project"
+    (project / "tools/requirements").mkdir(parents=True)
+    (project / "tools/requirements/theirs.txt").write_text("x==1\n")
+    (tree / "tools/requirements/ours.txt").write_text("x==1\n")
+    env = {"PATH": "/usr/bin:/bin", "PROJECT_ROOT": str(project), "HOME": str(tmp_path)}
+    argv = ["bash", str(tree / "scripts/locks-check.sh")]
+    done = subprocess.run(argv, env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    calls = (tree / "log").read_text().splitlines()
+    assert [c.rsplit("/", 1)[1] for c in installs(calls)] == ["theirs.txt"]
+    # Without a python row of the project, ours; and no uv configuration of the project is read.
+    assert versions_of(calls) == ["3.13"]
+    assert all("--no-config" in call for call in calls)
+    (project / "tools/pins.tsv").write_text("python\t3.98\n")
+    (tree / "log").unlink()
+    subprocess.run(argv, env=env, check=True, capture_output=True)
+    assert versions_of((tree / "log").read_text().splitlines()) == ["3.98"]
