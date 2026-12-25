@@ -12,6 +12,9 @@ inputs:
   workflow-sha:
     description: job.workflow_sha of the calling job.
     required: true
+  artifact-name:
+    description: The upload's name; two release workflows of one run need two.
+    default: release-tests
 outputs:
   artifact-id:
     description: The artifact of this leg; empty when it left no file.
@@ -52,6 +55,6 @@ runs:
     - id: upload
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: release-tests
+        name: ${{ inputs.artifact-name }}
         path: ${{ runner.temp }}/tests/
         retention-days: 90

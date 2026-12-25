@@ -1,0 +1,55 @@
+name: Plan the chart release
+description: >-
+  Whether this run publishes a chart, and its version, name and place (scripts/chart_release.py plan). It reads
+  Chart.yaml and project.yaml of the checkout and runs nothing of the project.
+inputs:
+  chart-directory:
+    description: The chart's folder.
+    required: true
+  candidate:
+    description: true when this workflow is called at a commit.
+    required: true
+  prefix:
+    description: Every repository lies below it.
+    required: true
+outputs:
+  release:
+    description: See scripts/chart_release.py.
+    value: ${{ steps.plan.outputs.release }}
+  version:
+    description: See scripts/chart_release.py.
+    value: ${{ steps.plan.outputs.version }}
+  name:
+    description: See scripts/chart_release.py.
+    value: ${{ steps.plan.outputs.name }}
+  registry:
+    description: See scripts/chart_release.py.
+    value: ${{ steps.plan.outputs.registry }}
+  chart:
+    description: See scripts/chart_release.py.
+    value: ${{ steps.plan.outputs.chart }}
+  profile:
+    description: See scripts/chart_release.py.
+    value: ${{ steps.plan.outputs.profile }}
+runs:
+  using: composite
+  steps:
+    - name: Install PyYAML
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/plan-venv"
+    - name: Plan the chart
+      id: plan
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART_DIRECTORY: ${{ inputs.chart-directory }}
+        CANDIDATE: ${{ inputs.candidate }}
+        PREFIX: ${{ inputs.prefix }}
+        REF: ${{ github.ref }}
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        "$RUNNER_TEMP/plan-venv/bin/python" "$OWN/scripts/chart_release.py" plan

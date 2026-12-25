@@ -1,0 +1,199 @@
+# Package, push, sign and verify a project's chart. A project calls it on a push of a v* tag, after its images
+# (docs/README.md, "Release the chart"). The chart goes to ghcr.io/OWNER/REPO/charts/NAME, its version and
+# appVersion the tag's. The signer is this file at the tag the caller names; scripts/verify-image.sh --chart expects
+# exactly that. A version is pushed once.
+name: Chart release
+
+on:
+  workflow_call:
+    inputs:
+      chart-directory:
+        description: The chart's folder.
+        type: string
+        default: charts/app
+    outputs:
+      chart:
+        description: ghcr.io/owner/repo/charts/name; empty unless the chart was verified.
+        value: ${{ jobs.report.outputs.chart }}
+      version:
+        description: The chart's version; empty unless the chart was verified.
+        value: ${{ jobs.report.outputs.version }}
+      digest:
+        description: The chart's digest; empty unless the chart was verified.
+        value: ${{ jobs.report.outputs.digest }}
+
+permissions: {}
+
+jobs:
+  plan:
+    name: Chart plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      identity: ${{ steps.release.outputs.identity }}
+      candidate: ${{ steps.release.outputs.candidate }}
+      release: ${{ steps.chart.outputs.release }}
+      version: ${{ steps.chart.outputs.version }}
+      name: ${{ steps.chart.outputs.name }}
+      registry: ${{ steps.chart.outputs.registry }}
+      chart: ${{ steps.chart.outputs.chart }}
+      profile: ${{ steps.chart.outputs.profile }}
+    steps:
+      - id: release
+        uses: $/.github/actions/check-release
+        with:
+          workflow: reusable-chart-release.yml
+          workflow-ref: ${{ job.workflow_ref }}
+          attestations-enabled: ${{ vars.ATTESTATIONS_ENABLED }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: chart
+        uses: $/.github/actions/plan-chart
+        with:
+          chart-directory: ${{ inputs.chart-directory }}
+          candidate: ${{ steps.release.outputs.candidate }}
+          prefix: ${{ steps.release.outputs.prefix }}
+
+  # Waits for the CI of this commit.
+  tests:
+    name: Tests' result
+    needs: [plan]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      actions: read # the runs and jobs of the commit
+    outputs:
+      summary: ${{ steps.summary.outputs.artifact-id }}
+    steps:
+      - id: summary
+        uses: $/.github/actions/summarize-tests
+        with:
+          profile: ${{ needs.plan.outputs.profile }}
+          candidate: ${{ needs.plan.outputs.candidate }}
+          workflow-sha: ${{ job.workflow_sha }}
+          artifact-name: release-chart-tests
+
+  package:
+    name: Package the chart
+    needs: [plan]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.package.outputs.artifact-id }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: package
+        uses: $/.github/actions/package-chart
+        with:
+          chart-directory: ${{ inputs.chart-directory }}
+          name: ${{ needs.plan.outputs.name }}
+          version: ${{ needs.plan.outputs.version }}
+
+  push:
+    name: Push the chart
+    needs: [plan, tests, package]
+    if: >-
+      github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')) && needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write # the chart
+    concurrency:
+      group: release-chart-${{ needs.plan.outputs.chart }}
+      cancel-in-progress: false
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - id: push
+        uses: $/.github/actions/push-chart
+        with:
+          package-outputs: ${{ toJSON(needs.package.outputs) }}
+          name: ${{ needs.plan.outputs.name }}
+          version: ${{ needs.plan.outputs.version }}
+          registry: ${{ needs.plan.outputs.registry }}
+
+  # Nothing of the project is checked out or run here: only digests and documents, checked before use.
+  sign:
+    name: Sign and attest the chart
+    needs: [plan, tests, package, push]
+    if: >-
+      github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')) && needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write # the signature and the statements beside the chart
+      id-token: write # keyless signing
+      attestations: write # GitHub's record of each statement
+    steps:
+      - id: checked
+        uses: $/.github/actions/sign-release-chart
+        with:
+          chart: ${{ needs.plan.outputs.chart }}
+          digest: ${{ needs.push.outputs.digest }}
+          package-sha256: ${{ needs.package.outputs.sha256 }}
+          tests-outputs: ${{ toJSON(needs.tests.outputs) }}
+          profile: ${{ needs.plan.outputs.profile }}
+          candidate: ${{ needs.plan.outputs.candidate }}
+      - name: Attest the build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.plan.outputs.chart }}
+          subject-digest: ${{ steps.checked.outputs.digest }}
+          push-to-registry: true
+      - name: Attest the test-summary statement
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-name: ${{ needs.plan.outputs.chart }}
+          subject-digest: ${{ steps.checked.outputs.digest }}
+          predicate-type: https://lodestar-platform.github.io/attestations/test-summary/v1
+          predicate-path: ${{ steps.checked.outputs.test-summary }}
+          push-to-registry: true
+
+  verify:
+    name: Verify the chart
+    needs: [plan, push, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      packages: read
+    steps:
+      - uses: $/.github/actions/verify-release-chart
+        with:
+          chart: ${{ needs.plan.outputs.chart }}
+          digest: ${{ needs.push.outputs.digest }}
+          profile: ${{ needs.plan.outputs.profile }}
+          identity: ${{ needs.plan.outputs.identity }}
+          candidate: ${{ needs.plan.outputs.candidate }}
+
+  report:
+    name: Chart report
+    needs: [plan, tests, package, push, sign, verify]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      chart: ${{ steps.chart.outputs.chart }}
+      version: ${{ steps.chart.outputs.version }}
+      digest: ${{ steps.chart.outputs.digest }}
+    steps:
+      - name: Name the verified chart
+        id: chart
+        if: needs.verify.result == 'success'
+        env:
+          CHART: ${{ needs.plan.outputs.chart }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          DIGEST: ${{ needs.push.outputs.digest }}
+        run: |
+          printf 'chart=%s\nversion=%s\ndigest=%s\n' "$CHART" "$VERSION" "$DIGEST" >>"$GITHUB_OUTPUT"
+          printf -- "- chart \`%s:%s\` pushed, signed and verified, digest \`%s\`\n" "$CHART" "$VERSION" "$DIGEST" >>"$GITHUB_STEP_SUMMARY"

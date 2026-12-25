@@ -73,7 +73,7 @@ in, and with a login to the registry) and `jq`.
 
 ```text
 verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profile P
-                [--required KIND,...] [--candidate IDENTITY]
+                [--chart] [--required KIND,...] [--candidate IDENTITY]
 ```
 
 - The image is named by its digest. A tag alone is refused.
@@ -82,6 +82,9 @@ verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profi
   `--commit`.
 - `--required` takes `vulnerability-scan`, `licences`, `dast` and `test-summary`. Each statement of such a kind must say
   `result: passed`, with the same `commit` and `profile`. Leave an advisory kind out.
+- `--chart` checks a chart instead: the signature, the provenance and the test summary must come from
+  `reusable-chart-release.yml` at a final tag. A chart has no SBOM, and no other kind may be asked for. An image does
+  not pass as a chart, nor a chart as an image.
 - `--candidate` takes exactly the given identity instead of a final tag: the same workflow at a full commit id. The
   result then says `candidate: not admitted anywhere`.
 

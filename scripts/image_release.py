@@ -3,7 +3,8 @@
 
 Usage: image_release.py COMMAND; values come from the environment, answers go to GITHUB_OUTPUT.
   trigger      may this run release, and which identity signs? EVENT_NAME, REF, DEFAULT_BRANCH,
-               WORKFLOW_REF (job.workflow_ref), VISIBILITY, ATTESTATIONS_ENABLED, REPOSITORY
+               WORKFLOW_REF (job.workflow_ref), VISIBILITY, ATTESTATIONS_ENABLED, REPOSITORY,
+               WORKFLOW_FILE (empty: the image workflow; or the chart release)
   plan         the matrices, each entry with its slot, and the gates' modes. PLAN (gate_planner.py),
                IMAGES and PLATFORMS (container_matrix.py), PREFIX
   slot         one value of a matrix job's outputs, as AS. OUTPUTS (toJSON), NAME, SLOT (empty:
@@ -34,7 +35,8 @@ import re
 import sys
 from pathlib import Path
 
-WORKFLOW = "lodestar-platform/pipelines/.github/workflows/reusable-build-sign-attest.yml"
+WORKFLOWS = "lodestar-platform/pipelines/.github/workflows/"
+RELEASES = ("reusable-build-sign-attest.yml", "reusable-chart-release.yml")
 NUMBER = r"(0|[1-9][0-9]*)"
 FINAL_TAG = rf"refs/tags/v{NUMBER}\.{NUMBER}\.{NUMBER}"
 COMMIT = r"[0-9a-f]{40}"
@@ -226,9 +228,11 @@ def trigger() -> None:
         ref == branch or ref.startswith("refs/tags/v"),
         "nothing to release: push to the default branch or push a v* tag",
     )
+    file = os.environ.get("WORKFLOW_FILE") or RELEASES[0]
+    need(file in RELEASES, "an unknown release workflow")
     called = env("WORKFLOW_REF")
     path, _, version = called.partition("@")
-    need(path == WORKFLOW, f"this workflow must be {WORKFLOW}")
+    need(path == WORKFLOWS + file, f"this workflow must be {WORKFLOWS}{file}")
     final = re.fullmatch(FINAL_TAG, version) is not None
     need(
         final or re.fullmatch(COMMIT, version),

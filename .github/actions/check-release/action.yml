@@ -9,6 +9,9 @@ inputs:
   attestations-enabled:
     description: The variable ATTESTATIONS_ENABLED.
     default: ""
+  workflow:
+    description: The file of the calling workflow; empty is the image workflow.
+    default: ""
 outputs:
   identity:
     description: See scripts/image_release.py.
@@ -37,5 +40,6 @@ runs:
         REPOSITORY: ${{ github.repository }}
         WORKFLOW_REF: ${{ inputs.workflow-ref }}
         ATTESTATIONS_ENABLED: ${{ inputs.attestations-enabled }}
+        WORKFLOW_FILE: ${{ inputs.workflow }}
       run: |
         python3 "$OWN/scripts/image_release.py" trigger
