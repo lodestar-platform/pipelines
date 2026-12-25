@@ -16,23 +16,24 @@ read -ra targets <<<"${TARGETS:-}"
 
 say() { printf '%s\n' "$1" >>"${summary}"; }
 
-# runs TARGET: 0 when make would do something for it and doing it passed.
+# runs TARGET: 0 when make did something for it and that passed. There is no dry run first: `make -n` runs every
+# recipe line that names $(MAKE). The output goes to a file and is followed, so that a server a target leaves
+# behind holds no pipe of this step.
 runs() {
-  local plan
+  local pid rc=0
   [[ "$1" =~ ^[a-z][a-z0-9_.-]*$ ]] || {
     echo "::error::not a make target"
     return 1
   }
-  plan="$(LC_ALL=C make -n -- "$1" 2>&1)" || {
-    printf '%s\n' "${plan}"
-    echo "::error::make cannot run the target $1"
-    return 1
-  }
-  if grep -qE "^make(\[[0-9]+\])?: (Nothing to be done for '$1'|'$1' is up to date)" <<<"${plan}"; then
+  LC_MESSAGES=C LANGUAGE=C timeout -k 30 "${limit}" make -- "$1" >"${log}" 2>&1 &
+  pid=$!
+  tail -n +1 -s 0.2 -f --pid="${pid}" "${log}"
+  wait "${pid}" || rc=$?
+  ((rc == 0)) || return "${rc}"
+  if grep -qE "^make(\[[0-9]+\])?: (Nothing to be done for '$1'|'$1' is up to date)" "${log}"; then
     echo "::error::the target $1 has nothing to do: nothing was tested"
     return 1
   fi
-  timeout -k 30 "${limit}" make -- "$1"
 }
 
 ((${#targets[@]})) || {
@@ -40,6 +41,8 @@ runs() {
   exit 1
 }
 failed=""
+log="$(mktemp)"
+trap 'rm -f "${log}"' EXIT
 for target in "${targets[@]}"; do
   if [[ -n "${failed}" ]]; then
     say "- \`${target}\`: not run"

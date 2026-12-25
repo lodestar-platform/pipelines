@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -191,6 +192,8 @@ after: ; @echo ran after
 bad: ; @exit 3
 empty:
 slow: ; @sleep 20
+nested: ; @echo outer >>ran; $(MAKE) after
+server: ; @sleep 30 & echo started
 """
 
 
@@ -228,6 +231,21 @@ def test_a_target_that_runs_nothing_fails(tmp_path, target):
     (tmp_path / "folder").mkdir()
     code, out, _ = run_suites(tmp_path, target)
     assert code == 1, out
+
+
+def test_a_recipe_that_calls_make_runs_once(tmp_path):
+    # `make -n` runs such a line, so no dry run may come before the run.
+    code, out, _ = run_suites(tmp_path, "nested")
+    assert code == 0, out
+    assert (tmp_path / "ran").read_text() == "outer\n"
+    assert out.count("ran after") == 1
+
+
+def test_a_server_left_behind_does_not_hold_the_run(tmp_path):
+    started = time.monotonic()
+    code, out, _ = run_suites(tmp_path, "server")
+    assert code == 0 and "started" in out
+    assert time.monotonic() - started < 15
 
 
 def test_a_target_over_its_time_limit_fails(tmp_path):
