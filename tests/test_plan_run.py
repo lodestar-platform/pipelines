@@ -381,3 +381,10 @@ def test_a_folder_setting_cannot_switch_a_part_off(project, tmp_path, name, valu
     commit(project, ALL)
     done = run(project, tmp_path, event="push", code=2, **{name: value})
     assert name in done.stderr
+
+
+def test_a_project_without_any_part_keeps_the_gates_that_have_no_reason(project, tmp_path):
+    commit(project, {"project.yaml": "name: x\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert set(plan["parts"].values()) == {"absent"}
+    assert set(reasons(plan, "lint", "unit-tests").values()) == {""}
