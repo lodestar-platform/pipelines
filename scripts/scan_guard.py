@@ -11,10 +11,14 @@ Usage: scan_guard.py KIND [ARG...], in the project's checkout with its whole his
   config OUT        the scanners' configuration into OUT/config.yaml
   iac OUT           the same, the values of the IaC render (ci/scan-iac.yaml), and on a pull
                     request the base's tree in OUT/base, for a second scan
+  k8s OUT           the configuration, and on a pull request the base's render values and
+                    .kubescapeignore
   skips HEAD BASE   refuse a check that Checkov skipped in HEAD's records and not in BASE's
   sarif FILE OUT OUTCOME
                     copy a scanner's SARIF file to OUT, for code scanning, only when its scan was
-                    complete: a file without a run is one that was not (the output `complete`)
+                    complete; else (a file without a run) write the note `incomplete` beside OUT
+  upload FILE       the output `upload`: true for a file that GitHub takes; false with the note
+                    `incomplete` beside it, or where code scanning is not enabled
   verdict NAME REPORT CODE   end with a scanner script's verdict: green needs exit 0 and GREEN; for
                     a scan of REPORTED also findings of a scan that finished
 
@@ -23,7 +27,8 @@ branch, else from the default branch. A comment that skips a check is refused wh
 not have it (for Checkov an early message: `skips` judges what Checkov itself skipped). An input
 that the pull request removes is named. On other events the checkout is the base.
 
-Environment: EVENT_NAME, BASE_SHA, BASE_REF, DEFAULT_BRANCH; GITHUB_OUTPUT, GITHUB_STEP_SUMMARY.
+Environment: EVENT_NAME, BASE_SHA, BASE_REF, DEFAULT_BRANCH; GITHUB_OUTPUT, GITHUB_STEP_SUMMARY;
+for upload GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_TOKEN.
 Exit codes: 0 done, 1 refused, 2 misuse; `verdict` the scanner's, 3 for an exit 0 without GREEN.
 """
 
@@ -35,6 +40,9 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from collections import Counter
 from pathlib import Path
 
@@ -57,6 +65,12 @@ LOCKS += ("package-lock.json", "yarn.lock", "go.mod", "Cargo.lock")
 
 # Scans whose findings are only reported: ZAP says nothing about what is new.
 REPORTED = ("dast",)
+
+# GitHub's answer to a repository without code scanning (a private one without code security).
+NOT_ENABLED = re.compile(
+    r"(Advanced Security|Code Security) must be enabled for this repository"
+    r"|Code scanning is not enabled for this repository"
+)
 
 
 class Refused(Exception):
@@ -173,6 +187,30 @@ def refuse_new(base: str, pattern: str, spec: list[str]) -> None:
             "a pull request cannot add a comment that skips a check; merge it to the default "
             f"branch first: {', '.join(sorted({shown(name) for name, _ in new}))}"
         )
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The token goes to GitHub's API only."""
+
+    def redirect_request(self, *args):
+        return None
+
+
+def fetch(path: str, accept: str) -> object:
+    """GitHub's answer about this repository."""
+    base, repository = os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"]
+    headers = {"Accept": accept, "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"}
+    request = urllib.request.Request(f"{base}/repos/{repository}{path}", headers=headers)
+    for wait in (5, 15, None):
+        try:
+            with urllib.request.build_opener(NoRedirect).open(request, timeout=60) as answer:
+                return json.load(answer)
+        except (OSError, ValueError) as error:
+            # A refusal stays one; anything else may be over in a moment.
+            if wait is None or getattr(error, "code", 500) < 500:
+                raise
+            time.sleep(wait)
+    raise AssertionError
 
 
 def licences(_: list[str]) -> None:
@@ -326,10 +364,14 @@ def iac(args: list[str]) -> None:
     for name in sorted(old):
         if name.rpartition("/")[2] == "Chart.yaml" and name not in head:
             removed(name)
+    wanted = {n for n in set(head) | set(old) if n == VALUES or n.endswith(f"/{VALUES}")}
+    of_base(base, wanted, "the render takes the old one")
+
+
+def of_base(base: str, names: set[str], what: str) -> None:
+    """Put the base's content, or nothing, in the place of each file that the change writes."""
     root = Path.cwd().resolve()
-    for name in sorted(set(head) | set(old)):
-        if name != VALUES and not name.endswith(f"/{VALUES}"):
-            continue
+    for name in sorted(names):
         path, was = root / name, content(base, name)
         if content("HEAD", name) == was:
             continue
@@ -339,7 +381,19 @@ def iac(args: list[str]) -> None:
         path.unlink(missing_ok=True)
         if was is not None and path.parent.is_dir():
             path.write_bytes(was)
-        summary(f"`{shown(name)}` differs from the default branch: the render takes the old one")
+        summary(f"`{shown(name)}` differs from the default branch: {what}")
+
+
+def k8s(args: list[str]) -> None:
+    base = config(args)
+    head, old = files("HEAD"), files(base)
+    for name in sorted(old):
+        if name.rpartition("/")[2] == "Chart.yaml" and name not in head:
+            removed(name)
+    wanted = {n for n in set(head) | set(old) if n == VALUES or n.endswith(f"/{VALUES}")}
+    of_base(base, wanted, "the render takes the old one")
+    ignore = {".kubescapeignore"} & (set(head) | set(old))
+    of_base(base, ignore, "Kubescape takes the old one")
 
 
 def skipped(folder: Path) -> Counter:
@@ -376,27 +430,71 @@ def skips(args: list[str]) -> None:
         )
 
 
+def status_of(report: Path) -> tuple[str, str]:
+    """The status and the reason of a scanner script's report."""
+    try:
+        data = json.loads(report.read_text(encoding="utf-8"))
+        return str(data["status"]), str(data.get("reason", ""))
+    except (OSError, ValueError, KeyError, TypeError):
+        return "no report", ""
+
+
 def sarif(args: list[str]) -> None:
     source, target, outcome = Path(args[0]), Path(args[1]), args[2]
     runs = json.loads(source.read_text(encoding="utf-8"))["runs"] if source.is_file() else []
     if not isinstance(runs, list):
         raise Refused(f"{shown(source.name)}: `runs` is no list")
-    if not runs:
-        if outcome == "success":
-            raise Refused(f"the scan is green and left no findings file: {shown(source.name)}")
-        summary(f"{shown(source.name)}: no upload to code scanning: the scan was not complete")
-        return
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
-    output(complete="true")
+    if runs:
+        shutil.copyfile(source, target)
+        return
+    nothing = status_of(source.parent / "report.json")[0] == "SKIPPED"
+    if outcome == "success" and not nothing:
+        raise Refused(f"the scan is green and left no findings file: {shown(source.name)}")
+    (target.parent / "incomplete").write_text("", encoding="utf-8")
+    summary(f"{shown(source.name)}: no upload to code scanning: the scan was not complete")
+
+
+def code_scanning() -> bool:
+    """Whether GitHub takes findings. Only its own answer that it does not leaves an upload out."""
+    try:
+        fetch("/code-scanning/alerts?per_page=1", "application/vnd.github+json")
+    except urllib.error.HTTPError as error:
+        try:
+            message = str(json.load(error)["message"])
+        except (ValueError, KeyError, TypeError):
+            message = ""
+        if error.code == 404 and message == "no analysis found":
+            return True
+        if error.code == 403 and NOT_ENABLED.search(message):
+            return False
+        raise Refused(f"code scanning answered {error.code}: {shown(message)}") from error
+    return True
+
+
+def upload(args: list[str]) -> None:
+    file = Path(args[0])
+    if not file.is_file():
+        if not (file.parent / "incomplete").is_file():
+            raise Refused(f"the scan left no findings file: {shown(file.name)}")
+        summary(f"{shown(file.name)}: no upload to code scanning, there is no complete scan")
+        output(upload="false")
+        return
+    enabled = code_scanning()
+    if not enabled:
+        line = "code scanning is not enabled for this repository: the findings stay in the artifact"
+        print(f"::warning title={shown(file.name)}::{line}")
+        summary(f"{shown(file.name)}: {line}")
+    output(upload=str(enabled).lower())
 
 
 def verdict(args: list[str]) -> int:
     name, report, code = args[0], Path(args[1]), int(args[2])
-    try:
-        status = str(json.loads(report.read_text(encoding="utf-8"))["status"])
-    except (OSError, ValueError, KeyError, TypeError):
-        status = "no report"
+    status, reason = status_of(report)
+    # A project with neither chart nor manifests has nothing for Kubescape: that gate part is off.
+    if name == "kubescape" and status == "SKIPPED" and code == 3:
+        summary(f"kubescape: off: {shown(reason)}")
+        return 0
     if name in REPORTED and status == "RED" and code in (0, 1):
         line = "findings, which are only reported; the artifact holds them"
         print(f"::warning title={shown(name)}::{line}")
@@ -418,8 +516,10 @@ KINDS = {
     "pins": (pins, 0),
     "config": (config, 1),
     "iac": (iac, 1),
+    "k8s": (k8s, 1),
     "skips": (skips, 2),
     "sarif": (sarif, 3),
+    "upload": (upload, 1),
     "verdict": (verdict, 3),
 }
 

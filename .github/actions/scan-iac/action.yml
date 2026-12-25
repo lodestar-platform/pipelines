@@ -2,10 +2,6 @@ name: Scan the infrastructure code
 description: >-
     Checkov over the project's Terraform, CloudFormation, Kubernetes files and rendered Helm charts
     (infra/security/local/scan-iac.sh of this repository). Exceptions and the render's values are the base's.
-outputs:
-  sarif:
-    description: true when the scan was complete and its findings are in the artifact sarif-checkov.
-    value: ${{ steps.sarif.outputs.complete }}
 runs:
   using: composite
   steps:
@@ -55,11 +51,11 @@ runs:
         OUTCOME: ${{ steps.scan.outcome }}
       run: |
         python3 "$OWN/scripts/scan_guard.py" sarif "$RUNNER_TEMP/scan/iac/iac.sarif" "$RUNNER_TEMP/sarif/checkov.sarif" "$OUTCOME"
-    - if: ${{ !cancelled() && steps.sarif.outputs.complete == 'true' }}
+    - if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: sarif-checkov
-        path: ${{ runner.temp }}/sarif/checkov.sarif
+        path: ${{ runner.temp }}/sarif/
         if-no-files-found: error
     - if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

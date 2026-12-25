@@ -1,0 +1,58 @@
+name: Scan the Kubernetes files
+description: >-
+    Kubescape over the project's manifests and rendered Helm charts (infra/security/local/scan-k8s.sh of this
+    repository). Exceptions, the render's values and .kubescapeignore are the base's. Without a chart or a manifest
+    there is nothing to scan, and the summary says so.
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned helm, Kubescape and its frameworks
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only helm yq jq
+        bash "$OWN/scripts/tools.sh" kubescape
+        version="$("$OWN/.tools/bin/yq" -r '.tools.kubescape' "$OWN/infra/security/config.yaml")"
+        bash "$OWN/infra/security/tools-install.sh" kubescape "$version" "$RUNNER_TEMP/scanner-bin"
+    - name: The configuration of the base
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        python3 "$OWN/scripts/scan_guard.py" k8s "$RUNNER_TEMP/scan-config"
+    - id: scan
+      name: Kubescape
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        code=0
+        PATH="$PATH:$RUNNER_TEMP/scanner-bin" PROJECT_ROOT=. CONFIG_FILE="$RUNNER_TEMP/scan-config/config.yaml" \
+          bash "$OWN/infra/security/run.sh" scan-k8s.sh "$RUNNER_TEMP/scan" || code=$?
+        python3 "$OWN/scripts/scan_guard.py" verdict kubescape "$RUNNER_TEMP/scan/k8s/report.json" "$code"
+    - id: sarif
+      name: Keep the findings of a complete scan
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTCOME: ${{ steps.scan.outcome }}
+      run: |
+        python3 "$OWN/scripts/scan_guard.py" sarif "$RUNNER_TEMP/scan/k8s/k8s.sarif" "$RUNNER_TEMP/sarif/kubescape.sarif" "$OUTCOME"
+    - if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: sarif-kubescape
+        path: ${{ runner.temp }}/sarif/
+        if-no-files-found: error
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: kubescape
+        path: ${{ runner.temp }}/scan/
+        retention-days: 90

@@ -33,7 +33,7 @@ The floor gates are required wherever they run, in every profile. No profile, ov
 | `vulnerability` |  | The vulnerability gate on the images (grype). |
 | `licences` |  | Licence check (grant). |
 | `dast` |  | DAST (ZAP baseline). |
-| `advisory-scanners` |  | pip-audit, osv-scanner and guarddog. |
+| `advisory-scanners` |  | pip-audit, osv-scanner, guarddog and kubescape. |
 | `docs` |  | Doc links, docs shell lint and the docs site. |
 | `scorecard` |  | OpenSSF Scorecard. |
 | `pr-title` |  | The pull request title is a Conventional Commit. |
@@ -345,7 +345,7 @@ reader of the change sees them.
 `reusable-security.yml` runs whatever changed, one job for each scanner, without any code of the project. Each has
 `contents: read` and nothing more, but for the CodeQL scan, which also has `security-events: read`, and the upload jobs,
 which alone have `security-events: write`. A gate's verdict is its scanner's own result. The findings of CodeQL, pip-audit,
-OSV-Scanner and Checkov go to code scanning ([below](#findings-in-code-scanning)); every scanner leaves artifacts.
+OSV-Scanner, Checkov and Kubescape go to code scanning ([below](#findings-in-code-scanning)); every scanner leaves artifacts.
 
 | Gate | What runs | Green means |
 |---|---|---|
@@ -356,7 +356,7 @@ OSV-Scanner and Checkov go to code scanning ([below](#findings-in-code-scanning)
 | `iac-scan` | Checkov (`scan-iac.sh`) over the files and rendered charts, the bootstrap chart among them; on a pull request over the base too | report `GREEN` and exit 0, and no skipped check that the base does not have |
 | `sast` | CodeQL, `security-extended`, without a build, for Python and for JavaScript and TypeScript | every language of the project was scanned to the end, and in `production` nothing new is high or critical ([below](#codeql)) |
 | `scorecard` | OpenSSF Scorecard, on the default branch only | a readable result, and in `production` the limits ([below](#scorecard)) |
-| `advisory-scanners` | pip-audit (from every tracked `uv.lock`), OSV-Scanner, GuardDog | each audited everything; exit 1, 2, 3 and 127 all fail the job |
+| `advisory-scanners` | pip-audit (from every tracked `uv.lock`), OSV-Scanner, GuardDog, Kubescape (`scan-k8s.sh`) over the manifests and the charts as they render with their `ci/scan-iac.yaml` | each read everything and found nothing; exit 1, 2, 3 and 127 all fail the job, but Kubescape is off, and green, without a chart or a manifest |
 
 No variable switches a scan off: `CODE_SECURITY` of today's workflows is not read. The dependency graph is free on
 public repositories; a private one needs the paid feature, or the floor gate fails.
@@ -378,6 +378,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `.checkov.yaml`, `.checkov.yml` at the top | refused |
 | `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused; a plain new comment is refused before the scan |
 | `<chart>/ci/scan-iac.yaml` (the render's values) | the base's |
+| `.kubescapeignore` | the base's; a change is named |
 | `infra/security/config.yaml` (exceptions of Checkov and OSV) | the base's, printed |
 | `infra/security/grant.yaml`, `.github/dependency-review-exceptions.txt` | the base's, printed |
 | `osv-scanner.toml` | refused |
@@ -405,18 +406,21 @@ What these scans do not see:
 - A workspace member named with `**` is not recognised: its manifest fails as one without a lock.
 - `.github/allowed-actions.txt` is the pull request's own: it mirrors the repository's setting, which GitHub enforces.
 - The dependency review blocks in the `runtime` scope only, the action's default, as today (decided).
-- Kubescape stays with the template for now.
+- Kubescape puts a finding of a rendered chart on its template at line 1, one for each control; the report in the
+  artifact has each resource.
 
 `sbom`, `vulnerability`, `licences` and `signed-images` come with the build on the default branch.
 
 ### Findings in code scanning
 
-pip-audit, OSV-Scanner and Checkov upload as CodeQL does: in a job of their own, the only one that may write, with the
-category `pip-audit`, `osv-scanner` or `checkov`, the ones of today's `security.yml`, so open alerts carry over. The
-upload runs after findings too, and only for a complete scan: an upload from a part of the project would close the alerts
-of the rest. Then the summary says that nothing was uploaded, and the scan's own job is already red. A complete scan
-whose file is missing, and an upload that fails, fail the gate. A pull request from a fork uploads nothing. A private
-repository needs GitHub's paid code security for this, as for CodeQL. GuardDog uploads nothing.
+pip-audit, OSV-Scanner, Checkov, Kubescape and CodeQL upload in jobs of their own, the only ones that may write, through
+one action (`upload-findings`). The categories of the first four (`pip-audit`, `osv-scanner`, `checkov`, `kubescape`)
+are the ones of today's `security.yml`, so open alerts carry over. The upload runs after findings too, and only for a
+complete scan: an upload from a part of the project would close the alerts of the rest. The scan job leaves the findings
+file, or a note that there is no complete scan; with neither, the upload fails. A pull request from a fork uploads
+nothing. Where GitHub answers that code scanning is not enabled (a private repository without code security), the upload
+job warns and passes, and the scan's own result still counts. Every other answer and every failed upload fails the gate.
+GuardDog uploads nothing.
 
 ### CodeQL
 
@@ -461,9 +465,8 @@ or that has such a note (it does not parse), is **red when the pull request chan
 CodeQL leaves out in every project, for JavaScript and TypeScript: `node_modules/`, `*.min.js` and `*-min.js`. The summary
 names them.
 
-The upload runs after a red verdict too. When it fails, the gate fails. A pull request from a fork uploads nothing (it has
-no right to write), and the summary says so; the verdict is the same. A private repository needs GitHub's paid code
-security: without it the scan or the upload fails, and so does the gate. No variable switches it off.
+The upload runs after a red verdict too, as [above](#findings-in-code-scanning): when it fails, the gate fails; without
+code scanning it is left out with a warning. No variable switches it off.
 
 Limits:
 

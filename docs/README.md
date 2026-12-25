@@ -22,7 +22,7 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
 | `scripts/scan_guard.py`, `scripts/secret_scan.py`, `scripts/pip_audit.py`, `scripts/sast.py`, `scripts/scorecard.py` | what the security scans read of a project, two of the scans, and the verdicts on CodeQL and Scorecard ([gates.md](gates.md#the-security-scans)) |
 | `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
-| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `plan-codeql`, `clear-codeql-settings`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides` | their steps, so that scripts and pins come from the called commit |
+| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `scan-k8s`, `upload-findings`, `plan-codeql`, `clear-codeql-settings`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides` | their steps, so that scripts and pins come from the called commit |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
 
@@ -106,6 +106,8 @@ manifest_folders: [tools/report, "."]
 ```
 
 A project that adopts the shared CI merges this list before it makes `ci / CI OK` required.
+
+A `.github/dependabot.yml` without a `cooldown` turns the workflow check red (zizmor, `dependabot-cooldown`): add one.
 
 `CI OK` fails for every gate of the plan that no called workflow runs yet: `sbom`, `vulnerability`,
 `licences`, `signed-images` and `ai-review` have none. Every floor gate of a pull request has one.
@@ -408,7 +410,7 @@ PROJECT_ROOT=../service bash infra/security/run.sh sbom-generate.sh -q
 | `verify-image-digest.sh` | an image reference has the digest captured at build | none |
 | `scan-osv.sh` | known vulnerabilities and malicious packages in the lockfiles | osv-scanner, jq |
 | `scan-iac.sh` | misconfigurations in Terraform, CloudFormation, Kubernetes files and rendered Helm charts | checkov, helm, jq, python3 |
-| `scan-k8s.sh` | manifests and charts against the NSA-CISA and MITRE frameworks, without a network | kubescape and its framework files, jq, python3, yq |
+| `scan-k8s.sh` | manifests and charts (rendered as `scan-iac.sh` renders them, with `ci/scan-iac.yaml`) against the NSA-CISA and MITRE frameworks, without a network | kubescape and its framework files, helm (with a chart), jq, python3, yq |
 | `scan-malware-heuristic.sh` | direct dependencies whose name imitates a known package | guarddog, git, jq, python3, yq |
 | `scan-dast.sh` | the OWASP ZAP baseline against a running app | Docker, curl, jq |
 

@@ -1,8 +1,11 @@
 """What the security scans read of a project: from the base where a pull request could use it."""
 
+import contextlib
 import json
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -482,12 +485,146 @@ def test_only_the_findings_of_a_complete_scan_are_kept_for_code_scanning(
         source.write_text(text)
     done = guard(repo, repo.main(), "sarif", str(source), str(kept), outcome)
     assert done.returncode == code, done.said
-    assert done.outputs == ({"complete": "true"} if complete else {})
+    assert done.outputs == {}
     assert kept.exists() is complete
+    # The upload job decides on the files: the findings, or the note that there is no complete scan.
+    assert (kept.parent / "incomplete").exists() is (not complete and code == 0)
     if complete:
         assert kept.read_text() == text
     elif not code:
         assert "no upload" in done.summary
+
+
+def test_a_scan_with_nothing_to_check_leaves_no_upload_and_passes(repo, tmp_path):
+    repo.commit()
+    (tmp_path / "in.sarif").write_text(NO_RUNS)
+    (tmp_path / "report.json").write_text('{"status": "SKIPPED"}')
+    args = str(tmp_path / "in.sarif"), str(tmp_path / "keep/x.sarif"), "success"
+    done = guard(repo, repo.main(), "sarif", *args)
+    assert done.returncode == 0, done.said
+    assert (tmp_path / "keep/incomplete").exists()
+
+
+@pytest.mark.parametrize(("name", "expected"), [("kubescape", 0), ("osv-scanner", 3)])
+def test_only_kubescape_is_off_when_there_is_nothing_to_check(repo, tmp_path, name, expected):
+    repo.commit()
+    report = tmp_path / "report.json"
+    report.write_text('{"status": "SKIPPED", "reason": "no K8s/Helm manifests found"}')
+    done = guard(repo, repo.main(), "verdict", name, str(report), "3")
+    assert done.returncode == expected, done.said
+    assert ("no K8s/Helm manifests found" in done.summary) is (expected == 0)
+
+
+def test_kubescape_s_render_values_and_ignore_file_are_the_base_s(repo):
+    base = repo.commit(
+        {
+            "c/Chart.yaml": "name: c\n",
+            "c/ci/scan-iac.yaml": "a: base\n",
+            ".kubescapeignore": "old/\n",
+            CONFIG: "exceptions: {}\n",
+        }
+    )
+    repo.commit({"c/ci/scan-iac.yaml": "a: head\n", ".kubescapeignore": "c/\n"})
+    done = guard(repo, repo.pull_request(base), "k8s", work(repo))
+    assert done.returncode == 0, done.said
+    assert (repo.path / "c/ci/scan-iac.yaml").read_text() == "a: base\n"
+    assert (repo.path / ".kubescapeignore").read_text() == "old/\n"
+    assert (Path(work(repo)) / "config.yaml").read_text() == "exceptions: {}\n"
+    assert "kubescapeignore" in done.summary
+
+
+def test_an_ignore_file_that_only_the_pull_request_has_is_removed(repo):
+    base = repo.commit({"c/Chart.yaml": "name: c\n"})
+    repo.commit({".kubescapeignore": "c/\n", "c/Chart.yaml": None})
+    done = guard(repo, repo.pull_request(base), "k8s", work(repo))
+    assert done.returncode == 0, done.said
+    assert not (repo.path / ".kubescapeignore").exists()
+    assert "c/Chart.yaml" in done.summary
+
+
+NOT_ENABLED = [
+    "Advanced Security must be enabled for this repository to use code scanning.",
+    "Code Security must be enabled for this repository to use code scanning.",
+    "Code scanning is not enabled for this repository. Please enable code scanning in the "
+    "repository settings.",
+]
+
+
+@contextlib.contextmanager
+def github(code: int, body: str, asked: list):
+    class Answer(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path, self.headers["Authorization"]))
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield {
+            "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}",
+            "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_TOKEN": "t",
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def upload(repo: Repo, tmp_path: Path, code: int, body: str, file: str | None = "x.sarif"):
+    repo.commit()
+    if file:
+        (tmp_path / file).write_text(RUNS)
+    asked: list = []
+    with github(code, body, asked) as env:
+        done = guard(repo, {**repo.main(), **env}, "upload", str(tmp_path / "x.sarif"))
+    return done, asked
+
+
+@pytest.mark.parametrize(("code", "body"), [(200, "[]"), (404, '{"message": "no analysis found"}')])
+def test_findings_are_uploaded_where_github_has_code_scanning(repo, tmp_path, code, body):
+    done, asked = upload(repo, tmp_path, code, body)
+    assert done.returncode == 0, done.said
+    assert done.outputs == {"upload": "true"}
+    assert asked == [("/repos/o/r/code-scanning/alerts?per_page=1", "Bearer t")]
+
+
+@pytest.mark.parametrize("message", NOT_ENABLED)
+def test_without_code_scanning_the_upload_is_left_out_with_one_warning(repo, tmp_path, message):
+    done, _ = upload(repo, tmp_path, 403, json.dumps({"message": message}))
+    assert done.returncode == 0, done.said
+    assert done.outputs == {"upload": "false"}
+    assert done.stdout.count("::warning") == 1 and "not enabled" in done.summary
+
+
+@pytest.mark.parametrize(
+    ("code", "body"),
+    [
+        (403, '{"message": "Resource not accessible by integration"}'),
+        (403, "<html>"),
+        (404, '{"message": "Not Found"}'),
+        (401, '{"message": "Bad credentials"}'),
+    ],
+)
+def test_any_other_answer_of_github_is_red(repo, tmp_path, code, body):
+    done, _ = upload(repo, tmp_path, code, body)
+    assert done.returncode == 1 and done.outputs == {}, done.said
+
+
+def test_an_incomplete_scan_is_not_uploaded_and_github_is_not_asked(repo, tmp_path):
+    done, asked = upload(repo, tmp_path, 200, "[]", "incomplete")
+    assert done.returncode == 0, done.said
+    assert done.outputs == {"upload": "false"} and asked == []
+    assert "no complete scan" in done.summary
+
+
+def test_findings_that_are_missing_without_a_reason_are_red(repo, tmp_path):
+    done, _ = upload(repo, tmp_path, 200, "[]", None)
+    assert done.returncode == 1 and done.outputs == {}, done.said
 
 
 PYPROJECT = '[project]\nname = "p"\nversion = "1"\nrequires-python = ">=3.12"\ndependencies = []\n'

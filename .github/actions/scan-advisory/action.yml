@@ -6,10 +6,6 @@ inputs:
   scanner:
     description: pip-audit, osv-scanner or guarddog.
     required: true
-outputs:
-  sarif:
-    description: true when the scan was complete and its findings are in the artifact sarif-<scanner>.
-    value: ${{ steps.sarif.outputs.complete }}
 runs:
   using: composite
   steps:
@@ -96,11 +92,11 @@ runs:
           *) exit 2 ;;
         esac
         python3 "$OWN/scripts/scan_guard.py" sarif "$RUNNER_TEMP/scan/$file" "$RUNNER_TEMP/sarif/$SCANNER.sarif" "$OUTCOME"
-    - if: ${{ !cancelled() && steps.sarif.outputs.complete == 'true' }}
+    - if: ${{ !cancelled() && inputs.scanner != 'guarddog' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: sarif-${{ inputs.scanner }}
-        path: ${{ runner.temp }}/sarif/${{ inputs.scanner }}.sarif
+        path: ${{ runner.temp }}/sarif/
         if-no-files-found: error
     # Each step above has a condition: an action in which none ran must not pass.
     - name: A verdict for this scanner
