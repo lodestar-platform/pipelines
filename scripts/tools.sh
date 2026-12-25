@@ -117,7 +117,8 @@ pin() { # name platform column
 download() {
   local got
   TMP="${TMP:-$(mktemp -d)}"
-  curl -fsSL --retry 3 --retry-connrefused --connect-timeout 15 --max-time 300 \
+  # Eight tries over about two minutes: the file server of GitHub answers 503 for a minute at times.
+  curl -fsSL --retry 7 --retry-connrefused --connect-timeout 15 --max-time 300 \
     --proto "${TOOLS_PROTO:-=https}" --proto-redir =https -o "${TMP}/$3" "$1"
   got="$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "${TMP}/$3"; else shasum -a 256 "${TMP}/$3"; fi)"
   [[ "${got%% *}" == "$2" ]] || die "$3: checksum mismatch: expected $2, got ${got%% *}; refusing to install"
