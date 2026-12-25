@@ -94,7 +94,7 @@ profile: production
 ```
 
 Without the line, the profile is `standard`. The planner reads only `profile`. It accepts the keys `name`,
-`frontends`, `dockerfiles` and `docs_site` and refuses any other key.
+`frontends`, `dockerfiles`, `docs_site` and `manifest_folders` and refuses any other key.
 
 ## Write an override
 
@@ -179,6 +179,40 @@ reasons for each gate (`not_applicable`); any other pair is refused. `paths-unch
 shown as code. `gate_planner.py expiring --overrides FILE --today DATE [--days 14]` lists the overrides that
 end within the days or have ended.
 
+## Parts
+
+The planning job says for each part of a project whether it is `run`, `unchanged`, `absent` or `removed` (`parts` in
+the plan; `parts.site` says the same of the docs site's folder). The table of which gate belongs to which part is
+`scripts/parts.py`.
+
+| Part | In a project when | Gates |
+|---|---|---|
+| `backend` | `src`, `pyproject.toml`, `uv.lock` or `alembic.ini` is there | `lint`, `migration-lint`, `unit-tests`, `integration-tests`, `api-compatibility` |
+| `frontend` | its folder is there | `lint`, `unit-tests`, `api-compatibility`, `accessibility`, `lighthouse` |
+| `frontend-astro` | its folder is there | `lint`, `unit-tests`, `accessibility`, `lighthouse` |
+| `docs` | the docs site's folder or a tracked Markdown file is there | `docs` |
+
+- `absent`: neither the pull request nor its base has it.
+- `unchanged`: only on a pull request to the default branch, when the base's filter file answers false for the part's
+  name (`frontend_astro` for `frontend-astro`) **and** git shows no change there: the part's folder; for the backend its
+  four marks, `alembic` and `tests`; for `docs` the site's folder, every `.md` file, `lychee.toml` and `Makefile`.
+- `removed`: the pull request deletes the whole part, and the run's summary says so in bold. Only when all of this
+  holds: the base has it; nothing is at its path any more, no file, link or submodule (for the backend all four marks);
+  the folder setting of the callers is the same in base and pull request; `project.yaml` no longer declares it; another
+  part with code stays. Else the part runs, and fails on what is missing. In such a pull request no part is `unchanged`.
+- Another `pyproject.toml` or `package.json` than the parts' own, or a submodule, stops the plan
+  ([README.md](README.md)), and so does a folder that `frontends` or `docs_site` of `project.yaml` declares and that is
+  nowhere. A part moved to another place is therefore found, not taken for removed, unless a listed folder holds it.
+- A gate is switched off only when every part that holds it is unchanged, absent or removed: `paths-unchanged` if one
+  is unchanged, else `no-frontend`, `no-backend` or `no-docs` where the policy allows it. Without a backend,
+  `api-compatibility` is `no-backend` and `migration-lint` is `no-database`. `lint` and `unit-tests` have no such reason:
+  in a project without any part they stay required and fail.
+- A call of `reusable-ci.yml` runs when a part of one of its gates is `run`. The frontend's call also runs for a change
+  of the backend alone (the OpenAPI drift check) or of the static frontend alone (the guards); its other jobs are then
+  skipped.
+- The `docs` gate checks the Markdown's links and the guides' shell blocks. With a docs site it also builds and checks
+  the site.
+
 ## The final check
 
 ```bash
@@ -193,10 +227,13 @@ JSON object with each of its gates and the real result of that gate's jobs (`suc
 - `needs` and the job map name the same jobs;
 - every gate in the map is in the plan, the plan holds every gate, and every gate that is not `off` has a job;
 - a call ended in `success` and reports each of its gates and no other;
-- a required gate reports `success`, and a gate reports `skipped` only when the plan has it `off`;
+- a required gate reports `success`, and a gate reports `skipped` only when the plan has it `off`, or every part that
+  starts it in that call is `unchanged`, `absent` or `removed`;
+- a required gate is started by at least one part that runs;
 - every floor gate that runs in the plan's context is `required` (only `signed-images` may be off, for
   `no-images`);
-- a skipped call has only gates that are `off`;
+- a skipped call has only gates that are `off` or that no running part starts there; a part that is `run`, unknown or
+  missing from the plan runs;
 - a job without gates ended in `success`.
 
 An advisory or off gate that reports `failure` or `cancelled` is a warning. Everything else fails. Exit 1 on a

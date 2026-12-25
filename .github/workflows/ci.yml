@@ -77,6 +77,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Every hashed lock still resolves (nothing is installed): no other step would see a version that another
+      # row of its lock does not allow.
+      - name: Resolve every Python lock
+        run: |
+          scripts/tools.sh only uv
+          scripts/locks-check.sh
       # A pull request to main checks the rows it changes. A push, and a pull request to another branch, checks every
       # row: a pull request can be moved to main later and keep this result. The read-only job token only lifts the GitHub API
       # rate limit; it goes to api.github.com only.

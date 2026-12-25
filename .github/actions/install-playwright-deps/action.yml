@@ -1,0 +1,16 @@
+name: Install the Playwright system dependencies
+description: >-
+  The system packages of the project's Chromium (scripts/ci/playwright-deps.sh). Give the step a timeout.
+inputs:
+  directory:
+    description: The folder whose Playwright is installed.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install the Playwright system deps
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/ci/playwright-deps.sh"

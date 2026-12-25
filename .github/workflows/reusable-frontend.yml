@@ -1,0 +1,488 @@
+# The frontend's gates (lint, unit-tests, api-compatibility, accessibility, lighthouse) for the project that calls
+# it. The project's commands are its package scripts and make targets; its packages come through setup-node. Install
+# scripts run in the checkout: no secret, a read-only token that no step keeps (docs/gates.md).
+name: Frontend
+
+on:
+  workflow_call:
+    inputs:
+      required-lint:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      required-unit-tests:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      required-api-compatibility:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      required-accessibility:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      required-lighthouse:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      frontend-changed:
+        description: Whether the frontend has to be checked. The OpenAPI drift check runs either way.
+        type: boolean
+        default: true
+      directory:
+        description: The folder of the frontend.
+        type: string
+        default: frontend-nextjs
+      backend-present:
+        description: Whether the project has a backend; without one there is no drift check.
+        type: boolean
+        default: true
+      astro-directory:
+        description: The static frontend's folder; the drift check covers it when it is there.
+        type: string
+        default: frontend-astro
+      python-version:
+        description: The Python of the drift check and the guards.
+        type: string
+        default: "3.13"
+    outputs:
+      report:
+        description: One result for each gate, as JSON.
+        value: ${{ jobs.report.outputs.report }}
+
+permissions: {}
+
+jobs:
+  settings:
+    name: Settings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      directory: ${{ steps.settings.outputs.directory }}
+      present: ${{ steps.settings.outputs.present }}
+      astro-directory: ${{ steps.settings.outputs.astro-directory }}
+      astro-present: ${{ steps.settings.outputs.astro-present }}
+      python-version: ${{ steps.settings.outputs.python-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: settings
+        uses: $/.github/actions/check-frontend-settings
+        with:
+          directory: ${{ inputs.directory }}
+          changed: ${{ inputs.frontend-changed }}
+          astro-directory: ${{ inputs.astro-directory }}
+          python-version: ${{ inputs.python-version }}
+
+  eslint:
+    name: ESLint
+    needs: [settings]
+    if: inputs.frontend-changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: ${{ !inputs.required-lint }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      # The script runs eslint with --max-warnings=0.
+      - name: ESLint
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run lint
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  prettier:
+    name: Prettier
+    needs: [settings]
+    if: inputs.frontend-changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: ${{ !inputs.required-lint }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Prettier
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run format-check
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  type-check:
+    name: Type check
+    needs: [settings]
+    if: inputs.frontend-changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: ${{ !inputs.required-lint }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Type check
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run typecheck
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # Needs both toolchains: the backend dumps the schema, the frontend regenerates the types.
+  openapi-drift:
+    name: OpenAPI drift
+    needs: [settings]
+    if: inputs.backend-present
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-api-compatibility }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/setup-python
+        with:
+          python-version: ${{ needs.settings.outputs.python-version }}
+      - uses: $/.github/actions/setup-node
+        if: needs.settings.outputs.present == 'true'
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - uses: $/.github/actions/setup-node
+        if: needs.settings.outputs.astro-present == 'true'
+        with:
+          directory: ${{ needs.settings.outputs.astro-directory }}
+      - name: OpenAPI drift
+        run: make openapi-drift-check
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # The project's own guards of its frontends (package manager settings, the task interface). Also on a change of
+  # the static frontend or of the backend alone.
+  guards:
+    name: Frontend guards
+    needs: [settings]
+    if: needs.settings.outputs.present == 'true' || needs.settings.outputs.astro-present == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-lint }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/setup-python
+        if: inputs.backend-present
+        with:
+          python-version: ${{ needs.settings.outputs.python-version }}
+      - uses: $/.github/actions/setup-node
+        if: needs.settings.outputs.present == 'true'
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - uses: $/.github/actions/setup-node
+        if: needs.settings.outputs.astro-present == 'true'
+        with:
+          directory: ${{ needs.settings.outputs.astro-directory }}
+      - name: Frontend guards
+        run: make ci-frontend-guards
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # Build runs before the unit tests.
+  build:
+    name: Build
+    needs: [settings, eslint, prettier, type-check]
+    if: inputs.frontend-changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-unit-tests }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Next.js build
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run build
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # The coverage gates live in the vitest config. The whole suite then runs once with coverage.
+  unit:
+    name: Unit tests
+    needs: [settings, build]
+    if: inputs.frontend-changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-unit-tests }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Unit tests
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run test:unit
+      - name: Upload the test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-unit-reports
+          path: |
+            ${{ needs.settings.outputs.directory }}/test-results/junit.xml
+          retention-days: 7
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  integration:
+    name: Integration tests and coverage
+    needs: [settings, unit]
+    if: inputs.frontend-changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-unit-tests }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Whole suite with the coverage gate
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run test:coverage
+      - name: Upload the test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-integration-reports
+          path: |
+            ${{ needs.settings.outputs.directory }}/test-results/junit-coverage.xml
+            ${{ needs.settings.outputs.directory }}/coverage/
+          retention-days: 7
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # Lists the Playwright tests only, which checks the config and discovery with no browser.
+  playwright-list:
+    name: Playwright config
+    needs: [settings, integration]
+    if: inputs.frontend-changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: ${{ !inputs.required-unit-tests }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Playwright test discovery
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm exec playwright test --list
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # axe scans the built app through Playwright's webServer; the spec answers the API itself.
+  a11y:
+    name: Accessibility (axe)
+    needs: [settings, build]
+    if: inputs.frontend-changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: ${{ !inputs.required-accessibility }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Next.js build
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run build
+      # The version comes from the lockfile because pnpm exec runs the locally installed Playwright.
+      - uses: $/.github/actions/install-playwright-deps
+        timeout-minutes: 22
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - uses: $/.github/actions/download-chromium
+        timeout-minutes: 5
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: axe accessibility scan
+        timeout-minutes: 15
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run test:a11y
+      - name: Upload the test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-a11y-reports
+          path: |
+            ${{ needs.settings.outputs.directory }}/test-results
+            ${{ needs.settings.outputs.directory }}/playwright-report
+          retention-days: 7
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  lighthouse:
+    name: Lighthouse CI
+    needs: [settings, build]
+    if: inputs.frontend-changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: ${{ !inputs.required-lighthouse }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Note the advisory job
+        if: ${{ !inputs.required-lighthouse }}
+        run: echo 'Lighthouse CI is advisory, so budget findings are warnings and do not block the merge.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Next.js build
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run build
+      # The version comes from the lockfile because pnpm exec runs the locally installed Playwright.
+      - uses: $/.github/actions/install-playwright-deps
+        timeout-minutes: 22
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - uses: $/.github/actions/download-chromium
+        timeout-minutes: 5
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      # Lighthouse drives the Playwright Chromium (CHROME_PATH), so there is no second browser download.
+      - name: Collect the Lighthouse runs
+        timeout-minutes: 20
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: |
+          CHROME_PATH="$(node -p "require('@playwright/test').chromium.executablePath()")"
+          export CHROME_PATH
+          pnpm exec lhci collect --config=lighthouserc.json
+      # A budget miss fails a required gate; in an advisory one it is a warning. Anything else is a tool error.
+      - uses: $/.github/actions/check-lighthouse-budgets
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+          artifact: lighthouse-reports
+          required: ${{ inputs.required-lighthouse }}
+      - name: Upload the Lighthouse reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lighthouse-reports
+          path: |
+            ${{ needs.settings.outputs.directory }}/.lighthouseci
+          include-hidden-files: true # the directory name starts with a dot
+          retention-days: 7
+      - name: Warn that the job failed on a tool error
+        if: failure() && !inputs.required-lighthouse
+        run: |
+          echo '::warning title=Lighthouse (advisory)::Lighthouse CI hit a tool error (build, browser, collect or the budget check), so no budgets were checked. This job is advisory and does not block the merge.'
+          echo 'Lighthouse CI FAILED on a tool error (not blocking).' >> "$GITHUB_STEP_SUMMARY"
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # One result for each gate: the caller's final check reads this, not the result of the call.
+  report:
+    name: Gate report
+    needs: [settings, eslint, prettier, type-check, openapi-drift, guards, build, unit, integration, playwright-list, a11y, lighthouse]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - id: report
+        uses: $/.github/actions/report-gates
+        with:
+          needs: ${{ toJSON(needs) }}
+          gates: >-
+            ${{ inputs.frontend-changed && '{"lint": ["settings", "eslint", "prettier", "type-check", "guards"], "unit-tests": ["settings", "build", "unit", "integration", "playwright-list"], "api-compatibility": ["settings", "openapi-drift"], "accessibility": ["settings", "a11y"], "lighthouse": ["settings", "lighthouse"]}'
+            || '{"lint": ["settings", "guards"], "unit-tests": ["settings", "build", "unit", "integration", "playwright-list"], "api-compatibility": ["settings", "openapi-drift"], "accessibility": ["settings", "a11y"], "lighthouse": ["settings", "lighthouse"]}' }}

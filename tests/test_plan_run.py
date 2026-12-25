@@ -61,7 +61,17 @@ def project(tmp_path):
     return repo
 
 
-def run(repo, tmp_path, event="pull_request", base="", ref="main", code=0, merged="false", at=None):
+def run(
+    repo,
+    tmp_path,
+    event="pull_request",
+    base="",
+    ref="main",
+    code=0,
+    merged="false",
+    at=None,
+    **more,
+):
     out, summary = tmp_path / "out", tmp_path / "summary"
     out.write_text("")
     env = {
@@ -74,6 +84,7 @@ def run(repo, tmp_path, event="pull_request", base="", ref="main", code=0, merge
         "DEFAULT_BRANCH": "main",
         "GITHUB_OUTPUT": str(out),
         "GITHUB_STEP_SUMMARY": str(summary),
+        **more,
     }
     done = subprocess.run(
         [sys.executable, str(SCRIPT)], cwd=repo, env=env, capture_output=True, text=True
@@ -279,3 +290,382 @@ def test_a_base_file_that_is_no_text_counts_as_broken(project, tmp_path):
     commit(project, {"project.yaml": "name: x\n"})
     plan, _ = run(project, tmp_path, base=base)
     assert plan["profile"] == "production"
+
+
+FOUR = (
+    "backend:\n  patterns: ['^src/']\nfrontend:\n  patterns: ['^frontend-nextjs/']\n"
+    "frontend_astro:\n  patterns: ['^frontend-astro/']\ndocs:\n  patterns: ['^docs-site/']\n"
+)
+ALL = {
+    **BASE,
+    ".github/changes.yml": FOUR,
+    "frontend-nextjs/a": "1\n",
+    "frontend-astro/a": "1\n",
+    "docs-site/a": "1\n",
+}
+PARTS = ("backend", "frontend", "frontend-astro", "docs")
+
+
+def reasons(plan, *gates):
+    return {
+        g: plan["gates"][g]["reason"] if plan["gates"][g]["mode"] == "off" else "" for g in gates
+    }
+
+
+HELD = ("lint", "unit-tests", "api-compatibility", "accessibility", "integration-tests", "docs")
+
+
+def test_a_backend_change_leaves_the_frontends_unchanged(project, tmp_path):
+    plan, _ = pr(project, tmp_path, ALL, {"src/a.py": "2\n"})
+    assert plan["parts"] == {
+        **dict(zip(PARTS, ("run", *["unchanged"] * 3), strict=True)),
+        "site": "run",
+    }
+    found = reasons(plan, *HELD)
+    assert found.pop("accessibility") == found.pop("docs") == "paths-unchanged"
+    assert set(found.values()) == {""}
+    assert "part `frontend`: `unchanged`" in (tmp_path / "summary").read_text()
+
+
+def test_a_frontend_change_keeps_the_gates_the_backend_shares(project, tmp_path):
+    plan, _ = pr(project, tmp_path, ALL, {"frontend-nextjs/a": "2\n"})
+    assert plan["parts"]["backend"] == "unchanged" and plan["parts"]["frontend"] == "run"
+    found = reasons(plan, *HELD)
+    assert found["integration-tests"] == "paths-unchanged"
+    assert found["lint"] == found["unit-tests"] == found["api-compatibility"] == ""
+    assert found["accessibility"] == ""
+
+
+def test_with_every_part_unchanged_the_held_gates_are_off(project, tmp_path):
+    plan, _ = pr(project, tmp_path, ALL, {"README": "x\n"})
+    assert set(reasons(plan, *HELD).values()) == {"paths-unchanged"}
+
+
+def test_filters_that_name_no_frontend_keep_it_running(project, tmp_path):
+    files = {**ALL, ".github/changes.yml": "backend:\n  patterns: ['^src/']\n"}
+    plan, _ = pr(project, tmp_path, files, {"src/a.py": "2\n"})
+    assert set(plan["parts"].values()) == {"run"}
+
+
+@pytest.mark.parametrize("folder", ["frontend-nextjs", "frontend-astro", "docs-site"])
+def test_a_folder_removed_in_the_pull_request_is_removed(project, tmp_path, folder):
+    plan, _ = pr(project, tmp_path, ALL, {f"{folder}/a": None})
+    part = {"frontend-nextjs": "frontend", "docs-site": "docs"}.get(folder, folder)
+    assert plan["parts"][part] == "removed"
+
+
+def test_on_main_a_missing_part_is_absent_and_names_the_reason(project, tmp_path):
+    commit(project, BASE)
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"] == {
+        **dict(zip(PARTS, ("run", *["absent"] * 3), strict=True)),
+        "site": "absent",
+    }
+    found = reasons(plan, "accessibility", "lighthouse", "docs", "lint")
+    assert found["accessibility"] == "no-frontend" and found["docs"] == "no-docs"
+    assert found["lint"] == ""
+
+
+def test_a_frontend_alone_has_no_backend(project, tmp_path):
+    commit(project, {"project.yaml": "name: x\n", "frontend-nextjs/a": "1\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["backend"] == "absent"
+    assert reasons(plan, "integration-tests")["integration-tests"] == "no-backend"
+    # Without a backend there is no schema to compare, although the frontend holds the gate too.
+    assert reasons(plan, "api-compatibility")["api-compatibility"] == "no-backend"
+
+
+def test_a_part_in_another_folder_is_found_there(project, tmp_path):
+    commit(project, {**BASE, "web/ui/a": "1\n"})
+    plan, _ = run(project, tmp_path, event="push", FRONTEND_DIRECTORY="web/ui")
+    assert plan["parts"]["frontend"] == "run"
+
+
+@pytest.mark.parametrize("value", ["nowhere", "..", "../x", "/tmp", "web/../..", "-x", "a b"])
+@pytest.mark.parametrize("name", ["FRONTEND_DIRECTORY", "ASTRO_DIRECTORY", "DOCS_DIRECTORY"])
+def test_a_folder_setting_cannot_switch_a_part_off(project, tmp_path, name, value):
+    commit(project, ALL)
+    done = run(project, tmp_path, event="push", code=2, **{name: value})
+    assert name in done.stderr
+
+
+def test_a_project_without_any_part_keeps_the_gates_that_have_no_reason(project, tmp_path):
+    commit(project, {"project.yaml": "name: x\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert set(plan["parts"].values()) == {"absent"}
+    assert set(reasons(plan, "lint", "unit-tests").values()) == {""}
+
+
+@pytest.mark.parametrize("mark", ["src/a.py", "pyproject.toml", "uv.lock", "alembic.ini"])
+def test_each_mark_alone_makes_a_backend(project, tmp_path, mark):
+    commit(project, {"project.yaml": "name: x\n", mark: "1\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["backend"] == "run"
+
+
+def caller(**settings: str) -> str:
+    """The project's ci workflow, as docs/README.md has it."""
+    text = "on: push\njobs:\n  ci:\n    uses: o/pipelines/.github/workflows/reusable-ci.yml@abc\n"
+    if settings:
+        text += "    with:\n" + "".join(f"      {k}: {v}\n" for k, v in settings.items())
+    return text
+
+
+CALLER = ".github/workflows/ci.yml"
+WEB = {
+    **{k: v for k, v in ALL.items() if k != "frontend-nextjs/a"},
+    "web/package.json": "{}\n",
+    "web/a": "1\n",
+    CALLER: caller(**{"frontend-directory": "web"}),
+}
+
+
+@pytest.mark.parametrize(
+    ("changed", "part"),
+    [
+        ("web/a", "frontend"),
+        ("src/a.py", "backend"),
+        ("alembic/env.py", "backend"),
+        ("tests/t.py", "backend"),
+        ("docs-site/a", "docs"),
+        ("x/y.md", "docs"),
+        ("lychee.toml", "docs"),
+        ("Makefile", "docs"),
+    ],
+)
+def test_unchanged_needs_git_to_see_no_change_either(project, tmp_path, changed, part):
+    # Filters that name none of the real places answer false for every part.
+    names = ("backend", "frontend", "frontend_astro", "docs")
+    narrow = "".join(f"{n}:\n  patterns: ['^none/']\n" for n in names)
+    files = {**WEB, ".github/changes.yml": narrow, "x/y.md": "1\n"}
+    plan, changes = pr(project, tmp_path, files, {changed: "2\n"}, FRONTEND_DIRECTORY="web")
+    assert set(changes.values()) == {False}
+    assert plan["parts"][part] == "run"
+    others = {"backend", "frontend", "frontend-astro", "docs"} - {part}
+    assert {plan["parts"][other] for other in others} == {"unchanged"}
+
+
+def test_markdown_alone_is_a_docs_part_without_a_site(project, tmp_path):
+    commit(project, {**BASE, "README.md": "x\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert (plan["parts"]["docs"], plan["parts"]["site"]) == ("run", "absent")
+    assert reasons(plan, "docs")["docs"] == ""
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "package.json",
+        "web/package.json",
+        "worker/pyproject.toml",
+        "a/tests/package.json",
+        "src/x/pyproject.toml",
+        "alembic/package.json",
+        "tests/e2e/package.json",
+        "frontend-nextjs/sub/package.json",
+        "frontend-nextjs/pyproject.toml",
+        "docs-site/x/package.json",
+    ],
+)
+def test_a_manifest_outside_the_parts_stops_the_plan(project, tmp_path, name):
+    commit(project, {**ALL, name: "{}\n"})
+    done = run(project, tmp_path, event="push", code=2)
+    assert name in done.stderr and "manifest_folders" in done.stderr
+    assert "frontend-directory" in done.stderr
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "pyproject.toml",
+        "frontend-nextjs/package.json",
+        "frontend-astro/package.json",
+        "docs-site/package.json",
+    ],
+)
+def test_a_manifest_in_a_known_place_is_fine(project, tmp_path, name):
+    commit(project, {**ALL, name: "{}\n"})
+    run(project, tmp_path, event="push")
+
+
+def listed(*folders: str) -> str:
+    return f"name: x\nmanifest_folders: [{', '.join(folders)}]\n"
+
+
+def test_a_folder_the_base_lists_may_hold_a_manifest(project, tmp_path):
+    files = {**ALL, "project.yaml": listed("tools", "'.'")}
+    files.update({"tools/a/package.json": "{}\n", "package.json": "{}\n"})
+    pr(project, tmp_path, files, {"src/a.py": "2\n"})
+
+
+def test_a_list_of_the_pull_request_alone_allows_nothing(project, tmp_path):
+    head = {"project.yaml": listed("tools"), "tools/package.json": "{}\n"}
+    base = commit(project, ALL)
+    commit(project, head)
+    assert "tools/package.json" in run(project, tmp_path, base=base, code=2).stderr
+
+
+@pytest.mark.parametrize("value", ["tools", "[..]", "[1]", "[/x]"])
+def test_a_list_that_cannot_be_read_is_refused(project, tmp_path, value):
+    commit(project, {**ALL, "project.yaml": f"manifest_folders: {value}\n"})
+    assert "manifest_folders" in run(project, tmp_path, event="push", code=2).stderr
+
+
+@pytest.mark.parametrize(
+    "text", ["frontends: [frontend-nextjs, web]\n", "docs_site: handbook\n", "frontends: web\n"]
+)
+def test_a_declared_part_that_is_nowhere_stops_the_plan(project, tmp_path, text):
+    commit(project, {**ALL, "project.yaml": text})
+    done = run(project, tmp_path, event="push", code=2)
+    assert "web" in done.stderr or "handbook" in done.stderr or "list of folders" in done.stderr
+
+
+def test_the_pull_request_that_drops_a_wrong_declaration_passes(project, tmp_path):
+    files = {**ALL, "project.yaml": "frontends: [web]\n"}
+    pr(project, tmp_path, files, {"project.yaml": "name: x\n"})
+
+
+DECLARED = "frontends: [frontend-nextjs, frontend-astro]\ndocs_site: docs-site\n"
+WHOLE = {
+    **ALL,
+    "project.yaml": DECLARED,
+    CALLER: caller(),
+    "frontend-nextjs/package.json": "{}\n",
+}
+GONE = {"frontend-nextjs/a": None, "frontend-nextjs/package.json": None}
+UNDECLARED = {"project.yaml": "frontends: [frontend-astro]\ndocs_site: docs-site\n"}
+
+
+def test_a_pull_request_that_removes_a_part_says_so_and_runs_the_others(project, tmp_path):
+    plan, _ = pr(project, tmp_path, WHOLE, {**GONE, **UNDECLARED})
+    assert plan["parts"]["frontend"] == "removed"
+    # What is left is checked, although it did not change.
+    assert plan["parts"]["backend"] == plan["parts"]["frontend-astro"] == "run"
+    found = reasons(plan, "lint", "unit-tests", "accessibility")
+    assert set(found.values()) == {""}
+    said = "**This pull request removes the frontend; its checks no longer run.**"
+    assert said in (tmp_path / "summary").read_text()
+
+
+def test_a_removed_backend_takes_its_gates_with_it(project, tmp_path):
+    head = {"src/a.py": None, "alembic.ini": None}
+    plan, _ = pr(project, tmp_path, WHOLE, head)
+    assert plan["parts"]["backend"] == "removed"
+    found = reasons(plan, "integration-tests", "api-compatibility", "migration-lint")
+    assert found == {
+        "integration-tests": "no-backend",
+        "api-compatibility": "no-backend",
+        "migration-lint": "no-database",
+    }
+
+
+def test_a_removed_docs_site_leaves_the_checks_of_the_markdown(project, tmp_path):
+    files = {**WHOLE, "README.md": "x\n"}
+    head = {"docs-site/a": None, "project.yaml": "frontends: [frontend-nextjs, frontend-astro]\n"}
+    plan, _ = pr(project, tmp_path, files, head)
+    assert (plan["parts"]["docs"], plan["parts"]["site"]) == ("run", "removed")
+    assert "removes the docs site" in (tmp_path / "summary").read_text()
+
+
+def test_a_backend_is_not_removed_while_one_mark_is_left(project, tmp_path):
+    plan, _ = pr(project, tmp_path, WHOLE, {"src/a.py": None})
+    assert plan["parts"]["backend"] == "run"
+
+
+def test_a_folder_renamed_with_small_edits_is_not_a_removal(project, tmp_path):
+    head = {**GONE, **UNDECLARED, "web/a": "2\n", "web/package.json": "{ }\n"}
+    base = commit(project, WHOLE)
+    commit(project, head)
+    assert "web/package.json" in run(project, tmp_path, base=base, code=2).stderr
+
+
+@pytest.mark.parametrize("folder", ["frontend-nextjs", "apps/web"])
+def test_a_folder_replaced_by_a_link_is_not_a_removal(project, tmp_path, folder):
+    files = {**WHOLE, "apps/web/a": "1\n", CALLER: caller()}
+    env = {}
+    if folder == "apps/web":
+        files[CALLER] = caller(**{"frontend-directory": folder})
+        env = {"FRONTEND_DIRECTORY": folder}
+        del files["frontend-nextjs/a"], files["frontend-nextjs/package.json"]
+        files["project.yaml"] = "name: x\n"
+    base = commit(project, files)
+    top = project / folder.split("/")[0]
+    for path in sorted(top.rglob("*"), reverse=True):
+        path.rmdir() if path.is_dir() else path.unlink()
+    top.rmdir()
+    top.symlink_to("frontend-astro")
+    commit(project, UNDECLARED if folder != "apps/web" else {})
+    plan, _ = run(project, tmp_path, base=base, **env)
+    assert plan["parts"]["frontend"] == "run"
+
+
+@pytest.mark.parametrize("before", ["web", "${{ vars.FRONTEND }}"])
+def test_a_setting_changed_in_the_same_pull_request_is_not_a_removal(project, tmp_path, before):
+    files = {**WEB, CALLER: caller(**{"frontend-directory": before})}
+    head = {"web/a": None, "web/package.json": None, CALLER: caller()}
+    plan, _ = pr(project, tmp_path, files, head)
+    assert plan["parts"]["frontend"] == "run"
+
+
+def test_a_part_that_the_project_file_still_declares_is_not_removed(project, tmp_path):
+    plan, _ = pr(project, tmp_path, WHOLE, GONE)
+    assert plan["parts"]["frontend"] == "run"
+
+
+def test_the_only_part_cannot_be_removed(project, tmp_path):
+    files = {"project.yaml": "name: x\n", "frontend-nextjs/a": "1\n", "keep": "1\n"}
+    plan, _ = pr(project, tmp_path, files, {"frontend-nextjs/a": None})
+    assert plan["parts"]["frontend"] == "run"
+
+
+MOVED = {"tests/web/a": "1\n", "tests/web/package.json": "{}\n"}
+
+
+def test_a_part_moved_below_tests_is_not_removed(project, tmp_path):
+    base = commit(project, WHOLE)
+    commit(project, {**GONE, **UNDECLARED, **MOVED})
+    assert "tests/web/package.json" in run(project, tmp_path, base=base, code=2).stderr
+
+
+def test_the_first_step_of_a_move_in_two_is_refused(project, tmp_path):
+    base = commit(project, WHOLE)
+    commit(project, MOVED)
+    assert "tests/web/package.json" in run(project, tmp_path, base=base, code=2).stderr
+
+
+def submodule(repo: Path, path: str) -> None:
+    """A submodule that is not checked out: its commit in the index and an empty folder."""
+    (repo / path).mkdir(parents=True)
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},{path}")
+
+
+@pytest.mark.parametrize("path", ["vendor", "tests/vendor", "frontend-nextjs/lib"])
+@pytest.mark.parametrize("folders", ["", "'.'", "other"])
+def test_a_submodule_stops_the_plan(project, tmp_path, path, folders):
+    commit(project, {**ALL, "project.yaml": listed(folders)})
+    submodule(project, path)
+    commit(project, {})
+    done = run(project, tmp_path, event="push", code=2)
+    assert path in done.stderr and "submodule" in done.stderr
+
+
+@pytest.mark.parametrize("folder", ["vendor", "vendor/lib"])
+def test_a_submodule_that_the_base_lists_is_accepted(project, tmp_path, folder):
+    commit(project, {**ALL, "project.yaml": listed(folder)})
+    submodule(project, "vendor/lib")
+    base = commit(project, {})
+    commit(project, {"src/a.py": "2\n"})
+    run(project, tmp_path, base=base)
+
+
+def test_a_file_name_that_is_no_text_does_not_stop_the_plan(project, tmp_path):
+    with open(os.fsencode(project) + b"/\xff", "wb"):
+        pass
+    commit(project, ALL)
+    run(project, tmp_path, event="push")
+
+
+@pytest.mark.parametrize("folder", ["é", 'a"b', "a\tb"])
+def test_a_manifest_in_a_folder_with_an_unusual_name_is_found(project, tmp_path, folder):
+    commit(project, {**ALL, f"{folder}/package.json": "{}\n"})
+    assert "manifest" in run(project, tmp_path, event="push", code=2).stderr

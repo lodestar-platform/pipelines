@@ -1,0 +1,60 @@
+name: Check the frontend settings
+description: >-
+  Check the project's settings of the frontend and docs workflows before a job uses one
+  (scripts/frontend_settings.py). The workspace is the project's checkout.
+inputs:
+  directory:
+    description: The folder of the part.
+    required: true
+  changed:
+    description: '`false` when its jobs do not run, so it may be missing.'
+    default: "true"
+  astro-directory:
+    description: The static frontend's folder, for the drift check.
+    default: ""
+  dockerfile:
+    description: A Dockerfile of the project.
+    default: ""
+  port:
+    description: A port, 1 to 65535.
+    default: ""
+  python-version:
+    description: One version, 3.N.
+    default: ""
+outputs:
+  directory:
+    description: Checked.
+    value: ${{ steps.settings.outputs.directory }}
+  present:
+    description: Checked.
+    value: ${{ steps.settings.outputs.present }}
+  astro-directory:
+    description: Checked.
+    value: ${{ steps.settings.outputs.astro-directory }}
+  astro-present:
+    description: Checked.
+    value: ${{ steps.settings.outputs.astro-present }}
+  dockerfile:
+    description: Checked.
+    value: ${{ steps.settings.outputs.dockerfile }}
+  port:
+    description: Checked.
+    value: ${{ steps.settings.outputs.port }}
+  python-version:
+    description: Checked.
+    value: ${{ steps.settings.outputs.python-version }}
+runs:
+  using: composite
+  steps:
+    - id: settings
+      name: Check the settings
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        DIRECTORY: ${{ inputs.directory }}
+        CHANGED: ${{ inputs.changed }}
+        ASTRO_DIRECTORY: ${{ inputs.astro-directory }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
+        PORT: ${{ inputs.port }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
+      run: python3 "$OWN/scripts/frontend_settings.py"

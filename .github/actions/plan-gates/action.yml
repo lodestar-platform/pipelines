@@ -3,7 +3,18 @@ description: >-
   Say for each gate of this run whether it is required, advisory or off, and which parts of the project changed.
   It reads the project in the workspace (a checkout with its whole history) and, on a pull request, the base commit
   (scripts/plan_run.py, docs/gates.md). The tools, the scripts and the policy are those of this action's commit.
-  It takes no input: nothing of the caller chooses how the plan is made. No script of the project runs.
+  Its inputs only say where the parts of the project are: nothing of the caller chooses how the plan is made.
+  No script of the project runs.
+inputs:
+  frontend-directory:
+    description: The folder of the frontend.
+    default: frontend-nextjs
+  astro-directory:
+    description: The folder of the static frontend.
+    default: frontend-astro
+  docs-directory:
+    description: The folder of the docs site.
+    default: docs-site
 outputs:
   plan:
     description: The JSON of gate_planner.py.
@@ -32,5 +43,8 @@ runs:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         BASE_REF: ${{ github.event.pull_request.base.ref }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        FRONTEND_DIRECTORY: ${{ inputs.frontend-directory }}
+        ASTRO_DIRECTORY: ${{ inputs.astro-directory }}
+        DOCS_DIRECTORY: ${{ inputs.docs-directory }}
       run: |
         "$RUNNER_TEMP/plan-venv/bin/python" "$OWN/scripts/plan_run.py"

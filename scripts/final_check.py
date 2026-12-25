@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """The last job of a run: did every gate run and pass, as the plan says?
 
+A call or a gate in it may be skipped only when the gate is off, or the plan's `parts` says that
+every part that starts it there is unchanged or absent (parts.py). A required gate that no part
+starts fails.
+
 Usage: final_check.py --plan FILE --needs FILE --jobs FILE
   --plan   the JSON of gate_planner.py plan
   --needs  toJSON(needs) of the final job
@@ -17,6 +21,7 @@ import json
 import sys
 from pathlib import Path
 
+import parts as project_parts
 from gate_planner import CONTEXTS, MODES, PROFILES, PlanError, clean, load_gates, need
 
 RESULTS = ("success", "failure", "cancelled", "skipped")
@@ -37,8 +42,8 @@ def read_json(path: Path) -> dict:
     return data
 
 
-def read_plan(path: Path) -> dict[str, str]:
-    """The mode of every gate."""
+def read_plan(path: Path) -> tuple[dict[str, str], dict]:
+    """The mode of every gate, and the state of each part."""
     plan = read_json(path)
     missing = sorted({"profile", "context", "gates", "settings", "overrides"} - set(plan))
     need(not missing, f"{path}: missing {', '.join(missing)}")
@@ -66,7 +71,9 @@ def read_plan(path: Path) -> dict[str, str]:
                 cell["mode"] == "required" or no_images,
                 f"{path}: floor gate {gate} must be required",
             )
-    return {gate: cell["mode"] for gate, cell in gates.items()}
+    states = plan.get("parts")
+    modes = {gate: cell["mode"] for gate, cell in gates.items()}
+    return modes, states if isinstance(states, dict) else {}
 
 
 def read_report(cell: dict) -> dict | None:
@@ -78,7 +85,15 @@ def read_report(cell: dict) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def check_report(modes: dict, where: str, gates: list, report: dict | None) -> tuple[list, list]:
+def expected(modes: dict, states: dict, job: str, gate: str) -> bool:
+    """Whether this job had to run the gate; one that parts.py does not know always has to."""
+    holders = project_parts.CALLS.get(job, {}).get(gate, ())
+    return modes.get(gate, "required") != "off" and project_parts.runs(states, holders)
+
+
+def check_report(
+    modes: dict, where: str, gates: list, report: dict | None, skippable: set
+) -> tuple[list, list]:
     """Each gate by what its own jobs did: GitHub calls a call with a skipped job a success."""
     if report is None:
         return [f"{where}: no readable report of its gates"], []
@@ -92,7 +107,7 @@ def check_report(modes: dict, where: str, gates: list, report: dict | None) -> t
             problems.append(f"{where}: gate {gate}: not reported")
         elif found not in RESULTS:
             problems.append(f"{where}: gate {gate}: unknown result {found!r}")
-        elif found == "success" or (found == "skipped" and mode == "off"):
+        elif found == "success" or (found == "skipped" and gate in skippable):
             continue
         elif found == "skipped":
             problems.append(f"{where}: gate {gate} ({mode}): its job was skipped")
@@ -103,7 +118,9 @@ def check_report(modes: dict, where: str, gates: list, report: dict | None) -> t
     return problems, warnings
 
 
-def check(modes: dict[str, str], needs: dict, jobs: dict) -> tuple[list[str], list[str]]:
+def check(
+    modes: dict[str, str], states: dict, needs: dict, jobs: dict
+) -> tuple[list[str], list[str]]:
     problems, warnings = [], []
     for job in sorted(set(needs) - set(jobs)):
         problems.append(f"job `{job}` (gates unknown): in needs but not in the job map")
@@ -121,13 +138,15 @@ def check(modes: dict[str, str], needs: dict, jobs: dict) -> tuple[list[str], li
             if result != "success":
                 problems.append(f"{where}: ended in {result}, and it must succeed")
         elif result == "skipped":
-            if {modes.get(gate, "required") for gate in gates} != {"off"}:
-                problems.append(f"{where}: skipped, but its gates are not all off")
+            had_to = [gate for gate in gates if expected(modes, states, job, gate)]
+            if had_to:
+                problems.append(f"{where}: skipped, but it had to run {', '.join(had_to)}")
         else:
             # An advisory failure leaves a call successful, so a failed call is something else.
             if result != "success":
                 problems.append(f"{where}: ended in {result}")
-            found, noted = check_report(modes, where, gates, read_report(needs[job]))
+            skippable = {gate for gate in gates if not expected(modes, states, job, gate)}
+            found, noted = check_report(modes, where, gates, read_report(needs[job]), skippable)
             problems += found
             warnings += noted
     run_by = {gate for gates in jobs.values() for gate in gates}
@@ -136,6 +155,13 @@ def check(modes: dict[str, str], needs: dict, jobs: dict) -> tuple[list[str], li
         for gate, mode in sorted(modes.items())
         if mode != "off" and gate not in run_by
     ]
+    for gate, mode in sorted(modes.items()):
+        holding = [job for job, gates in jobs.items() if gate in gates]
+        if mode == "off" or not holding:
+            continue
+        if not any(expected(modes, states, job, gate) for job in holding):
+            line = f"gate {gate} ({mode}): no part of the project runs it"
+            (problems if mode == "required" else warnings).append(line)
     return problems, warnings
 
 
@@ -145,12 +171,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument(f"--{name}", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        modes = read_plan(args.plan)
+        modes, states = read_plan(args.plan)
         needs, jobs = read_json(args.needs), read_json(args.jobs)
         for job, gates in jobs.items():
             ok = isinstance(gates, list) and all(isinstance(g, str) for g in gates)
             need(ok and len(set(gates)) == len(gates), f"{args.jobs}: {job} needs a list of gates")
-        problems, warnings = check(modes, needs, jobs)
+        problems, warnings = check(modes, states, needs, jobs)
     except Exception as error:  # anything that cannot be judged is a failure
         print(f"final_check: {clean(error)}", file=sys.stderr)
         return 2

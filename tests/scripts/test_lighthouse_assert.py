@@ -42,6 +42,7 @@ def _run(  # noqa: PLR0913 - one helper, keyword options
     path: str | None = None,
     args: tuple[str, ...] = (),
     script: Path = SCRIPT,
+    required: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """Run the script with a fake ``pnpm``: write ``results``, then exit with ``exit_code``.
 
@@ -77,6 +78,7 @@ def _run(  # noqa: PLR0913 - one helper, keyword options
         env={
             "PATH": f"{tmp_path}:{path if path is not None else os.environ['PATH']}",
             "GITHUB_STEP_SUMMARY": str(summary),
+            **({} if required is None else {"LIGHTHOUSE_REQUIRED": required}),
         },
     )
     return result, summary.read_text(encoding="utf-8") if summary.exists() else ""
@@ -222,3 +224,29 @@ def test_a_results_file_that_is_not_a_list_of_results_is_not_all_met(
     assert "assertion-results.json" in result.stderr
     assert "all budgets met" not in summary
     assert "::warning" not in result.stdout
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+@pytest.mark.parametrize("required", ["true", "1", "yes", "on"])
+def test_a_budget_miss_fails_a_required_gate(tmp_path: Path, exit_code: int, required: str) -> None:
+    result, summary = _run(tmp_path, exit_code=exit_code, results=[MISS], required=required)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "::error title=Lighthouse::" in result.stdout and "resource-summary" in result.stdout
+    assert "budget finding" in summary
+
+
+@pytest.mark.parametrize("required", ["false", "0", "no", "off", ""])
+def test_a_budget_miss_of_an_advisory_gate_stays_a_warning(tmp_path: Path, required: str) -> None:
+    result, _ = _run(tmp_path, exit_code=1, results=[MISS], required=required)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "::warning title=Lighthouse (advisory)::" in result.stdout
+
+
+def test_met_budgets_pass_a_required_gate(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, exit_code=0, results=[], required="true")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_mode_it_cannot_read_is_misuse(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, exit_code=0, results=[], required="maybe")
+    assert result.returncode == MISUSE_CODE and "LIGHTHOUSE_REQUIRED" in result.stderr

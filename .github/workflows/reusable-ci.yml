@@ -26,6 +26,26 @@ on:
         description: The least total coverage, 1 to 100, beside the project's own fail_under.
         type: number
         default: 85
+      frontend-directory:
+        description: The frontend's folder.
+        type: string
+        default: frontend-nextjs
+      astro-directory:
+        description: The static frontend's folder.
+        type: string
+        default: frontend-astro
+      docs-directory:
+        description: The docs site's folder.
+        type: string
+        default: docs-site
+      astro-dockerfile:
+        description: The Dockerfile of the static frontend's server.
+        type: string
+        default: Dockerfile.frontend-astro
+      astro-lighthouse-port:
+        description: The port of the URLs in the static frontend's lighthouserc.json.
+        type: number
+        default: 3419
 
 permissions: {}
 
@@ -46,15 +66,23 @@ jobs:
           fetch-depth: 0
       - id: plan
         uses: $/.github/actions/plan-gates
+        with:
+          frontend-directory: ${{ inputs.frontend-directory }}
+          astro-directory: ${{ inputs.astro-directory }}
+          docs-directory: ${{ inputs.docs-directory }}
 
+  # A call is skipped only when its part is unchanged or absent, or its gates are off (scripts/parts.py).
   backend:
     name: Backend
     needs: [plan]
     if: >-
-      fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).parts.backend != 'unchanged' &&
+      fromJSON(needs.plan.outputs.plan).parts.backend != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.backend != 'removed' &&
+      (fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.migration-lint.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' ||
-      fromJSON(needs.plan.outputs.plan).gates.integration-tests.mode != 'off'
+      fromJSON(needs.plan.outputs.plan).gates.integration-tests.mode != 'off')
     permissions:
       contents: read
     uses: ./.github/workflows/reusable-backend.yml
@@ -68,6 +96,81 @@ jobs:
       advisory-python-versions: ${{ inputs.advisory-python-versions }}
       unit-tools: ${{ inputs.unit-tools }}
       coverage-floor: ${{ inputs.coverage-floor }}
+
+  frontend:
+    name: Frontend
+    needs: [plan]
+    if: >-
+      (fromJSON(needs.plan.outputs.plan).parts.frontend != 'unchanged' &&
+      fromJSON(needs.plan.outputs.plan).parts.frontend != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.frontend != 'removed' &&
+      (fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.accessibility.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.lighthouse.mode != 'off')) ||
+      (fromJSON(needs.plan.outputs.plan).parts.backend != 'unchanged' &&
+      fromJSON(needs.plan.outputs.plan).parts.backend != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.backend != 'removed' &&
+      fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode != 'off') ||
+      (fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'unchanged' &&
+      fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'removed' &&
+      fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-frontend.yml
+    with:
+      required-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.lint.mode == 'required' }}
+      required-unit-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode == 'required' }}
+      required-api-compatibility: ${{ fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode == 'required' }}
+      required-accessibility: ${{ fromJSON(needs.plan.outputs.plan).gates.accessibility.mode == 'required' }}
+      required-lighthouse: ${{ fromJSON(needs.plan.outputs.plan).gates.lighthouse.mode == 'required' }}
+      frontend-changed: ${{ fromJSON(needs.plan.outputs.plan).parts.frontend != 'unchanged' && fromJSON(needs.plan.outputs.plan).parts.frontend != 'absent' && fromJSON(needs.plan.outputs.plan).parts.frontend != 'removed' }}
+      backend-present: ${{ fromJSON(needs.plan.outputs.plan).parts.backend != 'absent' && fromJSON(needs.plan.outputs.plan).parts.backend != 'removed' }}
+      directory: ${{ inputs.frontend-directory }}
+      astro-directory: ${{ inputs.astro-directory }}
+      python-version: ${{ inputs.python-version }}
+
+  frontend-astro:
+    name: Frontend (Astro)
+    needs: [plan]
+    if: >-
+      fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'unchanged' &&
+      fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'removed' &&
+      (fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.accessibility.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.lighthouse.mode != 'off')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-frontend-astro.yml
+    with:
+      required-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.lint.mode == 'required' }}
+      required-unit-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode == 'required' }}
+      required-accessibility: ${{ fromJSON(needs.plan.outputs.plan).gates.accessibility.mode == 'required' }}
+      required-lighthouse: ${{ fromJSON(needs.plan.outputs.plan).gates.lighthouse.mode == 'required' }}
+      directory: ${{ inputs.astro-directory }}
+      dockerfile: ${{ inputs.astro-dockerfile }}
+      lighthouse-port: ${{ inputs.astro-lighthouse-port }}
+
+  docs-site:
+    name: Docs site
+    needs: [plan]
+    if: >-
+      fromJSON(needs.plan.outputs.plan).parts.docs != 'unchanged' &&
+      fromJSON(needs.plan.outputs.plan).parts.docs != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.docs != 'removed' &&
+      fromJSON(needs.plan.outputs.plan).gates.docs.mode != 'off'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-docs-site.yml
+    with:
+      required: ${{ fromJSON(needs.plan.outputs.plan).gates.docs.mode == 'required' }}
+      site: ${{ fromJSON(needs.plan.outputs.plan).parts.site != 'absent' && fromJSON(needs.plan.outputs.plan).parts.site != 'removed' }}
+      directory: ${{ inputs.docs-directory }}
+      python-version: ${{ inputs.python-version }}
 
   pr-title:
     name: PR title
@@ -83,7 +186,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [plan, backend, pr-title]
+    needs: [plan, backend, frontend, frontend-astro, docs-site, pr-title]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -94,4 +197,6 @@ jobs:
           needs: ${{ toJSON(needs) }}
           jobs: >-
             {"plan": [], "backend": ["lint", "migration-lint", "unit-tests", "integration-tests"],
+            "frontend": ["lint", "unit-tests", "api-compatibility", "accessibility", "lighthouse"],
+            "frontend-astro": ["lint", "unit-tests", "accessibility", "lighthouse"], "docs-site": ["docs"],
             "pr-title": ["pr-title"]}

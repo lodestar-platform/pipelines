@@ -1,5 +1,6 @@
 """reusable-ci and the workflows it calls: gates, inputs, reports and permissions."""
 
+import itertools
 import json
 import re
 import subprocess
@@ -10,6 +11,9 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import parts  # noqa: E402
+
 WORKFLOWS = ROOT / ".github" / "workflows"
 ACTIONS = ROOT / ".github" / "actions"
 SETTINGS = {
@@ -18,6 +22,28 @@ SETTINGS = {
     "advisory-python-versions": '["3.14"]',
     "unit-tools": "helm4 helm-unittest yq jq node promtool crd-sources",
     "coverage-floor": 85,
+}
+# Where the parts are; the planner and the called workflows take these.
+PLACES = {
+    "frontend-directory": "frontend-nextjs",
+    "astro-directory": "frontend-astro",
+    "docs-directory": "docs-site",
+    "astro-dockerfile": "Dockerfile.frontend-astro",
+    "astro-lighthouse-port": 3419,
+}
+# call -> input of the called workflow -> what reusable-ci passes into it.
+PASSED = {
+    "frontend": {
+        "directory": "frontend-directory",
+        "astro-directory": "astro-directory",
+        "python-version": "python-version",
+    },
+    "frontend-astro": {
+        "directory": "astro-directory",
+        "dockerfile": "astro-dockerfile",
+        "lighthouse-port": "astro-lighthouse-port",
+    },
+    "docs-site": {"directory": "docs-directory", "python-version": "python-version"},
 }
 GATES = [g["id"] for g in yaml.safe_load((ROOT / "policy/gates.yaml").read_text())["gates"]]
 
@@ -50,16 +76,22 @@ def job_map() -> dict:
 def gates_of_inputs(workflow: str) -> list[str]:
     inputs = load(workflow)["on"]["workflow_call"]["inputs"]
     named = [n.removeprefix("required-") for n in inputs if n.startswith("required")]
-    return (
-        [workflow.removeprefix("reusable-").removesuffix(".yml")]
-        if named == ["required"]
-        else named
-    )
+    single = workflow.removeprefix("reusable-").removesuffix(".yml")
+    return [{"docs-site": "docs"}.get(single, single)] if named == ["required"] else named
 
 
 def report_step(workflow: str) -> dict:
     (step,) = steps(load(workflow)["jobs"]["report"])
     return step
+
+
+def listed_gates(workflow: str, switch: bool = True) -> dict:
+    """gate -> jobs of the report; with an input that switches, the list for `switch`."""
+    text = report_step(workflow)["with"]["gates"]
+    found = re.fullmatch(r"\$\{\{ inputs\.[\w-]+ && '(.*)' \|\| '(.*)' \}\}", text)
+    if found:
+        text = found[1] if switch else found[2]
+    return json.loads(text)
 
 
 def test_ci_ok_is_the_last_job_and_always_runs():
@@ -75,7 +107,7 @@ def test_ci_ok_is_the_last_job_and_always_runs():
 def test_the_job_map_the_inputs_and_the_report_name_the_same_gates(call):
     gates = gates_of_inputs(CALLED[call])
     assert sorted(job_map()[call]) == sorted(gates) and set(gates) <= set(GATES)
-    assert sorted(json.loads(report_step(CALLED[call])["with"]["gates"])) == sorted(gates)
+    assert sorted(listed_gates(CALLED[call])) == sorted(gates)
 
 
 @pytest.mark.parametrize("call", list(CALLED))
@@ -88,7 +120,6 @@ def test_a_call_takes_each_mode_from_the_plan_and_runs_unless_all_are_off(call):
     for gate in gates:
         name = f"required-{gate}" if prefixed else "required"
         assert job["with"][name] == "${{ " + f"{plan}.{gate}.mode == 'required'" + " }}"
-    assert job["if"].split(" || ") == [f"{plan}.{g}.mode != 'off'" for g in gates]
     modes = {name for name in job["with"] if name.startswith("required")}
     assert len(modes) == len(gates)
 
@@ -99,7 +130,7 @@ def test_each_called_workflow_ends_with_a_report_of_all_its_jobs(call):
     jobs = workflow["jobs"]
     report = jobs["report"]
     assert report["if"] == "always()"
-    listed = json.loads(report_step(CALLED[call])["with"]["gates"])
+    listed = listed_gates(CALLED[call])
     used = {job for names in listed.values() for job in names}
     assert set(report["needs"]) == used == set(jobs) - {"report", "unit-advisory"}
     assert report_step(CALLED[call])["with"]["needs"] == "${{ toJSON(needs) }}"
@@ -111,7 +142,7 @@ def test_each_called_workflow_ends_with_a_report_of_all_its_jobs(call):
 @pytest.mark.parametrize("call", list(CALLED))
 def test_every_gate_job_says_when_it_failed_and_follows_its_gate_s_mode(call):
     workflow = load(CALLED[call])
-    listed = json.loads(report_step(CALLED[call])["with"]["gates"])
+    listed = listed_gates(CALLED[call])
     inputs = workflow["on"]["workflow_call"]["inputs"]
     for gate, names in listed.items():
         name = f"required-{gate}" if "required" not in inputs else "required"
@@ -121,6 +152,35 @@ def test_every_gate_job_says_when_it_failed_and_follows_its_gate_s_mode(call):
             last = steps(job)[-1]
             assert last["id"] == "result" and last["if"] == "always() && job.status != 'success'"
             assert last["run"] == 'echo "failed=true" >> "$GITHUB_OUTPUT"'
+
+
+def condition(call: str, states: dict, modes: dict) -> bool:
+    """The `if:` of a call as GitHub reads it: names, `==`, `!=`, `&&`, `||` and brackets."""
+    text = CI["jobs"][call]["if"]
+    plan = "fromJSON(needs.plan.outputs.plan)"
+    text = re.sub(re.escape(plan) + r"\.parts\.([\w-]+)", lambda m: repr(states.get(m[1])), text)
+    text = re.sub(re.escape(plan) + r"\.gates\.([\w-]+)\.mode", lambda m: repr(modes[m[1]]), text)
+    return eval(text.replace("&&", " and ").replace("||", " or "), {"__builtins__": {}})
+
+
+@pytest.mark.parametrize("call", list(CALLED))
+def test_a_call_runs_exactly_when_the_table_says_so(call):
+    held = parts.CALLS[call]
+    assert sorted(held) == sorted(job_map()[call])
+    names = sorted({part for holders in held.values() for part in holders})
+    states = ("run", "unchanged", "absent", "removed", None)
+    for found in itertools.product(states, repeat=len(names)):
+        state = dict(zip(names, found, strict=True))
+        for one in (None, *held):
+            modes = {gate: "required" if gate == one else "off" for gate in held}
+            wanted = one is not None and parts.runs(state, held[one])
+            assert condition(call, state, modes) is wanted, (state, one)
+
+
+def test_every_call_has_a_row_in_the_table_of_parts():
+    assert set(CALLED) <= set(parts.CALLS)
+    for call in CALLED:
+        assert sorted(parts.CALLS[call]) == sorted(job_map()[call])
 
 
 def test_the_advisory_versions_never_fail_and_never_count():
@@ -146,20 +206,24 @@ def test_the_settings_have_today_s_defaults_in_both_workflows():
     for workflow in (CI, BACKEND):
         inputs = workflow["on"]["workflow_call"]["inputs"]
         found = {n: s["default"] for n, s in inputs.items() if not n.startswith("required")}
-        assert found == SETTINGS
+        places = PLACES if workflow is CI else {}
+        assert found == {**SETTINGS, **places}
     assert CI["jobs"]["backend"]["with"].items() >= {
         (name, "${{ inputs." + name + " }}") for name in SETTINGS
     }
 
 
 def test_no_input_names_a_ref_a_script_or_a_mode_of_the_plan():
-    assert set(CI["on"]["workflow_call"]["inputs"]) == set(SETTINGS)
+    assert set(CI["on"]["workflow_call"]["inputs"]) == set(SETTINGS) | set(PLACES)
 
 
 def test_the_planning_job_reads_the_whole_history_without_credentials():
     checkout, plan = steps(CI["jobs"]["plan"])
     assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
     assert plan["uses"] == "$/.github/actions/plan-gates"
+    assert plan["with"] == {
+        name: "${{ inputs." + name + " }}" for name in PLACES if name.endswith("-directory")
+    }
 
 
 def grants(workflow: str) -> dict[str, str]:
@@ -338,3 +402,184 @@ def test_pyyaml_alone_is_the_version_and_hashes_of_the_dev_lock():
     renovate = json.loads((ROOT / "renovate.json").read_text())
     (pattern,) = renovate["pip_requirements"]["managerFilePatterns"]
     assert re.search(pattern.strip("/"), "tools/requirements/pyyaml.txt")
+
+
+FRONTENDS = ("frontend", "frontend-astro", "docs-site")
+
+
+@pytest.mark.parametrize("call", FRONTENDS)
+def test_a_frontend_call_gets_its_places_from_the_callers_settings(call):
+    job = CI["jobs"][call]
+    inputs = load(CALLED[call])["on"]["workflow_call"]["inputs"]
+    passed = {n: v for n, v in job["with"].items() if not n.startswith("required")}
+    changed = passed.pop("frontend-changed", None)
+    there = passed.pop("backend-present", None), passed.pop("site", None)
+    part = {"frontend": ("backend", there[0]), "docs-site": ("site", there[1])}.get(call)
+    if part:
+        plan = f"fromJSON(needs.plan.outputs.plan).parts.{part[0]}"
+        assert part[1] == "${{ " + f"{plan} != 'absent' && {plan} != 'removed'" + " }}"
+    assert passed == {n: "${{ inputs." + v + " }}" for n, v in PASSED[call].items()}
+    for name, ours in PASSED[call].items():
+        default = {**SETTINGS, **PLACES}[ours]
+        assert inputs[name]["default"] == default
+    if call == "frontend":
+        plan = "fromJSON(needs.plan.outputs.plan).parts.frontend"
+        states = " && ".join(f"{plan} != '{s}'" for s in parts.SKIPPABLE)
+        assert changed == "${{ " + states + " }}"
+
+
+@pytest.mark.parametrize("call", FRONTENDS)
+def test_no_frontend_job_uses_a_setting_before_it_is_checked(call):
+    for name, job in load(CALLED[call])["jobs"].items():
+        if name in ("settings", "report"):
+            continue
+        assert "settings" in job["needs"], name
+        for found in re.findall(r"inputs\.([\w-]+)", json.dumps(job)):
+            switches = ("frontend-changed", "backend-present", "site")
+            assert found.startswith("required") or found in switches, (name, found)
+
+
+@pytest.mark.parametrize("call", FRONTENDS)
+def test_install_scripts_run_with_a_read_only_token_and_no_secret(call):
+    workflow = load(CALLED[call])
+    text = json.dumps(workflow)
+    assert "secrets." not in text and "github.token" not in text and "TOKEN" not in text
+    assert 'continue-on-error": true' not in text
+    for name, job in workflow["jobs"].items():
+        assert job["permissions"] in ({}, {"contents": "read"}), name
+        for step in steps(job):
+            if step.get("uses", "").startswith("actions/checkout@"):
+                assert step["with"]["persist-credentials"] is False, name
+
+
+def runs_of(call: str, job: str) -> list[str]:
+    return [s["run"] for s in steps(load(CALLED[call])["jobs"][job]) if "run" in s]
+
+
+GATE_COMMANDS = {
+    "frontend": {
+        "lint": [
+            "pnpm run lint",
+            "pnpm run format-check",
+            "pnpm run typecheck",
+            "make ci-frontend-guards",
+        ],
+        "unit-tests": [
+            "pnpm run build",
+            "pnpm run test:unit",
+            "pnpm run test:coverage",
+            "pnpm exec playwright test --list",
+        ],
+        "api-compatibility": ["make openapi-drift-check"],
+        "accessibility": ["pnpm run test:a11y"],
+        "lighthouse": ["pnpm exec lhci collect"],
+    },
+    "frontend-astro": {
+        "lint": ["pnpm run lint", "pnpm run format-check", "pnpm run typecheck"],
+        "unit-tests": ["pnpm run test:unit", "pnpm run build"],
+        "accessibility": ["pnpm run test:e2e"],
+        "lighthouse": ["docker build", "pnpm exec lhci collect"],
+    },
+    "docs-site": {
+        "docs": [
+            "scripts/tools.sh install lychee",
+            "make docs-links",
+            "make docs-shell-lint",
+            "pnpm install --frozen-lockfile",
+            "pnpm test",
+            "pnpm run build",
+            "pnpm run test:a11y",
+            "make ci-docs-guards",
+        ]
+    },
+}
+
+
+@pytest.mark.parametrize("call", FRONTENDS)
+def test_each_gate_runs_today_s_commands(call):
+    listed = listed_gates(CALLED[call])
+    for gate, commands in GATE_COMMANDS[call].items():
+        found = [run for job in listed[gate] if job != "settings" for run in runs_of(call, job)]
+        # setup-node installs the dependencies; the docs check names it as a command of its own.
+        if "pnpm install --frozen-lockfile" in commands:
+            uses = [
+                s.get("uses", "")
+                for job in listed[gate]
+                for s in steps(load(CALLED[call])["jobs"][job])
+            ]
+            assert "$/.github/actions/setup-node" in uses
+            commands = [c for c in commands if not c.startswith("pnpm install")]
+        for command in commands:
+            assert any(command in run for run in found), (gate, command)
+
+
+@pytest.mark.parametrize("call", FRONTENDS)
+def test_no_shared_workflow_names_a_module_of_the_project(call):
+    text = (WORKFLOWS / CALLED[call]).read_text()
+    assert "tests/" not in text and "pytest" not in text and "scripts/ci/" not in text
+
+
+@pytest.mark.parametrize(
+    ("name", "script"),
+    [
+        ("check-frontend-settings", "scripts/frontend_settings.py"),
+        ("install-playwright-deps", "scripts/ci/playwright-deps.sh"),
+        ("download-chromium", "scripts/ci/retry.sh"),
+        ("check-lighthouse-budgets", "scripts/ci/lighthouse-assert.sh"),
+    ],
+)
+def test_a_frontend_action_runs_the_script_of_its_own_commit(name, script):
+    test_an_action_runs_the_script_of_its_own_commit(name, script)
+
+
+@pytest.mark.parametrize("call", ["frontend", "frontend-astro"])
+def test_the_budget_check_gets_the_mode_of_the_gate(call):
+    job = load(CALLED[call])["jobs"]["lighthouse"]
+    (step,) = [s for s in steps(job) if "check-lighthouse-budgets" in s.get("uses", "")]
+    assert step["with"]["required"] == "${{ inputs.required-lighthouse }}"
+    (check,) = [s for s in action("check-lighthouse-budgets") if "PROJECT_ROOT" in s.get("env", {})]
+    assert check["env"]["LIGHTHOUSE_REQUIRED"] == "${{ inputs.required }}"
+
+
+def job_runs(expression: str, **values: object) -> bool:
+    """The `if:` of a job: inputs, and the settings job's outputs."""
+    text = expression.replace("needs.settings.outputs.", "").replace("inputs.", "")
+    text = re.sub(r"[a-z][\w-]*(?![\w']| *')", lambda m: repr(values[m[0]]), text)
+    return eval(text.replace("||", " or ").replace("&&", " and "), {"__builtins__": {}})
+
+
+@pytest.mark.parametrize("present", ["true", "false"])
+@pytest.mark.parametrize("astro", ["true", "false"])
+def test_the_frontend_guards_run_when_either_frontend_is_there(present, astro):
+    job = load("reusable-frontend.yml")["jobs"]["guards"]
+    found = job_runs(job["if"], **{"present": present, "astro-present": astro})
+    assert found is ("true" in (present, astro))
+
+
+def test_an_unchanged_frontend_counts_only_the_guards_as_lint():
+    full = listed_gates("reusable-frontend.yml")
+    other = listed_gates("reusable-frontend.yml", switch=False)
+    assert full["lint"] == ["settings", "eslint", "prettier", "type-check", "guards"]
+    assert other == {**full, "lint": ["settings", "guards"]}
+    assert "inputs.frontend-changed &&" in report_step("reusable-frontend.yml")["with"]["gates"]
+
+
+def test_without_a_backend_there_is_no_drift_check_and_no_python_for_the_guards():
+    jobs = load("reusable-frontend.yml")["jobs"]
+    assert jobs["openapi-drift"]["if"] == "inputs.backend-present"
+    (python,) = [s for s in steps(jobs["guards"]) if "setup-python" in s.get("uses", "")]
+    assert python["if"] == "inputs.backend-present"
+
+
+def test_without_a_docs_site_only_its_jobs_are_left_out():
+    workflow = load("reusable-docs-site.yml")
+    jobs = workflow["jobs"]
+    assert jobs["build"]["if"] == jobs["guards"]["if"] == "inputs.site"
+    assert "if" not in jobs["checks"]
+    assert listed_gates("reusable-docs-site.yml") == {
+        "docs": ["settings", "checks", "build", "guards"]
+    }
+    assert listed_gates("reusable-docs-site.yml", switch=False) == {"docs": ["settings", "checks"]}
+    assert "inputs.site &&" in report_step("reusable-docs-site.yml")["with"]["gates"]
+    (settings,) = [s for s in steps(jobs["settings"]) if s.get("id") == "settings"]
+    assert settings["with"]["changed"] == "${{ inputs.site }}"

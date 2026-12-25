@@ -1,0 +1,16 @@
+name: Download the Playwright browser
+description: >-
+  The project's own Playwright downloads its Chromium, with retries (scripts/ci/retry.sh). Give the step a timeout.
+inputs:
+  directory:
+    description: The folder whose Playwright is installed.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Download the Playwright browser
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/ci/retry.sh" 2 10 130 pnpm exec playwright install chromium
