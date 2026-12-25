@@ -161,7 +161,7 @@ jobs:
   openapi-drift:
     name: OpenAPI drift
     needs: [settings]
-    if: inputs.backend-present
+    if: inputs.backend-present && (needs.settings.outputs.present == 'true' || needs.settings.outputs.astro-present == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-api-compatibility }}

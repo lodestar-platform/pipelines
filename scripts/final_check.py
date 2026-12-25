@@ -87,8 +87,7 @@ def read_report(cell: dict) -> dict | None:
 
 def expected(modes: dict, states: dict, job: str, gate: str) -> bool:
     """Whether this job had to run the gate; one that parts.py does not know always has to."""
-    holders = project_parts.CALLS.get(job, {}).get(gate, ())
-    return modes.get(gate, "required") != "off" and project_parts.runs(states, holders)
+    return modes.get(gate, "required") != "off" and project_parts.held(states, job, gate)
 
 
 def check_report(

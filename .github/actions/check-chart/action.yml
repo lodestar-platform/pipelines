@@ -1,0 +1,92 @@
+name: Check the chart
+description: >-
+  The chart gate: ct lint, every values file, the CRD schemas against their pins, promtool, kubeconform strict and
+  offline and, last, the project's own chart tests (make ci-chart-tests; a missing target fails). Nothing of this
+  repository runs after the project's code. The tools, their pins and
+  the scripts are those of this action's commit; the workspace is the project's checkout.
+inputs:
+  chart-directory:
+    description: The chart's folder.
+    required: true
+  service-name:
+    description: The release name; empty is the name in project.yaml.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned chart tools and the schema sources
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only helm kubeconform promtool yq ct helm-unittest
+        bash "$OWN/scripts/tools.sh" k8s-openapi
+    - name: Install PyYAML, yamllint and yamale
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/pyyaml"
+        for tool in yamllint yamale; do
+          python3 -I -m venv "$RUNNER_TEMP/$tool"
+          "$RUNNER_TEMP/$tool/bin/python" -I -m pip install --quiet --require-hashes --no-deps -r "$OWN/tools/requirements/$tool.txt"
+        done
+    - name: Resolve the release name
+      id: release
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        SERVICE_NAME: ${{ inputs.service-name }}
+      run: |
+        name="$(bash "$OWN/scripts/ci/release-name.sh")"
+        echo "name=$name" >>"$GITHUB_OUTPUT"
+    - name: The chart lint's configuration switches nothing off
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: '"$RUNNER_TEMP/pyyaml/bin/python" "$OWN/scripts/config_guard.py" ct'
+    # Before every render: it also fetches the dependencies of a chart into its folder.
+    - name: ct lint
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART: ${{ inputs.chart-directory }}
+      run: PATH="$OWN/.tools/bin:$RUNNER_TEMP/yamllint/bin:$RUNNER_TEMP/yamale/bin:$PATH" ct lint --config .github/ct.yaml --charts "$CHART" --validate-chart-schema=true --validate-yaml=true --exclude-deprecated=false
+    - name: Lint and render every values file
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART: ${{ inputs.chart-directory }}
+        SERVICE_NAME: ${{ steps.release.outputs.name }}
+      run: DEPLOY_RELEASE="$SERVICE_NAME" bash "$OWN/scripts/ci/chart-values.sh"
+    - name: The vendored CRD schemas match their pinned sources
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART: ${{ inputs.chart-directory }}
+      run: |
+        python3 -I "$OWN/scripts/ci/kube_schemas.py" crds fetch
+        "$RUNNER_TEMP/pyyaml/bin/python" -I "$OWN/scripts/ci/kube_schemas.py" crds check
+    - name: promtool checks the rules of both flavours and runs their unit tests (offline)
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART: ${{ inputs.chart-directory }}
+      run: bash "$OWN/scripts/ci/rules-test.sh"
+    - name: kubeconform every render (strict, offline)
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART: ${{ inputs.chart-directory }}
+        SERVICE_NAME: ${{ steps.release.outputs.name }}
+      run: |
+        set -o pipefail
+        DEPLOY_RELEASE="$SERVICE_NAME" bash "$OWN/scripts/ci/kubeconform.sh" | tee "$RUNNER_TEMP/kubeconform.txt"
+        echo "- $(tail -n 1 "$RUNNER_TEMP/kubeconform.txt")" >>"$GITHUB_STEP_SUMMARY"
+    - name: The project's chart tests (unit tests, golden renders, its own guards)
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART: ${{ inputs.chart-directory }}
+        SERVICE_NAME: ${{ steps.release.outputs.name }}
+      run: PATH="$OWN/.tools/bin:$PATH" HELM_PLUGINS="$OWN/.tools/helm-plugins" make ci-chart-tests

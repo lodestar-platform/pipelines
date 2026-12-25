@@ -1,0 +1,79 @@
+# The chart gate for the project that calls it. A called workflow takes the gate's mode as an input and reports the
+# gate's result (docs/gates.md). No secret; a read-only token.
+name: Chart
+
+on:
+  workflow_call:
+    inputs:
+      required:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      chart-directory:
+        description: The chart's folder.
+        type: string
+        default: charts/app
+    outputs:
+      report:
+        description: One result for each gate, as JSON.
+        value: ${{ jobs.report.outputs.report }}
+
+permissions: {}
+
+jobs:
+  settings:
+    name: Settings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      chart-directory: ${{ steps.settings.outputs.chart-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: settings
+        uses: $/.github/actions/check-part-settings
+        with:
+          chart-directory: ${{ inputs.chart-directory }}
+
+  chart:
+    name: Helm lint and template
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/check-chart
+        with:
+          chart-directory: ${{ needs.settings.outputs.chart-directory }}
+          service-name: ${{ vars.SERVICE_NAME }}
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # One result for each gate: the caller's final check reads this, not the result of the call.
+  report:
+    name: Gate report
+    needs: [settings, chart]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - id: report
+        uses: $/.github/actions/report-gates
+        with:
+          needs: ${{ toJSON(needs) }}
+          gates: '{"chart": ["settings", "chart"]}'

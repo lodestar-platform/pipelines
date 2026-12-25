@@ -46,6 +46,34 @@ on:
         description: The port of the URLs in the static frontend's lighthouserc.json.
         type: number
         default: 3419
+      chart-directory:
+        description: The chart's folder.
+        type: string
+        default: charts/app
+      healthcheck-exempt-ids:
+        description: Image ids that may declare no health check, one space between.
+        type: string
+        default: frontend-astro waf
+      unsigned-base-images:
+        description: A file of the project with the unsigned bases it accepts; empty is the shared list.
+        type: string
+        default: ""
+      policy-directory:
+        description: The folder of the Kyverno policies and their tests.
+        type: string
+        default: deploy/policies
+      bats-directories:
+        description: Folders of bats files, one space between.
+        type: string
+        default: infra/security/local/tests tests/scripts
+      bats-tools:
+        description: Tools for the project's scripts/tools.sh install, one space between.
+        type: string
+        default: shellcheck shfmt bats yq kyverno squawk oasdiff lychee helm4 promtool jq mise
+      openapi-file:
+        description: The committed OpenAPI file that oasdiff compares with the base's.
+        type: string
+        default: frontend-nextjs/lib/api/openapi.json
 
 permissions: {}
 
@@ -70,6 +98,10 @@ jobs:
           frontend-directory: ${{ inputs.frontend-directory }}
           astro-directory: ${{ inputs.astro-directory }}
           docs-directory: ${{ inputs.docs-directory }}
+          openapi-file: ${{ inputs.openapi-file }}
+          chart-directory: ${{ inputs.chart-directory }}
+          policy-directory: ${{ inputs.policy-directory }}
+          bats-directories: ${{ inputs.bats-directories }}
 
   # A call is skipped only when its part is unchanged or absent, or its gates are off (scripts/parts.py).
   backend:
@@ -82,7 +114,8 @@ jobs:
       (fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.migration-lint.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' ||
-      fromJSON(needs.plan.outputs.plan).gates.integration-tests.mode != 'off')
+      fromJSON(needs.plan.outputs.plan).gates.integration-tests.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode != 'off')
     permissions:
       contents: read
     uses: ./.github/workflows/reusable-backend.yml
@@ -96,6 +129,9 @@ jobs:
       advisory-python-versions: ${{ inputs.advisory-python-versions }}
       unit-tools: ${{ inputs.unit-tools }}
       coverage-floor: ${{ inputs.coverage-floor }}
+      required-api-compatibility: ${{ fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode == 'required' }}
+      openapi-file: ${{ inputs.openapi-file }}
+      openapi-base-file: ${{ fromJSON(needs.plan.outputs.plan).openapi_base }}
 
   frontend:
     name: Frontend
@@ -112,6 +148,10 @@ jobs:
       (fromJSON(needs.plan.outputs.plan).parts.backend != 'unchanged' &&
       fromJSON(needs.plan.outputs.plan).parts.backend != 'absent' &&
       fromJSON(needs.plan.outputs.plan).parts.backend != 'removed' &&
+      ((fromJSON(needs.plan.outputs.plan).parts.frontend != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.frontend != 'removed') ||
+      (fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'removed')) &&
       fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode != 'off') ||
       (fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'unchanged' &&
       fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'absent' &&
@@ -181,12 +221,57 @@ jobs:
     with:
       required: ${{ fromJSON(needs.plan.outputs.plan).gates.pr-title.mode == 'required' }}
 
+  chart:
+    name: Chart
+    needs: [plan]
+    if: >-
+      fromJSON(needs.plan.outputs.plan).parts.chart != 'unchanged' &&
+      fromJSON(needs.plan.outputs.plan).parts.chart != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.chart != 'removed' &&
+      fromJSON(needs.plan.outputs.plan).gates.chart.mode != 'off'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-chart.yml
+    with:
+      required: ${{ fromJSON(needs.plan.outputs.plan).gates.chart.mode == 'required' }}
+      chart-directory: ${{ inputs.chart-directory }}
+
+  container-hardening:
+    name: Container hardening
+    needs: [plan]
+    if: >-
+      fromJSON(needs.plan.outputs.plan).parts.images != 'unchanged' &&
+      fromJSON(needs.plan.outputs.plan).parts.images != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.images != 'removed' &&
+      fromJSON(needs.plan.outputs.plan).gates.container-hardening.mode != 'off'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-container-hardening.yml
+    with:
+      required: ${{ fromJSON(needs.plan.outputs.plan).gates.container-hardening.mode == 'required' }}
+      healthcheck-exempt-ids: ${{ inputs.healthcheck-exempt-ids }}
+      unsigned-base-images: ${{ inputs.unsigned-base-images }}
+
+  shell-policy-tests:
+    name: Shell and policy tests
+    needs: [plan]
+    if: fromJSON(needs.plan.outputs.plan).gates.shell-policy-tests.mode != 'off'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-shell-policy-tests.yml
+    with:
+      required: ${{ fromJSON(needs.plan.outputs.plan).gates.shell-policy-tests.mode == 'required' }}
+      policies: ${{ fromJSON(needs.plan.outputs.plan).parts.policies != 'absent' && fromJSON(needs.plan.outputs.plan).parts.policies != 'removed' }}
+      policy-directory: ${{ inputs.policy-directory }}
+      bats-directories: ${{ inputs.bats-directories }}
+      bats-tools: ${{ inputs.bats-tools }}
+
   # The one required check. It reads each call's report: a gate that is missing, or skipped without the plan's
   # reason, fails it. So does a gate of the plan that no job here runs.
   ci-ok:
     name: CI OK
     if: always()
-    needs: [plan, backend, frontend, frontend-astro, docs-site, pr-title]
+    needs: [plan, backend, frontend, frontend-astro, docs-site, pr-title, chart, container-hardening, shell-policy-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -196,7 +281,9 @@ jobs:
           plan: ${{ needs.plan.outputs.plan }}
           needs: ${{ toJSON(needs) }}
           jobs: >-
-            {"plan": [], "backend": ["lint", "migration-lint", "unit-tests", "integration-tests"],
+            {"plan": [], "backend": ["lint", "migration-lint", "unit-tests", "api-compatibility", "integration-tests"],
             "frontend": ["lint", "unit-tests", "api-compatibility", "accessibility", "lighthouse"],
             "frontend-astro": ["lint", "unit-tests", "accessibility", "lighthouse"], "docs-site": ["docs"],
-            "pr-title": ["pr-title"]}
+            "pr-title": ["pr-title"], "chart": ["chart"],
+            "container-hardening": ["container-hardening"],
+            "shell-policy-tests": ["shell-policy-tests"]}

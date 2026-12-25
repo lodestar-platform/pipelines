@@ -9,12 +9,15 @@ Usage: plan_run.py, with
   BASE_REF         the pull request's base branch
   DEFAULT_BRANCH   the repository's default branch
 
-  FRONTEND_DIRECTORY, ASTRO_DIRECTORY, DOCS_DIRECTORY
+  FRONTEND_DIRECTORY, ASTRO_DIRECTORY, DOCS_DIRECTORY, CHART_DIRECTORY, POLICY_DIRECTORY
                    the folders of those parts (default: parts.py); another one must be there
+  BATS_DIRECTORIES the folders of bats files (default: parts.py); a .bats file elsewhere is refused
+  OPENAPI_FILE     the committed OpenAPI file (default: parts.py)
 
 Writes `plan` (the JSON of gate_planner.py, with `parts`: each part of parts.py, and `site` for the
-docs site's folder, as run, unchanged, absent or removed) and `changes` (`{"<name>": true|false}`
-for each name of .github/changes.yml) to GITHUB_OUTPUT, and the plan to GITHUB_STEP_SUMMARY. A
+docs site's folder, as run, unchanged, absent or removed; and `openapi_base`, the OpenAPI file's
+path as the base's callers passed it) and `changes` (`{"<name>": true|false}` for each name of
+.github/changes.yml) to GITHUB_OUTPUT, and the plan to GITHUB_STEP_SUMMARY. A
 gate is switched off here only for what this job sees itself: the parts and alembic.ini. A project
 with a manifest outside its parts, or without a part that its project.yaml declares, is refused.
 docs/gates.md says the rules.
@@ -177,8 +180,9 @@ def untouched(base: str, paths: list[str]) -> bool:
     return done.returncode == 0
 
 
-def passed_to_ci(commit: str, setting: str, default: str) -> set[str]:
-    """What the commit's callers of reusable-ci pass for a setting; the default where none does."""
+def passed_to_ci(commit: str, setting: str, default: str, none: str | None = None) -> set[str]:
+    """What the commit's callers of reusable-ci pass for a setting; the default where one passes
+    nothing, `none` (else the default) where there is no caller."""
     found = set()
     for name in tracked(commit, WORKFLOWS):
         try:
@@ -188,7 +192,40 @@ def passed_to_ci(commit: str, setting: str, default: str) -> set[str]:
                     found.add(str((job.get("with") or {}).get(setting, default)))
         except (yaml.YAMLError, UnicodeError, AttributeError, KeyError, TypeError):
             continue
-    return found or {default}
+    return found or {default if none is None else none}
+
+
+def openapi_of(bases: list[str]) -> tuple[str, str]:
+    """The committed OpenAPI file of the checkout and of the base."""
+    variable, default = project_parts.OPENAPI
+    head = project_parts.folder(os.environ.get(variable) or default, variable)
+    found = set()
+    for base in bases[:1]:
+        found = passed_to_ci(base, "openapi-file", default, head)
+    old = head if head in found or not found else sorted(found)[0]
+    return head, project_parts.folder(old, f"{variable} of the base")
+
+
+def dockerfile(name: str) -> bool:
+    """A name that scripts/ci/hadolint.sh lints."""
+    last = name.rpartition("/")[2]
+    named = last.startswith(("Dockerfile", "Containerfile"))
+    named = named or last.endswith((".Dockerfile", ".dockerfile"))
+    return named and not last.endswith((".md", ".markdown", ".txt", ".rst", ".adoc"))
+
+
+def contexts(commit: str) -> list[str]:
+    """The build contexts of the commit's image manifest; `.` when it cannot be read."""
+    name = project_parts.IMAGE_MANIFEST
+    if not entry(commit, name):
+        return []
+    try:
+        images = yaml.safe_load(command("git", "cat-file", "blob", f"{commit}:{name}"))["images"]
+        found = [os.path.normpath(str(image.get("context", "."))) for image in images]
+    except (Refused, yaml.YAMLError, UnicodeError, AttributeError, KeyError, TypeError):
+        return ["."]
+    # The top folder alone says nothing: the known inputs of the images cover it.
+    return [f":(literal){one}" for one in found if one != "." and not one.startswith(("..", "/"))]
 
 
 def listed(data: object, key: str) -> list[str]:
@@ -217,26 +254,55 @@ def base_listed(commit: str, folder: Path) -> list[str]:
         return []
 
 
-def check_manifests(own: list[str], allowed: list[str]) -> None:
-    """Only a part's own manifest may be anywhere unlisted; a submodule hides what it holds."""
-    known = {"pyproject.toml", *(f"{name}/package.json" for name in own)}
+def bats_folders() -> list[str]:
+    variable, default = project_parts.BATS
+    value = os.environ.get(variable) or default
+    return [project_parts.folder(one, variable) for one in value.split(" ")]
+
+
+def stray(name: str, own: dict[str, str]) -> tuple[str, str] | None:
+    """What a file says where no part looks, and the setting that names its folder; else None."""
+    above, _, last = name.rpartition("/")
+    if last in project_parts.MANIFESTS:
+        frontends = [own[part] for part in ("frontend", "frontend-astro", "docs")]
+        known = {"pyproject.toml", *(f"{f}/package.json" for f in frontends)}
+        if name in known:
+            return None
+        return (
+            "a manifest outside the project's parts",
+            "frontend-directory, astro-directory or docs-directory",
+        )
+    if last == "Chart.yaml" and not name.startswith(f"{own['chart']}/"):
+        return "a chart outside the chart folder", "chart-directory"
+    if last.endswith(".bats") and above not in bats_folders():
+        return "a bats file that no job runs", "bats-directories"
+    if last == "kyverno-test.yaml" and not name.startswith(f"{own['policies']}/"):
+        return "a policy test outside the policy folder", "policy-directory"
+    return None
+
+
+def check_manifests(own: dict[str, str], allowed: list[str]) -> None:
+    """Only what a part looks at may be anywhere unlisted; a submodule hides what it holds."""
     # Not --format: its %(path) quotes an unusual name, and a quoted manifest goes unseen.
     for record in tracked("HEAD", what=None):
         about, _, name = record.partition("\t")
         mode = about.partition(" ")[0]
-        above, _, last = name.rpartition("/")
+        above = name.rpartition("/")[0]
         submodule = mode == "160000"
-        if not submodule and (last not in project_parts.MANIFESTS or name in known):
+        found = ("a submodule", "a part's setting") if submodule else stray(name, own)
+        if not found:
             continue
         if any(name == f or name.startswith(f"{f}/") for f in allowed):
             continue
         # `.` is the files at the top, and a submodule is a folder.
         if not submodule and not above and "." in allowed:
             continue
-        what = "a submodule" if submodule else "a manifest outside the project's parts"
+        what, setting = found
+        if submodule:
+            setting = "frontend-directory, astro-directory or docs-directory"
         raise Refused(
-            f"{name}: {what}. Name the part's folder with frontend-directory, astro-directory or "
-            f"docs-directory, or list it in manifest_folders of {PROJECT} on the default branch"
+            f"{name}: {what}. Name its folder with {setting}, or list it in manifest_folders of "
+            f"{PROJECT} on the default branch"
         )
 
 
@@ -246,6 +312,7 @@ def settings_of(folder: Path, bases: list[str]) -> tuple[dict[str, str], set[str
     Refuses a manifest outside the parts and a declared folder that is nowhere.
     """
     own, changed = {}, set()
+    bats_folders()  # a wrong value is refused even when the project has no bats file yet
     for part, (variable, default) in project_parts.FOLDERS.items():
         own[part] = project_parts.folder(os.environ.get(variable) or default, variable)
         setting = variable.lower().replace("_", "-")
@@ -255,7 +322,9 @@ def settings_of(folder: Path, bases: list[str]) -> tuple[dict[str, str], set[str
         if own[part] != default and not any(entry(c, own[part]) for c in ["HEAD", *bases]):
             raise Refused(f"{variable}: {own[part]!r} is not in the project")
     head = read_yaml(Path(head_file(PROJECT)))
-    declared = {*listed(head, "frontends"), *listed(head, "docs_site")}
+    declared = {
+        name for key in ("frontends", "docs_site", "dockerfiles") for name in listed(head, key)
+    }
     for name in sorted(declared):
         if not any(entry(c, name) for c in ["HEAD", *bases]):
             raise Refused(f"{PROJECT} declares {name!r}, which is not in the project")
@@ -263,11 +332,13 @@ def settings_of(folder: Path, bases: list[str]) -> tuple[dict[str, str], set[str
     if bases:
         lists = [base_listed(base, folder) for base in bases]
         allowed = [name for name in lists[0] if all(name in other for other in lists)]
-    check_manifests(list(own.values()), allowed)
+    check_manifests(own, allowed)
     return own, changed, declared
 
 
-def part_states(folder: Path, bases: list[str], filters: dict[str, bool]) -> dict[str, str]:
+def part_states(
+    folder: Path, bases: list[str], filters: dict[str, bool], openapi: tuple[str, str]
+) -> dict[str, str]:
     """run, unchanged, absent or removed for each part, and `site` for the docs site's folder."""
     own, changed, declared = settings_of(folder, bases)
     commits = ["HEAD", *bases]
@@ -278,7 +349,13 @@ def part_states(folder: Path, bases: list[str], filters: dict[str, bool]) -> dic
         part: [any(entry(c, name) for name in names) for c in commits]
         for part, names in paths.items()
     }
-    markdown = [any(name.endswith(".md") for name in tracked(c)) for c in commits]
+    files = [tracked(c) for c in commits]
+    dockerfiles = sorted({name for found in files for name in found if dockerfile(name)})
+    paths["images"] = [project_parts.IMAGE_MANIFEST, *dockerfiles]
+    there["images"] = [any(entry(c, name) for name in paths["images"]) for c in commits]
+    paths["shell"] = sorted({n for found in files for n in found if n.endswith((".sh", ".bats"))})
+    there["shell"] = [any(n.endswith((".sh", ".bats")) for n in found) for found in files]
+    markdown = [any(name.endswith(".md") for name in found) for found in files]
     there["docs"] = [a or b for a, b in zip(there["site"], markdown, strict=True)]
     paths["docs"] = paths["site"]
     # A pull request may remove a part only while the project keeps another with code.
@@ -287,17 +364,25 @@ def part_states(folder: Path, bases: list[str], filters: dict[str, bool]) -> dic
     def state(part: str) -> str:
         head, base = there[part][0], any(there[part][1:])
         setting = "docs" if part == "site" else part
-        if setting in changed:
+        if setting in changed or (part == "backend" and openapi[0] != openapi[1]):
             return "run"
         if not head and not base:
             return "absent"
         gone = not head and all(nothing_at("HEAD", name) for name in paths[part])
         if gone and keeps_code and not declared & set(paths[part]):
             return "removed"
-        if part == "site" or filters.get(project_parts.FILTERS[part]) is not False:
+        if part in ("site", *project_parts.ALWAYS):
             return "run"
-        look = list(project_parts.BACKEND_PATHS) if part == "backend" else list(paths[part])
+        if filters.get(project_parts.FILTERS[part]) is not False:
+            return "run"
+        backend = [*project_parts.BACKEND_PATHS, openapi[0]]
+        look = backend if part == "backend" else list(paths[part])
         look += project_parts.DOCS_PATHS if part == "docs" else []
+        look += project_parts.ALSO_UNCHANGED.get(part, [])
+        if part == "images":
+            look = [f":(literal){name}" for name in paths[part]]
+            look += [*project_parts.ALSO_UNCHANGED[part], own["frontend"], own["frontend-astro"]]
+            look += [one for c in commits for one in contexts(c)]
         return "unchanged" if untouched(bases[0], look) else "run"
 
     states = {part: state(part) for part in [*project_parts.FILTERS, "site"]}
@@ -362,14 +447,15 @@ def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
     # Towards another branch the default branch's bar holds too, for the same reason.
     bases = [base] if filtered or not base else [base, default_tip(default)]
     unchanged = changes if pull_request and filtered else {}
-    states = part_states(folder, [b for b in bases if b], unchanged)
+    openapi = openapi_of([b for b in bases if b])
+    states = part_states(folder, [b for b in bases if b], unchanged, openapi)
     off = not_needed(states)
     if not os.path.lexists(DATABASE) and not any(b and entry(b, DATABASE) for b in bases):
         off["migration-lint"] = "no-database"
     plan = planned(folder, bases[0], off)
     if len(bases) > 1:
         plan = both(plan, planned(folder, bases[1], off))
-    plan["parts"] = states
+    plan["parts"], plan["openapi_base"] = states, openapi[1]
     # The runner reads "##[" anywhere in a log line; escaped, the JSON means the same.
     return json.dumps(plan, sort_keys=True).replace("#[", "#\\u005b"), changes
 

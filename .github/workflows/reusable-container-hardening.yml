@@ -1,0 +1,139 @@
+# The container-hardening gate for the project that calls it: hadolint over every Dockerfile and, on a pull request,
+# each image of the manifest built without a push and checked. It gets no secret and no registry right. A called
+# workflow takes the gate's mode as an input and reports the gate's result (docs/gates.md).
+name: Container hardening
+
+on:
+  workflow_call:
+    inputs:
+      required:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      healthcheck-exempt-ids:
+        description: Image ids that may declare no health check, one space between.
+        type: string
+        default: frontend-astro waf
+      unsigned-base-images:
+        description: A file of the project with the unsigned bases it accepts; empty is this repository's list.
+        type: string
+        default: ""
+    outputs:
+      report:
+        description: One result for each gate, as JSON.
+        value: ${{ jobs.report.outputs.report }}
+
+permissions: {}
+
+jobs:
+  settings:
+    name: Settings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      healthcheck-exempt-ids: ${{ steps.settings.outputs.healthcheck-exempt-ids }}
+      unsigned-base-images: ${{ steps.settings.outputs.unsigned-base-images }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: settings
+        uses: $/.github/actions/check-part-settings
+        with:
+          healthcheck-exempt-ids: ${{ inputs.healthcheck-exempt-ids }}
+          unsigned-base-images: ${{ inputs.unsigned-base-images }}
+
+  hadolint:
+    name: Dockerfile lint (hadolint)
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/lint-dockerfiles
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  plan:
+    name: Plan the image checks
+    needs: [settings]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        uses: $/.github/actions/plan-images
+        with:
+          healthcheck-exempt-ids: ${{ needs.settings.outputs.healthcheck-exempt-ids }}
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  images:
+    name: Image checks (${{ matrix.id }})
+    needs: [settings, plan]
+    if: github.event_name == 'pull_request' && needs.plan.outputs.matrix != ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/check-image
+        with:
+          entry: ${{ toJSON(matrix) }}
+          ref: image-checks-pr/${{ matrix.id }}:pr
+          healthcheck-exempt-ids: ${{ needs.settings.outputs.healthcheck-exempt-ids }}
+          unsigned-base-images: ${{ needs.settings.outputs.unsigned-base-images }}
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # One result for each gate: the caller's final check reads this, not the result of the call.
+  report:
+    name: Gate report
+    needs: [settings, hadolint, plan, images]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - id: report
+        uses: $/.github/actions/report-gates
+        with:
+          needs: ${{ toJSON(needs) }}
+          gates: >-
+            ${{ github.event_name == 'pull_request' && '{"container-hardening": ["settings", "hadolint", "plan", "images"]}'
+            || '{"container-hardening": ["settings", "hadolint"]}' }}

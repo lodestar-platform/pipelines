@@ -1,0 +1,60 @@
+name: Check the settings of a part
+description: >-
+  Check the project's settings of the chart, image and shell workflows before a job uses one
+  (scripts/part_settings.py). The workspace is the project's checkout. An empty input is not checked.
+inputs:
+  chart-directory:
+    description: The chart's folder.
+    default: ""
+  policy-directory:
+    description: The folder of the Kyverno policies.
+    default: ""
+  bats-directories:
+    description: Folders of bats files.
+    default: ""
+  bats-tools:
+    description: Tools for the project's scripts/tools.sh install.
+    default: ""
+  unsigned-base-images:
+    description: A file of the project.
+    default: ""
+  healthcheck-exempt-ids:
+    description: Image ids that may declare no health check.
+    default: ""
+outputs:
+  chart-directory:
+    description: Checked.
+    value: ${{ steps.settings.outputs.chart-directory }}
+  policy-directory:
+    description: Checked.
+    value: ${{ steps.settings.outputs.policy-directory }}
+  bats-directories:
+    description: Checked.
+    value: ${{ steps.settings.outputs.bats-directories }}
+  bats-tools:
+    description: Checked.
+    value: ${{ steps.settings.outputs.bats-tools }}
+  bats-tools-key:
+    description: Checked.
+    value: ${{ steps.settings.outputs.bats-tools-key }}
+  unsigned-base-images:
+    description: Checked.
+    value: ${{ steps.settings.outputs.unsigned-base-images }}
+  healthcheck-exempt-ids:
+    description: Checked.
+    value: ${{ steps.settings.outputs.healthcheck-exempt-ids }}
+runs:
+  using: composite
+  steps:
+    - id: settings
+      name: Check the settings
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART_DIRECTORY: ${{ inputs.chart-directory }}
+        POLICY_DIRECTORY: ${{ inputs.policy-directory }}
+        BATS_DIRECTORIES: ${{ inputs.bats-directories }}
+        BATS_TOOLS: ${{ inputs.bats-tools }}
+        UNSIGNED_BASE_IMAGES: ${{ inputs.unsigned-base-images }}
+        HEALTHCHECK_EXEMPT_IDS: ${{ inputs.healthcheck-exempt-ids }}
+      run: python3 "$OWN/scripts/part_settings.py"

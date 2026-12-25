@@ -15,6 +15,18 @@ inputs:
   docs-directory:
     description: The folder of the docs site.
     default: docs-site
+  chart-directory:
+    description: The chart's folder.
+    default: charts/app
+  policy-directory:
+    description: The folder of the Kyverno policies.
+    default: deploy/policies
+  bats-directories:
+    description: Folders of bats files, one space between.
+    default: infra/security/local/tests tests/scripts
+  openapi-file:
+    description: The committed OpenAPI file.
+    default: frontend-nextjs/lib/api/openapi.json
 outputs:
   plan:
     description: The JSON of gate_planner.py.
@@ -46,5 +58,9 @@ runs:
         FRONTEND_DIRECTORY: ${{ inputs.frontend-directory }}
         ASTRO_DIRECTORY: ${{ inputs.astro-directory }}
         DOCS_DIRECTORY: ${{ inputs.docs-directory }}
+        CHART_DIRECTORY: ${{ inputs.chart-directory }}
+        POLICY_DIRECTORY: ${{ inputs.policy-directory }}
+        BATS_DIRECTORIES: ${{ inputs.bats-directories }}
+        OPENAPI_FILE: ${{ inputs.openapi-file }}
       run: |
         "$RUNNER_TEMP/plan-venv/bin/python" "$OWN/scripts/plan_run.py"

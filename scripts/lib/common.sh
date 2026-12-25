@@ -446,3 +446,11 @@ _lib_redact_insert() {
   done
   _LIB_REDACT_VALUES=("${_LIB_REDACT_VALUES[@]:0:i}" "${v}" "${_LIB_REDACT_VALUES[@]:i}")
 }
+log_info() {
+  _lib_mask "$*"
+  printf '%s%sℹ  %s%s\n' "$(_lib_ts)" "${C_BLU}" "${_LM}" "${C_RST}"
+}
+log_ok() {
+  _lib_mask "$*"
+  printf '%s%s✅ %s%s\n' "$(_lib_ts)" "${C_GREEN}" "${_LM}" "${C_RST}"
+}

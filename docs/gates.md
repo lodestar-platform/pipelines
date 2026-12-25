@@ -191,11 +191,20 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 | `frontend` | its folder is there | `lint`, `unit-tests`, `api-compatibility`, `accessibility`, `lighthouse` |
 | `frontend-astro` | its folder is there | `lint`, `unit-tests`, `accessibility`, `lighthouse` |
 | `docs` | the docs site's folder or a tracked Markdown file is there | `docs` |
+| `chart` | the chart's folder is there | `chart` |
+| `images` | a tracked Dockerfile or `.github/container-images.yml` is there | `container-hardening` |
+| `shell` | a tracked `.sh` or `.bats` file is there; never `unchanged` | `shell-policy-tests` |
+| `policies` | the policy folder is there; never `unchanged` | `shell-policy-tests` (its Kyverno tests) |
 
 - `absent`: neither the pull request nor its base has it.
 - `unchanged`: only on a pull request to the default branch, when the base's filter file answers false for the part's
   name (`frontend_astro` for `frontend-astro`) **and** git shows no change there: the part's folder; for the backend its
-  four marks, `alembic` and `tests`; for `docs` the site's folder, every `.md` file, `lychee.toml` and `Makefile`.
+  four marks, `alembic` and `tests`; for `docs` the site's folder, every `.md` file, `lychee.toml` and `Makefile`; for
+  `chart` the folder, `project.yaml`, `Makefile`, `scripts`, `deploy`, `infra`, `.github`, `tools` and the mise files; for
+  `images` the Dockerfiles, the manifest and its contexts, both frontends' folders, the backend's paths, `.github`,
+  `scripts`, `tools`, the mise files, `.dockerignore`, `.hadolint.yaml`, `.hadolint.yml`, `README.md`, `LICENSE` and
+  `VERSION`. A manifest context of `.` adds nothing: **a folder at the top that a Dockerfile copies must be in the
+  project's `images` filter**, else a change there leaves the images `unchanged`.
 - `removed`: the pull request deletes the whole part, and the run's summary says so in bold. Only when all of this
   holds: the base has it; nothing is at its path any more, no file, link or submodule (for the backend all four marks);
   the folder setting of the callers is the same in base and pull request; `project.yaml` no longer declares it; another
@@ -204,10 +213,11 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
   ([README.md](README.md)), and so does a folder that `frontends` or `docs_site` of `project.yaml` declares and that is
   nowhere. A part moved to another place is therefore found, not taken for removed, unless a listed folder holds it.
 - A gate is switched off only when every part that holds it is unchanged, absent or removed: `paths-unchanged` if one
-  is unchanged, else `no-frontend`, `no-backend` or `no-docs` where the policy allows it. Without a backend,
+  is unchanged, else `no-frontend`, `no-backend`, `no-docs`, `no-chart` or `no-images` where the policy allows it. `shell-policy-tests`
+  is never switched off by a part: its call always runs. Without a backend,
   `api-compatibility` is `no-backend` and `migration-lint` is `no-database`. `lint` and `unit-tests` have no such reason:
   in a project without any part they stay required and fail.
-- A call of `reusable-ci.yml` runs when a part of one of its gates is `run`. The frontend's call also runs for a change
+- A call of `reusable-ci.yml` runs when a part of one of its gates is `run` (the shell call: always). The frontend's call also runs for a change
   of the backend alone (the OpenAPI drift check) or of the static frontend alone (the guards); its other jobs are then
   skipped.
 - The `docs` gate checks the Markdown's links and the guides' shell blocks. With a docs site it also builds and checks
@@ -238,6 +248,43 @@ JSON object with each of its gates and the real result of that gate's jobs (`suc
 
 An advisory or off gate that reports `failure` or `cancelled` is a warning. Everything else fails. Exit 1 on a
 problem, 2 on a file that cannot be read.
+
+## Shared checks and the project's code
+
+A job's steps share the machine: the project's code (its make targets, scripts, tests, package installs) could replace
+this repository's scripts and tools, or set `BASH_ENV` for the steps after it. So the shared checks run first. The
+chart job starts with `ct lint`, which also fetches the chart's dependencies for the renders, and ends with
+`kubeconform` and `make ci-chart-tests`; the shell job runs the Kyverno tests before it
+installs the project's tools and runs its bats files.
+
+Where this cannot hold, the check is only as good as the project's code is honest:
+
+- `kubeconform.sh` runs the project's bootstrap script, so its renders after that script are checked behind project
+  code.
+- `migration-lint` renders the SQL with the project's Alembic, after the project's install.
+- The Lighthouse budgets judge what the project's build made.
+- The coverage floor is judged by the project's own Python environment, after `make unit-test`.
+- Where a job needs both languages, `setup-node` runs after the project's Python packages are installed.
+- `setup-node` checks the pnpm version after the project's script installed it, and Playwright's system packages and
+  browser come from the project's own Playwright.
+- The image checks run what the project's Dockerfile built, in containers.
+
+## Configuration files
+
+A configuration file of the project may not switch a check off (`scripts/config_guard.py`, before the check):
+
+| Tool | Refused | Named in the summary |
+|---|---|---|
+| hadolint (`.hadolint.yaml`, `.hadolint.yml`) | `no-fail`, `failure-threshold` `none` or `ignore` | another `failure-threshold`, `ignored`, `override` |
+| shellcheck (every tracked `.shellcheckrc` and `shellcheckrc`) | a `disable` with anything but single codes (`all`, a range), also in a comment; a link | each `disable`; the folders of the relaxed list |
+| `ct` (`.github/ct.yaml`) | every key that can run a command, pass arguments to helm or leave a chart out, and any key not known; a missing `lint-conf` or `chart-yaml-schema`, for which `ct` would look by itself | `chart-yaml-schema` (the project's schema); `validate-*` keys, which have no effect |
+| yamllint (`ct`'s `lint-conf` and what it extends) | `ignore`, `ignore-from-file` | disabled and warning-only rules, `extends` |
+
+Chart.yaml validation and YAML linting are turned on on the command line. `shfmt` gets its options on the command line
+and applies no `.editorconfig` ignore rule to the files it is given; `kubeconform` and `promtool` read no
+configuration file. `kyverno test` fails when the policy tests hold no result at all. Comments that switch a rule off
+inside a checked file (`# shellcheck disable=...`, `# hadolint ignore=...`, `# yamllint disable...`) stay allowed: a
+reader of the change sees them.
 
 ## Modes inside a called workflow
 

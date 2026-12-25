@@ -1,0 +1,24 @@
+name: Lint the Dockerfiles
+description: >-
+  hadolint over every tracked Dockerfile and Containerfile of the project (scripts/ci/hadolint.sh); none found
+  fails. hadolint, its pin and the script are those of this action's commit.
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned hadolint
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/tools.sh" only hadolint
+    - name: hadolint's configuration switches nothing off
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/lint-venv"
+        "$RUNNER_TEMP/lint-venv/bin/python" "$OWN/scripts/config_guard.py" hadolint
+    - name: hadolint
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/ci/hadolint.sh"

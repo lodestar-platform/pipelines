@@ -1,0 +1,101 @@
+# The shell-policy-tests gate for the project that calls it: shell lint, secret templates, the project's bats files
+# and its Kyverno tests. A called workflow takes the gate's mode as an input and reports the gate's result
+# (docs/gates.md). Paths and tool names are settings; none can switch the gate off.
+name: Shell, secret and policy tests
+
+on:
+  workflow_call:
+    inputs:
+      required:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      policies:
+        description: Whether the project has Kyverno policies (the plan's answer).
+        type: boolean
+        default: true
+      policy-directory:
+        description: The folder of the Kyverno policies and their tests.
+        type: string
+        default: deploy/policies
+      bats-directories:
+        description: Folders of bats files, one space between.
+        type: string
+        default: infra/security/local/tests tests/scripts
+      bats-tools:
+        description: Tools for the project's scripts/tools.sh install, one space between.
+        type: string
+        default: shellcheck shfmt bats yq kyverno squawk oasdiff lychee helm4 promtool jq mise
+    outputs:
+      report:
+        description: One result for each gate, as JSON.
+        value: ${{ jobs.report.outputs.report }}
+
+permissions: {}
+
+jobs:
+  settings:
+    name: Settings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      policy-directory: ${{ steps.settings.outputs.policy-directory }}
+      bats-directories: ${{ steps.settings.outputs.bats-directories }}
+      bats-tools: ${{ steps.settings.outputs.bats-tools }}
+      bats-tools-key: ${{ steps.settings.outputs.bats-tools-key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: settings
+        uses: $/.github/actions/check-part-settings
+        with:
+          policy-directory: ${{ inputs.policy-directory }}
+          bats-directories: ${{ inputs.bats-directories }}
+          bats-tools: ${{ inputs.bats-tools }}
+
+  shell:
+    name: Shell, secrets and security tests
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/check-shell
+        with:
+          policies: ${{ inputs.policies }}
+          policy-directory: ${{ needs.settings.outputs.policy-directory }}
+          bats-directories: ${{ needs.settings.outputs.bats-directories }}
+          bats-tools: ${{ needs.settings.outputs.bats-tools }}
+          bats-tools-key: ${{ needs.settings.outputs.bats-tools-key }}
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # One result for each gate: the caller's final check reads this, not the result of the call.
+  report:
+    name: Gate report
+    needs: [settings, shell]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - id: report
+        uses: $/.github/actions/report-gates
+        with:
+          needs: ${{ toJSON(needs) }}
+          gates: >-
+            {"shell-policy-tests": ["settings", "shell"]}

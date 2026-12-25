@@ -10,6 +10,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "plan_run.py"
+sys.path.insert(0, str(ROOT / "scripts"))
+import parts  # noqa: E402
+
 FILTERS = "backend:\n  patterns: ['^src/']\ndocs:\n  patterns: ['^docs/']\n"
 BACKEND = ("lint", "unit-tests", "migration-lint", "integration-tests")
 OVERRIDE = """\
@@ -304,6 +307,8 @@ ALL = {
     "docs-site/a": "1\n",
 }
 PARTS = ("backend", "frontend", "frontend-astro", "docs")
+# The parts that ALL does not have.
+NONE = {"chart": "absent", "images": "absent", "shell": "absent", "policies": "absent"}
 
 
 def reasons(plan, *gates):
@@ -320,6 +325,7 @@ def test_a_backend_change_leaves_the_frontends_unchanged(project, tmp_path):
     assert plan["parts"] == {
         **dict(zip(PARTS, ("run", *["unchanged"] * 3), strict=True)),
         "site": "run",
+        **NONE,
     }
     found = reasons(plan, *HELD)
     assert found.pop("accessibility") == found.pop("docs") == "paths-unchanged"
@@ -344,7 +350,7 @@ def test_with_every_part_unchanged_the_held_gates_are_off(project, tmp_path):
 def test_filters_that_name_no_frontend_keep_it_running(project, tmp_path):
     files = {**ALL, ".github/changes.yml": "backend:\n  patterns: ['^src/']\n"}
     plan, _ = pr(project, tmp_path, files, {"src/a.py": "2\n"})
-    assert set(plan["parts"].values()) == {"run"}
+    assert {s for p, s in plan["parts"].items() if p not in NONE} == {"run"}
 
 
 @pytest.mark.parametrize("folder", ["frontend-nextjs", "frontend-astro", "docs-site"])
@@ -360,6 +366,7 @@ def test_on_main_a_missing_part_is_absent_and_names_the_reason(project, tmp_path
     assert plan["parts"] == {
         **dict(zip(PARTS, ("run", *["absent"] * 3), strict=True)),
         "site": "absent",
+        **NONE,
     }
     found = reasons(plan, "accessibility", "lighthouse", "docs", "lint")
     assert found["accessibility"] == "no-frontend" and found["docs"] == "no-docs"
@@ -669,3 +676,328 @@ def test_a_file_name_that_is_no_text_does_not_stop_the_plan(project, tmp_path):
 def test_a_manifest_in_a_folder_with_an_unusual_name_is_found(project, tmp_path, folder):
     commit(project, {**ALL, f"{folder}/package.json": "{}\n"})
     assert "manifest" in run(project, tmp_path, event="push", code=2).stderr
+
+
+BACKEND_ONLY = {**BASE, ".github/changes.yml": FOUR, "openapi.json": "1\n"}
+
+
+def test_a_backend_alone_keeps_api_compatibility(project, tmp_path):
+    plan, _ = pr(project, tmp_path, BACKEND_ONLY, {"src/a.py": "2\n"})
+    assert reasons(plan, "api-compatibility") == {"api-compatibility": ""}
+
+
+def test_the_base_s_openapi_file_is_the_one_of_the_base_s_caller(project, tmp_path):
+    files = {**BACKEND_ONLY, CALLER: caller(**{"openapi-file": "openapi.json"})}
+    head = {CALLER: caller(**{"openapi-file": "new.json"})}
+    plan, _ = pr(project, tmp_path, {**files, "new.json": "1\n"}, head, OPENAPI_FILE="new.json")
+    assert plan["openapi_base"] == "openapi.json" and plan["parts"]["backend"] == "run"
+
+
+def test_without_a_caller_in_the_base_its_openapi_file_is_the_head_s(project, tmp_path):
+    plan, _ = pr(project, tmp_path, BACKEND_ONLY, {}, OPENAPI_FILE="openapi.json")
+    assert plan["openapi_base"] == "openapi.json"
+
+
+def test_a_base_caller_that_passes_nothing_used_the_default(project, tmp_path):
+    files = {**BACKEND_ONLY, CALLER: caller()}
+    head = {CALLER: caller(**{"openapi-file": "openapi.json"})}
+    plan, _ = pr(project, tmp_path, files, head, OPENAPI_FILE="openapi.json")
+    assert plan["openapi_base"] == "frontend-nextjs/lib/api/openapi.json"
+
+
+@pytest.mark.parametrize("value", ["..", "/tmp/x", "a b", "${{ vars.X }}"])
+def test_an_openapi_file_that_is_no_path_of_the_project_is_refused(project, tmp_path, value):
+    commit(project, ALL)
+    done = run(project, tmp_path, event="push", code=2, OPENAPI_FILE=value)
+    assert "OPENAPI_FILE" in done.stderr
+
+
+def test_a_change_of_the_openapi_file_alone_runs_the_backend(project, tmp_path):
+    names = ("backend", "frontend", "frontend_astro", "docs")
+    narrow = "".join(f"{n}:\n  patterns: ['^none/']\n" for n in names)
+    files = {**ALL, ".github/changes.yml": narrow, "openapi.json": "1\n"}
+    plan, _ = pr(project, tmp_path, files, {"openapi.json": "2\n"}, OPENAPI_FILE="openapi.json")
+    assert plan["parts"]["backend"] == "run"
+
+
+def test_the_last_frontend_beside_a_backend_can_be_removed(project, tmp_path):
+    files = {**BASE, "frontend-nextjs/a": "1\n"}
+    plan, _ = pr(project, tmp_path, files, {"frontend-nextjs/a": None})
+    assert plan["parts"]["frontend"] == "removed"
+    assert reasons(plan, "api-compatibility") == {"api-compatibility": ""}
+
+
+CHARTED = {**ALL, "charts/app/Chart.yaml": "1\n", "charts/app/values.yaml": "1\n"}
+
+
+def test_a_chart_is_a_part(project, tmp_path):
+    commit(project, CHARTED)
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["chart"] == "run" and reasons(plan, "chart") == {"chart": ""}
+
+
+def test_without_a_chart_the_gate_is_off(project, tmp_path):
+    commit(project, ALL)
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["chart"] == "absent" and reasons(plan, "chart") == {"chart": "no-chart"}
+
+
+def test_without_a_name_in_the_filter_file_the_chart_is_checked(project, tmp_path):
+    plan, _ = pr(project, tmp_path, CHARTED, {"README": "x\n"})
+    assert plan["parts"]["chart"] == "run"
+
+
+@pytest.mark.parametrize(
+    ("changed", "state"),
+    [
+        ("README", "unchanged"),
+        ("charts/app/values.yaml", "run"),
+        ("project.yaml.bak", "unchanged"),
+        ("Makefile", "run"),
+        ("scripts/x.sh", "run"),
+        ("deploy/cloudflared/a.yaml", "run"),
+        ("infra/k8s/bootstrap/values.yaml", "run"),
+    ],
+)
+def test_an_unchanged_chart_needs_filter_and_git(project, tmp_path, changed, state):
+    files = {**CHARTED, ".github/changes.yml": FOUR + "chart:\n  patterns: ['^none/']\n"}
+    plan, _ = pr(project, tmp_path, files, {changed: "2\n"})
+    assert plan["parts"]["chart"] == state
+
+
+def test_a_removed_chart_is_removed(project, tmp_path):
+    gone = {"charts/app/Chart.yaml": None, "charts/app/values.yaml": None}
+    plan, _ = pr(project, tmp_path, CHARTED, gone)
+    assert plan["parts"]["chart"] == "removed"
+    assert "removes the chart" in (tmp_path / "summary").read_text()
+
+
+def test_a_chart_in_another_folder_is_named_by_the_setting(project, tmp_path):
+    commit(project, {**BASE, "deploy/chart/Chart.yaml": "1\n"})
+    plan, _ = run(project, tmp_path, event="push", CHART_DIRECTORY="deploy/chart")
+    assert plan["parts"]["chart"] == "run"
+
+
+def test_a_changed_chart_setting_runs_the_chart(project, tmp_path):
+    files = {**CHARTED, ".github/changes.yml": FOUR + "chart:\n  patterns: ['^none/']\n"}
+    files[CALLER] = caller(**{"chart-directory": "other"})
+    files["other/Chart.yaml"] = "1\n"
+    files["project.yaml"] = "name: x\nmanifest_folders: [other]\n"
+    plan, _ = pr(project, tmp_path, files, {CALLER: caller()})
+    assert plan["parts"]["chart"] == "run"
+
+
+@pytest.mark.parametrize("name", ["deploy/x/Chart.yaml", "Chart.yaml"])
+def test_a_chart_outside_the_chart_folder_stops_the_plan(project, tmp_path, name):
+    commit(project, {**CHARTED, name: "1\n"})
+    done = run(project, tmp_path, event="push", code=2)
+    assert name in done.stderr and "chart-directory" in done.stderr
+
+
+def test_a_subchart_and_a_listed_chart_are_fine(project, tmp_path):
+    files = {**CHARTED, "charts/app/charts/sub/Chart.yaml": "1\n", "b/Chart.yaml": "1\n"}
+    files["project.yaml"] = "name: x\nmanifest_folders: [b]\n"
+    commit(project, files)
+    run(project, tmp_path, event="push")
+
+
+MANIFEST = ".github/container-images.yml"
+IMAGED = {
+    **ALL,
+    "Dockerfile.backend": "FROM x\n",
+    MANIFEST: "images:\n  - id: a\n    context: svc\n",
+}
+NARROW_IMAGES = FOUR + "images:\n  patterns: ['^none/']\n"
+
+
+@pytest.mark.parametrize("name", ["Dockerfile", "a/b.Dockerfile", "Containerfile.x", MANIFEST])
+def test_a_dockerfile_or_the_manifest_alone_makes_images(project, tmp_path, name):
+    commit(project, {**ALL, name: "images: []\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["images"] == "run" and reasons(plan, "container-hardening") == {
+        "container-hardening": ""
+    }
+
+
+@pytest.mark.parametrize("name", ["Dockerfile-notes.md", "docs/Dockerfile.txt"])
+def test_a_document_named_like_a_dockerfile_is_none(project, tmp_path, name):
+    commit(project, {**ALL, name: "x\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["images"] == "absent"
+    assert reasons(plan, "container-hardening") == {"container-hardening": "no-images"}
+
+
+@pytest.mark.parametrize(
+    ("changed", "state"),
+    [
+        ("README", "unchanged"),
+        ("charts/app/values.yaml", "unchanged"),
+        ("Dockerfile.backend", "run"),
+        ("new.Dockerfile", "run"),
+        (MANIFEST, "run"),
+        ("src/a.py", "run"),
+        ("frontend-nextjs/a", "run"),
+        (".dockerignore", "run"),
+        ("svc/main.go", "run"),
+    ],
+)
+def test_unchanged_images_need_filter_and_git(project, tmp_path, changed, state):
+    files = {**IMAGED, ".github/changes.yml": NARROW_IMAGES, "svc/x": "1\n"}
+    head = {changed: "images:\n  - id: a\n    context: svc\n# 2\n"}
+    plan, _ = pr(project, tmp_path, files, head)
+    assert plan["parts"]["images"] == state
+
+
+def test_removed_images_are_removed(project, tmp_path):
+    plan, _ = pr(project, tmp_path, IMAGED, {"Dockerfile.backend": None, MANIFEST: None})
+    assert plan["parts"]["images"] == "removed"
+
+
+def test_the_manifest_alone_removed_is_not_a_removal(project, tmp_path):
+    plan, _ = pr(project, tmp_path, IMAGED, {MANIFEST: None})
+    assert plan["parts"]["images"] == "run"
+
+
+@pytest.mark.parametrize(
+    "text", ["name: x\ndockerfiles: [Dockerfile.gone]\n", "name: x\ndockerfiles: x\n"]
+)
+def test_a_declared_dockerfile_that_is_nowhere_stops_the_plan(project, tmp_path, text):
+    commit(project, {**IMAGED, "project.yaml": text})
+    done = run(project, tmp_path, event="push", code=2)
+    assert "project.yaml" in done.stderr
+
+
+def test_a_dockerfile_still_declared_is_not_removed(project, tmp_path):
+    files = {**IMAGED, "project.yaml": "name: x\ndockerfiles: [Dockerfile.backend]\n"}
+    plan, _ = pr(project, tmp_path, files, {"Dockerfile.backend": None, MANIFEST: None})
+    assert plan["parts"]["images"] == "run"
+
+
+SHELLED = {**ALL, "scripts/a.sh": "1\n", "tests/scripts/a.bats": "1\n"}
+POLICIED = {
+    **SHELLED,
+    "deploy/policies/p.yaml": "1\n",
+    "deploy/policies/t/kyverno-test.yaml": "1\n",
+}
+NARROW_SHELL = FOUR + "shell:\n  patterns: ['^none/']\npolicies:\n  patterns: ['^none/']\n"
+GATE = "shell-policy-tests"
+
+
+@pytest.mark.parametrize("name", ["a.sh", "tests/scripts/a.bats"])
+def test_a_shell_file_alone_makes_the_shell_part(project, tmp_path, name):
+    commit(project, {**ALL, name: "1\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert (plan["parts"]["shell"], plan["parts"]["policies"]) == ("run", "absent")
+    assert reasons(plan, GATE) == {GATE: ""}
+
+
+def test_without_shell_and_policies_no_reason_switches_the_gate_off(project, tmp_path):
+    commit(project, ALL)
+    plan, _ = run(project, tmp_path, event="push")
+    assert reasons(plan, GATE) == {GATE: ""}
+
+
+@pytest.mark.parametrize("changed", ["README", "x/y.sh", "deploy/policies/p.yaml"])
+def test_the_shell_gate_is_never_narrowed_by_changed_files(project, tmp_path, changed):
+    files = {**POLICIED, ".github/changes.yml": NARROW_SHELL}
+    plan, _ = pr(project, tmp_path, files, {changed: "2\n"})
+    assert (plan["parts"]["shell"], plan["parts"]["policies"]) == ("run", "run")
+    assert reasons(plan, GATE) == {GATE: ""}
+
+
+def test_a_pull_request_that_removes_the_policies_says_so(project, tmp_path):
+    gone = {"deploy/policies/p.yaml": None, "deploy/policies/t/kyverno-test.yaml": None}
+    plan, _ = pr(project, tmp_path, POLICIED, gone)
+    assert plan["parts"]["policies"] == "removed" and plan["parts"]["shell"] == "run"
+    assert "removes the policy tests" in (tmp_path / "summary").read_text()
+
+
+@pytest.mark.parametrize(
+    ("name", "setting"),
+    [
+        ("other/a.bats", "bats-directories"),
+        ("tests/scripts/sub/a.bats", "bats-directories"),
+        ("deploy/x/kyverno-test.yaml", "policy-directory"),
+    ],
+)
+def test_a_test_where_no_job_runs_it_stops_the_plan(project, tmp_path, name, setting):
+    commit(project, {**POLICIED, name: "1\n"})
+    done = run(project, tmp_path, event="push", code=2)
+    assert name in done.stderr and setting in done.stderr
+
+
+def test_the_settings_name_the_test_folders(project, tmp_path):
+    files = {**ALL, "t/a.bats": "1\n", "pol/kyverno-test.yaml": "1\n"}
+    commit(project, files)
+    plan, _ = run(project, tmp_path, event="push", BATS_DIRECTORIES="t", POLICY_DIRECTORY="pol")
+    assert (plan["parts"]["shell"], plan["parts"]["policies"]) == ("run", "run")
+
+
+@pytest.mark.parametrize("value", ["..", "a  b", "t ../x"])
+def test_a_bats_folder_outside_the_project_is_refused(project, tmp_path, value):
+    commit(project, ALL)
+    done = run(project, tmp_path, event="push", code=2, BATS_DIRECTORIES=value)
+    assert "BATS_DIRECTORIES" in done.stderr
+
+
+def test_a_chart_setting_that_differs_from_the_base_s_runs_the_chart(project, tmp_path):
+    """git sees no change of the chart's paths here: only the setting says so."""
+    files = {**CHARTED, ".github/changes.yml": FOUR + "chart:\n  patterns: ['^none/']\n"}
+    files[CALLER] = caller()
+    files["other/Chart.yaml"] = "1\n"
+    files["project.yaml"] = "name: x\nmanifest_folders: [charts/app, other]\n"
+    plan, _ = pr(project, tmp_path, files, {"README": "x\n"}, CHART_DIRECTORY="other")
+    assert plan["parts"]["chart"] == "run"
+
+
+BACKEND_LOOK = ("src", "pyproject.toml", "uv.lock", "alembic.ini", "alembic", "tests")
+# Written out: a row taken from the table would go when the table's entry goes.
+ALSO = {
+    "chart": (
+        "project.yaml",
+        "Makefile",
+        "scripts",
+        "deploy",
+        "infra",
+        ".github",
+        "tools",
+        "mise.toml",
+        "mise.lock",
+    ),
+    "images": (
+        *BACKEND_LOOK,
+        "README.md",
+        "LICENSE",
+        "VERSION",
+        ".dockerignore",
+        ".hadolint.yaml",
+        ".hadolint.yml",
+        ".github",
+        "scripts",
+        "tools",
+        "mise.toml",
+        "mise.lock",
+    ),
+}
+FOLDERS_OF_ALSO = ("src", "alembic", "tests", "scripts", "deploy", "infra", ".github", "tools")
+
+
+def test_the_table_of_what_unchanged_also_needs():
+    assert parts.ALSO_UNCHANGED == ALSO
+
+
+@pytest.mark.parametrize(("part", "name"), [(p, n) for p, names in ALSO.items() for n in names])
+def test_each_of_these_paths_runs_its_part(project, tmp_path, part, name):
+    narrow = FOUR + f"{part}:\n  patterns: ['^none/']\n"
+    files = {**(CHARTED if part == "chart" else IMAGED), ".github/changes.yml": narrow}
+    changed = f"{name}/zz" if name in FOLDERS_OF_ALSO else name
+    text = "name: y\n" if name == "project.yaml" else "2\n"
+    plan, _ = pr(project, tmp_path, files, {changed: text})
+    assert plan["parts"][part] == "run"
+
+
+@pytest.mark.parametrize("manifest", ["images: [\n", "images: 1\n", "- a\n"])
+def test_an_unreadable_manifest_leaves_no_image_unchanged(project, tmp_path, manifest):
+    files = {**IMAGED, MANIFEST: manifest, ".github/changes.yml": NARROW_IMAGES}
+    plan, _ = pr(project, tmp_path, files, {"README": "x\n"})
+    assert plan["parts"]["images"] == "run"

@@ -17,6 +17,12 @@ inputs:
   coverage-floor:
     description: A whole number from 1 to 100.
     required: true
+  openapi-file:
+    description: The committed OpenAPI file.
+    required: true
+  openapi-base-file:
+    description: The path of that file in the base.
+    required: true
 outputs:
   python-version:
     description: Checked.
@@ -36,6 +42,12 @@ outputs:
   coverage-floor:
     description: Checked.
     value: ${{ steps.settings.outputs.coverage-floor }}
+  openapi-file:
+    description: Checked.
+    value: ${{ steps.settings.outputs.openapi-file }}
+  openapi-base-file:
+    description: Checked.
+    value: ${{ steps.settings.outputs.openapi-base-file }}
 runs:
   using: composite
   steps:
@@ -49,4 +61,6 @@ runs:
         ADVISORY_PYTHON_VERSIONS: ${{ inputs.advisory-python-versions }}
         UNIT_TOOLS: ${{ inputs.unit-tools }}
         COVERAGE_FLOOR: ${{ inputs.coverage-floor }}
+        OPENAPI_FILE: ${{ inputs.openapi-file }}
+        OPENAPI_BASE_FILE: ${{ inputs.openapi-base-file }}
       run: python3 "$OWN/scripts/backend_settings.py"

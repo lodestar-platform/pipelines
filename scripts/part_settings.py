@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Check the settings of the chart, image and shell workflows before any job uses them.
+
+Usage: part_settings.py, in the project's checkout, with any of
+  CHART_DIRECTORY         the chart's folder; it must be there
+  POLICY_DIRECTORY        the folder of the Kyverno policies and their tests
+  BATS_DIRECTORIES        folders of bats files, one space between
+  BATS_TOOLS              names for the project's scripts/tools.sh install, one space between
+  UNSIGNED_BASE_IMAGES    a file of the project: the unsigned base images it accepts
+  HEALTHCHECK_EXEMPT_IDS  image ids that may declare no health check, one space between
+
+A path lies inside the project and behind no link. Writes each given value to GITHUB_OUTPUT, and
+`bats-tools-key` for a cache key. No setting can switch a gate off.
+Exit codes: 0 written, 2 refused: nothing is written.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+from frontend_settings import inside
+from parts import folder
+
+NAMES = r"[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*"
+
+
+def checked(name: str, value: str) -> list[str]:
+    what = name.lower().replace("_", "-")
+    if name == "BATS_TOOLS":
+        if not re.fullmatch(NAMES, value):
+            raise ValueError(f"{what}: names with one space between")
+        return [f"{what}={value}", f"{what}-key={value.replace(' ', '-')}"]
+    if name == "HEALTHCHECK_EXEMPT_IDS":
+        if not re.fullmatch(NAMES, value):
+            raise ValueError(f"{what}: image ids with one space between")
+        return [f"{what}={value}"]
+    if name == "BATS_DIRECTORIES":
+        for one in value.split(" "):
+            path = Path.cwd().resolve() / folder(one, what)
+            if path.resolve() != path:
+                raise ValueError(f"{what}: {one} is or lies behind a link")
+        return [f"{what}={value}"]
+    _, path = inside(name)
+    if name == "CHART_DIRECTORY" and not path.is_dir():
+        raise ValueError(f"{what}: {value} is not a folder of the project")
+    if name == "UNSIGNED_BASE_IMAGES" and not path.is_file():
+        raise ValueError(f"{what}: {value} is not a file of the project")
+    return [f"{what}={value}"]
+
+
+def main() -> int:
+    lines = []
+    try:
+        for name in (
+            "CHART_DIRECTORY",
+            "POLICY_DIRECTORY",
+            "BATS_DIRECTORIES",
+            "BATS_TOOLS",
+            "UNSIGNED_BASE_IMAGES",
+            "HEALTHCHECK_EXEMPT_IDS",
+        ):
+            if os.environ.get(name):
+                lines += checked(name, os.environ[name])
+    except ValueError as error:
+        print(f"part_settings: {error}".replace("::", ": :"), file=sys.stderr)
+        return 2
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        out.write("".join(f"{line}\n" for line in lines))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

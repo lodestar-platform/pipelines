@@ -16,13 +16,52 @@ FILTERS = {
     "frontend": "frontend",
     "frontend-astro": "frontend_astro",
     "docs": "docs",
+    "chart": "chart",
+    "images": "images",
+    "shell": "shell",
+    "policies": "policies",
 }
+# Parts that no changed-file filter narrows: their tests read the whole project.
+ALWAYS = ("shell", "policies")
+# The folders of the project's bats files: the planner's variable, and the default.
+BATS = ("BATS_DIRECTORIES", "infra/security/local/tests tests/scripts")
+# The image manifest; with the tracked Dockerfiles it says that a project has images.
+IMAGE_MANIFEST = ".github/container-images.yml"
 # A project has a backend when one of these is there.
 BACKEND_MARKS = ("src", "pyproject.toml", "uv.lock", "alembic.ini")
 # The backend is `unchanged` only when git shows no change here either.
 BACKEND_PATHS = (*BACKEND_MARKS, "alembic", "tests")
 # The docs checks read these too.
 DOCS_PATHS = ("lychee.toml", "Makefile", ":(glob)**/*.md")
+# What `unchanged` needs git to leave alone beside a part's folder.
+ALSO_UNCHANGED = {
+    "chart": (
+        "project.yaml",
+        "Makefile",
+        "scripts",
+        "deploy",
+        "infra",
+        ".github",
+        "tools",
+        "mise.toml",
+        "mise.lock",
+    ),
+}
+# For images, also what the Dockerfiles copy in; the manifest's own contexts come on top.
+ALSO_UNCHANGED["images"] = (
+    *BACKEND_PATHS,
+    "README.md",
+    "LICENSE",
+    "VERSION",
+    ".dockerignore",
+    ".hadolint.yaml",
+    ".hadolint.yml",
+    ".github",
+    "scripts",
+    "tools",
+    "mise.toml",
+    "mise.lock",
+)
 # Such a file says that there is a part.
 MANIFESTS = ("pyproject.toml", "package.json")
 # The parts that hold `lint` and `unit-tests`.
@@ -34,17 +73,26 @@ NAMES = {
     "frontend-astro": "static frontend",
     "docs": "documentation",
     "site": "docs site",
+    "chart": "chart",
+    "images": "images",
+    "shell": "shell tests",
+    "policies": "policy tests",
 }
 # The parts whose folder a project may name: the variable of the planner, and the default.
 FOLDERS = {
     "frontend": ("FRONTEND_DIRECTORY", "frontend-nextjs"),
     "frontend-astro": ("ASTRO_DIRECTORY", "frontend-astro"),
     "docs": ("DOCS_DIRECTORY", "docs-site"),
+    "chart": ("CHART_DIRECTORY", "charts/app"),
+    "policies": ("POLICY_DIRECTORY", "deploy/policies"),
 }
+# The committed OpenAPI file that oasdiff compares: the planner's variable, and the default.
+OPENAPI = ("OPENAPI_FILE", "frontend-nextjs/lib/api/openapi.json")
 # call -> gate -> the parts that start it; () is a gate that always runs.
 CALLS = {
     "backend": dict.fromkeys(
-        ("lint", "migration-lint", "unit-tests", "integration-tests"), ("backend",)
+        ("lint", "migration-lint", "unit-tests", "api-compatibility", "integration-tests"),
+        ("backend",),
     ),
     "frontend": {
         # The guards of both frontends run in this call.
@@ -60,9 +108,22 @@ CALLS = {
     ),
     "docs-site": {"docs": ("docs",)},
     "pr-title": {"pr-title": ()},
+    "chart": {"chart": ("chart",)},
+    "container-hardening": {"container-hardening": ("images",)},
+    # It always runs: secret templates and bats tests read the whole project.
+    "shell-policy-tests": {"shell-policy-tests": ()},
 }
+# (call, gate) -> parts of which one must be there, changed or not, or the call has nothing to run
+# for the gate: the drift check compares the backend's schema with a frontend's types.
+ALSO = {("frontend", "api-compatibility"): ("frontend", "frontend-astro")}
 # The reason for a gate whose parts are all absent; a gate takes the first that its policy allows.
-NO_PART = {"backend": "no-backend", "frontend": "no-frontend", "docs": "no-docs"}
+NO_PART = {
+    "backend": "no-backend",
+    "frontend": "no-frontend",
+    "docs": "no-docs",
+    "chart": "no-chart",
+    "images": "no-images",
+}
 
 _NAME = r"[A-Za-z0-9_][A-Za-z0-9._-]*"
 
@@ -79,6 +140,14 @@ def gate_parts() -> dict[str, tuple[str, ...]]:
 def runs(states: dict, parts: tuple[str, ...]) -> bool:
     """Whether a gate held by these parts has to run."""
     return not parts or any(states.get(part) not in SKIPPABLE for part in parts)
+
+
+def held(states: dict, call: str, gate: str) -> bool:
+    """Whether this call has to run the gate; a call or gate without a row always has to."""
+    there = ALSO.get((call, gate))
+    if there and all(states.get(part) in ("absent", "removed") for part in there):
+        return False
+    return runs(states, CALLS.get(call, {}).get(gate, ()))
 
 
 def folder(value: str, what: str) -> str:
