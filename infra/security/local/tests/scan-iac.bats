@@ -46,6 +46,8 @@ case " $(cat "$here/helm.fail" 2>/dev/null) " in *" $name "*) echo "Error: execu
 [ ! -e "$here/helm.warn" ] || echo "walk.go:75: found symbolic link" >&2
 mkdir -p "$4/$name"
 [ ! -d "$2/templates" ] || cp -r "$2/templates" "$4/$name/"
+# Subcharts render with their parent, under <name>/charts/<subchart>/templates.
+(cd "$2" && find -L . -path './charts/*/templates/*' -type f -print0 | xargs -0 -r cp --parents -t "$4/$name/")
 echo "wrote $4/$name/templates"
 EOF
   chmod +x "${bindir}/helm"
@@ -2073,4 +2075,15 @@ STUB
   _exceptions '[]' '[web/node_modules]'
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
   [ "${status}" -eq 0 ]
+}
+
+@test "a chart below a library chart is rendered; a subchart's template that no render has is listed" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  root="$(_repo_raw)"
+  _chart "${root}" lib lib library
+  _chart "${root}" lib/charts/app app
+  _stub_checkov 0
+  export CHECKOV_MODE=object
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  grep -qF '/lib/charts/app --output-dir' "${HELM_ARGV}"
 }

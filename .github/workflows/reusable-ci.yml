@@ -333,7 +333,7 @@ jobs:
       fromJSON(needs.plan.outputs.plan).gates.scorecard.mode != 'off'
     permissions:
       contents: read
-      security-events: write # the upload of CodeQL's findings alone
+      security-events: write # the uploads of findings to code scanning alone
     uses: ./.github/workflows/reusable-security.yml
     with:
       run-iac-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode != 'off' }}

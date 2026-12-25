@@ -14,6 +14,10 @@
 #   SKIPPED    no manifests, or none that holds a resource
 # A run that stops early leaves report.json at ERROR, "the run did not finish", and an empty SARIF.
 #
+# A chart is rendered with the Helm on PATH and its ci/scan-iac.yaml (../../../scripts/lib/chart.sh); Kubescape reads a
+# copy of the project with the rendered files at the templates' paths, and their findings are put at line 1. A chart that
+# does not render, or no helm, leaves the scan INCOMPLETE.
+#
 # What a file of the project can do:
 #   - exceptions.kubescape of infra/security/config.yaml: control ids, each with a reason; ../run.sh checks and names them.
 #   - a .kubescapeignore at its root (gitignore syntax): the files it names are not scanned; the log counts and names
@@ -115,21 +119,33 @@ cfg '.exceptions.kubescape // [] | .[].id' | jq -Rn '[inputs | {name: "exception
 # Kubescape is a K8s/Helm scanner; a repo with no manifests has nothing for it to
 # read. Detect that up front (cheap: a find + a grep) and say SKIPPED. Excludes node_modules + .git.
 has_k8s=0
-# Each test reads a captured value, never a pipe: a reader that stops early could kill a still-
-# writing find with SIGPIPE under pipefail. The first find stops at its first hit (-print -quit);
-# the fallback greps the files in batches (-exec ... {} +) and its whole output is captured.
+# A manifest: a YAML or JSON file with the keys apiVersion and kind, however written (quoted, indented, in a flow or a
+# JSON object). A key written with escapes, or a NUL byte (UTF-16), could hide either: in doubt there is something.
+# Code scanning closes its alerts when there is nothing, so this must not miss a manifest.
+_files=(\( -type f -o -type l \) \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \)
+  -not -path '*/node_modules/*' -not -path '*/.git/*')
+_key() { printf '(^|[{,[:space:]-])["'\'']?%s["'\'']?[[:space:]]*:' "$1"; }
 if [[ -n "$(find "${REPO_ROOT}" \( -name 'Chart.yaml' -o -name 'kustomization.yaml' -o -name 'kustomization.yml' -o -name 'Kustomization' \) \
   -not -path '*/node_modules/*' -not -path '*/.git/*' -print -quit 2>/dev/null)" ]]; then
   has_k8s=1
-elif [[ -n "$(find "${REPO_ROOT}" -type f -not -path '*/node_modules/*' -not -path '*/.git/*' \
-  -exec grep -lE '^kind:' {} + 2>/dev/null)" ]]; then
+elif [[ -n "$(find "${REPO_ROOT}" "${_files[@]}" -exec grep -lE -e '^kind:' -e '\\[xuU][0-9a-fA-F]{2}[^":]*"[[:space:]]*:' {} + 2>/dev/null)" ]] ||
+  [[ -n "$(find "${REPO_ROOT}" "${_files[@]}" -exec grep -lP '\x00' {} + 2>/dev/null)" ]]; then
   has_k8s=1
+else
+  while IFS= read -r -d '' _f; do
+    if grep -qE "$(_key kind)" "${_f}" 2>/dev/null; then has_k8s=1; fi
+  done < <(find "${REPO_ROOT}" "${_files[@]}" -exec grep -lZE "$(_key apiVersion)" {} + 2>/dev/null)
 fi
 if [[ "${has_k8s}" -eq 0 ]]; then
   [[ "${DRY_RUN}" != "true" ]] || {
     warn "dry run: no manifests under ${REPO_ROOT}, nothing scanned"; exit 0
   }
   _skipped_scan "${OUT_DIR}" "Kubescape" "no K8s/Helm manifests found under ${REPO_ROOT}"
+  # Neither chart nor manifest, the one case that is no gap: marked for the caller, and a complete run without findings,
+  # whose upload closes the alerts of manifests that are gone.
+  jq '. + {nothing: true}' "${report}" >"${report}.tmp"
+  mv "${report}.tmp" "${report}"
+  echo '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"kubescape"}},"results":[]}]}' >"${merged_sarif}"
   scan_exit SKIPPED
 fi
 # Kubescape reads what a link leads to.
@@ -162,6 +178,102 @@ for _n in nsa mitre inputs; do
 done
 jq -e '.settings.postureControlInputs | objects' "${artifacts}/inputs.json" >"${artifacts}/controls-inputs.json" ||
   die "the pinned kubescape-inputs has no control inputs"
+
+jq_clean='def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f]"; "") | gsub("::"; " ") | gsub("##\\["; " ");'
+
+# ---------- The charts -------------------------------------------------------
+# A chart is scanned as it renders (lib/chart.sh, as scan-iac.sh does), not by Kubescape's own Helm with the default
+# values. With charts, Kubescape reads a copy of the project in which each chart's Chart.yaml and templates/ are gone
+# and the rendered files lie at the templates' paths, so that a finding names the template.
+scan_root="${REPO_ROOT}"
+charts=()
+rendered='[]' # the rendered files, as paths of the project
+chart_skips='[]'
+while IFS= read -r -d '' _c; do
+  # A chart without templates and subcharts has nothing to render.
+  [[ -d "${_c%/*}/templates" || -d "${_c%/*}/charts" ]] || continue
+  _c="${_c#"${REPO_ROOT}"/}"
+  charts+=("${_c%Chart.yaml}")
+done < <(find "${REPO_ROOT}" -name Chart.yaml -not -path '*/node_modules/*' -not -path '*/.git/*' -print0 | LC_ALL=C sort -z)
+if [[ "${#charts[@]}" -gt 0 && "${DRY_RUN}" != "true" ]]; then
+  stage="$(mktemp -d)"
+  lib_cleanup_register "${stage}"
+  scan_root="${stage}/project"
+  mkdir -p "${scan_root}" "${stage}/home"
+  # Regular files, and the manifests behind a link (those lead into the project: checked above). No other link.
+  (CDPATH='' cd -- "${REPO_ROOT}" && find . \( -name node_modules -o -name .git \) -prune -o -type f -print0 |
+    xargs -0 -r cp --parents -t "${scan_root}")
+  while IFS= read -r -d '' _l; do
+    [[ -f "${REPO_ROOT}/${_l}" ]] || continue
+    mkdir -p "$(dirname "${scan_root}/${_l}")"
+    cp -L -- "${REPO_ROOT}/${_l}" "${scan_root}/${_l}"
+  done < <(CDPATH='' cd -- "${REPO_ROOT}" && find . -type l \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) \
+    -not -path '*/node_modules/*' -not -path '*/.git/*' -print0)
+  # Every chart's sources first, then the renders: a chart can lie inside another one.
+  for _c in "${charts[@]}"; do
+    rm -rf -- "${scan_root:?}/${_c}templates" "${scan_root:?}/${_c}Chart.yaml"
+  done
+  declare -A CHART_COVERED=()
+  roots=()
+  failed=()
+  while IFS= read -r -d '' _c; do roots+=("${_c}"); done < <(chart::roots "${REPO_ROOT}" "${charts[@]}")
+  : >"${stage}/skips" # path and reason, each ended by a NUL
+  _i=0
+  for _c in ${roots[@]+"${roots[@]}"}; do
+    _i=$((_i + 1))
+    _out="${stage}/render/${_i}"
+    mkdir -p "${_out}"
+    _why=""
+    if ! command -v helm >/dev/null 2>&1; then
+      _why="there is no helm to render it"
+    elif ! chart::render kubescape "${REPO_ROOT}" "${_c}" "${_out}" "${stage}/home"; then
+      _why="it does not render, so it was not scanned"
+    fi
+    if [[ -n "${_why}" ]]; then
+      failed+=("${_c}")
+      _p="${_c%/}"
+      printf '%s\0%s\0' "${_p:-.}" "${_why}" >>"${stage}/skips"
+      continue
+    fi
+    chart::cover "${REPO_ROOT}" "${_c}" "${_out}" "${stage}/pack/${_i}" "${stage}/home"
+    # What Kubescape would not read, and a rendered Chart.yaml, which would make it render again, is named and does not
+    # go into the folder that it reads.
+    declare -A _not=()
+    while IFS= read -r -d '' _f; do _not["${_f}"]=1; done < <(
+      chart::unread "${_out}"
+      CDPATH='' cd -- "${_out}" && find . \( -name Chart.yaml -o -path '*/node_modules/*' \) -type f -print0 | sed -z 's|^\./||'
+    )
+    _took=()
+    while IFS= read -r -d '' _f; do
+      _f="${_f#./}" # the chart's name, then the path below the chart
+      if [[ -n "${_not["${_f}"]:-}" ]]; then
+        printf '%s\0%s\0' "${_c}${_f#*/}" "a rendered file that Kubescape does not read" >>"${stage}/skips"
+      else
+        _took+=("${_c}${_f#*/}")
+        mkdir -p "$(dirname "${scan_root}/${_c}${_f#*/}")"
+        cp -- "${_out}/${_f}" "${scan_root}/${_c}${_f#*/}"
+      fi
+    done < <(CDPATH='' cd -- "${_out}" && find . -type f -print0)
+    rendered="$(jq -nc --argjson have "${rendered}" '$have + $ARGS.positional' --args -- ${_took[@]+"${_took[@]}"})"
+  done
+  # The templates that were taken out and that no render has (a chart that did not render is named already).
+  _left=()
+  for _c in "${charts[@]}"; do
+    _sub=0
+    for _o in ${failed[@]+"${failed[@]}"}; do [[ "${_c}" != "${_o}" && "${_c}" != "${_o}charts/"* ]] || _sub=1; done
+    ((_sub)) || _left+=("${_c}")
+  done
+  while IFS= read -r -d '' _f; do
+    printf '%s\0%s\0' "${_f}" "no render has this template, so it was not scanned" >>"${stage}/skips"
+  done < <(chart::missed "${REPO_ROOT}" ${_left[@]+"${_left[@]}"})
+  chart_skips="$(jq -Rsc "${jq_clean}"'split("\u0000")[:-1] | [range(0; length; 2) as $i | {path: (.[$i] | clean), reason: .[$i + 1]}]
+    | unique_by(.path)' "${stage}/skips")"
+  while IFS= read -r _p; do warn "kubescape: ${_p}"; done < <(jq -r '.[] | "\(.path): \(.reason)"' <<<"${chart_skips}")
+  # A rendered file can be a kustomization too.
+  if ! _why="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/kustomization_paths.py" "${scan_root}")"; then
+    die "refused, a rendered chart holds a kustomization that leads out: $(clean_log <<<"${_why:-the kustomizations cannot be checked}")"
+  fi
+fi
 
 # ---------- Scan (offline workload scan, NSA + MITRE frameworks) -------------
 # The second layer behind the check above: Kubescape runs without a working network. The programs that Kustomize could
@@ -203,7 +315,7 @@ if [ -f "${REPO_ROOT%/}/.kubescapeignore" ]; then
   while IFS= read -r _p; do warn "kubescape: not scanned: ${_p}"; done < <(grep -vE '^[[:space:]]*(#|$)' "${REPO_ROOT%/}/.kubescapeignore" | clean_log)
 fi
 # shellcheck disable=SC2054 # sarif,json is one word
-scan=(kubescape scan framework "${KUBESCAPE_FRAMEWORKS}" "${REPO_ROOT}" "${ks_verbose[@]}" "${KUBESCAPE_EXCLUDE[@]}"
+scan=(kubescape scan framework "${KUBESCAPE_FRAMEWORKS}" "${scan_root}" "${ks_verbose[@]}" "${KUBESCAPE_EXCLUDE[@]}"
   --use-artifacts-from "${artifacts}" --keep-local --honor-inline-exceptions=false --exceptions "${exceptions}" --format sarif,json --output "${base}")
 _show_run "${scan[@]}"
 if [[ "${DRY_RUN}" == "true" ]]; then
@@ -234,9 +346,8 @@ fi
 # report: control characters are removed, and the sequences GitHub Actions reads as a command are
 # replaced by a space (removing one could join its neighbours into a new one). A path
 # is shown relative to the scanned root, a reason cut to 120 characters.
-jq_clean='def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f]"; "") | gsub("::"; " ") | gsub("##\\["; " ");'
 # What the JSON report says: failed controls, excepted ones, and what the scan left out.
-if ! facts="$(jq -c --arg root "${REPO_ROOT%/}/" "${jq_clean}"'
+if ! facts="$(jq -c --arg root "${scan_root%/}/" "${jq_clean}"'
   def ctl: .results[]?.controls[]?;
   (.scanCoverage // {}) as $c
   | ($c.skippedManifests // []) as $sk
@@ -270,13 +381,13 @@ fi
 # A chart or a nested kustomization that does not render is left out with exit 0. Kubescape's report names the raw
 # templates of such a chart, but nothing when it has none (its packaged subchart failed), and never a kustomization: only
 # its log does.
-not_rendered="$(jq -Rnc --arg root "${REPO_ROOT%/}/" "${jq_clean}"'
+not_rendered="$(jq -Rnc --arg root "${scan_root%/}/" "${jq_clean}"'
   [inputs | select(test("Skipping .*that failed to render"))
    | (fromjson? // {msg: .}) as $l
    | {path: ($l.path // (($l.error // "") | capture(" at \"(?<p>[^\"]+)\"")? | .p) // "(a chart or kustomization, see the log)" | ltrimstr($root) | clean),
       reason: "it does not render, so Kubescape left it out"}] | unique' "${ks_log}")"
 vendored="$(vendored_files)" # on its own: a git that fails ends the run
-facts="$(jq -c --argjson n "${not_rendered}" --argjson v "${vendored}" '.skipped += $n + $v' <<<"${facts}")"
+facts="$(jq -c --argjson n "${not_rendered}" --argjson v "${vendored}" --argjson c "${chart_skips}" '.skipped = $c + .skipped + $n + $v' <<<"${facts}")"
 results="$(jq '.failed | length' <<<"${facts}")"
 excepted="$(jq '.excepted' <<<"${facts}")"
 unscanned_count="$(jq '.skipped | length' <<<"${facts}")"
@@ -313,6 +424,29 @@ elif [ "${not_in_sarif}" -gt 0 ]; then
      | ([$s[0].runs[].results[]? | (.ruleId // "unknown" | clean)] | group_by(.) | map({key: .[0], value: length}) | from_entries) as $sc
      | [$jc[] | select(.value > ($sc[.key] // 0)) | .key] | sort')"
   warn "kubescape: ${not_in_sarif} finding(s) are in the JSON report and not in the SARIF (no file path): $(jq -r 'join(", ")' <<<"${not_in_sarif_controls}")"
+fi
+
+# A rendered file's lines are not the template's: its findings are put at line 1, one for each rule and file, as
+# scan-iac.sh does. A file that the project does not have (a packaged subchart's) is left out of the SARIF.
+if [[ "${scan_root}" != "${REPO_ROOT}" && "${rendered}" != '[]' ]]; then
+  prefix="${scan_root#/}/"
+  have="$(jq -j --arg p "${prefix}" '[.runs[].results[]?.locations[0].physicalLocation.artifactLocation.uri // empty
+    | ltrimstr("file://") | ltrimstr("/") | ltrimstr($p)] | unique | .[] | ., "\u0000"' "${merged_tmp}" |
+    while IFS= read -r -d '' _u; do [[ ! -f "${REPO_ROOT}/${_u}" ]] || printf '%s\0' "${_u}"; done | jq -Rsc 'split("\u0000")[:-1]')"
+  before="$(jq '[.runs[].results[]?] | length' "${merged_tmp}")"
+  jq --arg p "${prefix}" --argjson have "${have}" --argjson r "${rendered}" '
+    def uri: .locations[0].physicalLocation.artifactLocation.uri // "" | ltrimstr("file://") | ltrimstr("/") | ltrimstr($p);
+    .runs |= map(.results |= (map(select(uri as $u | $u == "" or ($have | index($u)) != null))
+      | map(if uri as $u | ($r | index($u)) != null then
+          .locations = [{physicalLocation: {artifactLocation: {uri: uri}, region: {startLine: 1}}}] | del(.fixes, .partialFingerprints) else . end)))' \
+    "${merged_tmp}" >"${merged_tmp}.all"
+  dropped=$((before - $(jq '[.runs[].results[]?] | length' "${merged_tmp}.all")))
+  [[ "${dropped}" -eq 0 ]] || warn "kubescape: dropped ${dropped} result(s) in files the project does not have"
+  jq --argjson r "${rendered}" '.runs |= map(.results |= (to_entries
+    | group_by(.value as $v | ($v.locations[0].physicalLocation.artifactLocation.uri // "") as $u
+        | if ($r | index($u)) != null then [$v.ruleId, $u] else [.key] end)
+    | map(.[0].value)))' "${merged_tmp}.all" >"${merged_tmp}"
+  rm -f "${merged_tmp}.all"
 fi
 
 # What the scan left out: a warning with the number and the first three, and the way out.

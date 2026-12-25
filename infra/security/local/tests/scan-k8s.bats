@@ -849,3 +849,227 @@ LOG
   [ "${status}" -eq 1 ]
   [ "$(jq -r .status "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = ERROR ]
 }
+
+# The charts are rendered before the scan, with the pinned Helm, as scan-iac.sh does.
+
+# _chart — a repo whose chart needs a value that only its ci/scan-iac.yaml has.
+_chart() {
+  local root="${BATS_TEST_TMPDIR}/repo"
+  mkdir -p "${root}/charts/app/templates" "${root}/charts/app/ci" "${root}/deploy" "${BATS_TEST_TMPDIR}/out"
+  printf '%s\n' "apiVersion: v2" "name: app" "version: 0.1.0" >"${root}/charts/app/Chart.yaml"
+  printf 'host: ""\n' >"${root}/charts/app/values.yaml"
+  printf '%s\n' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: {{ required "host" .Values.host }}' >"${root}/charts/app/templates/cm.yaml"
+  printf 'host: from-scan-values\n' >"${root}/charts/app/ci/scan-iac.yaml"
+  printf '%s\n' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: plain' >"${root}/deploy/plain.yaml"
+  printf '%s' "${root}"
+}
+
+# _spy — the stub also keeps a copy of the folder it was given.
+_spy() {
+  _stub_kubescape 0
+  mv "${BATS_TEST_TMPDIR}/bin/kubescape" "${BATS_TEST_TMPDIR}/bin/kubescape.real"
+  printf '%s\n' '#!/usr/bin/env bash' 'cp -R "$4" "${KUBESCAPE_SEEN}"' 'exec "$0.real" "$@"' >"${BATS_TEST_TMPDIR}/bin/kubescape"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/kubescape"
+  export KUBESCAPE_SEEN="${BATS_TEST_TMPDIR}/seen"
+}
+
+@test "a chart is scanned as it renders with its ci/scan-iac.yaml, at the paths of its templates" {
+  _spy
+  root="$(_chart)"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"charts/app is rendered with its ci/scan-iac.yaml, which sets: host"* ]]
+  grep -qxF '  name: from-scan-values' "${KUBESCAPE_SEEN}/charts/app/templates/cm.yaml"
+  [ ! -e "${KUBESCAPE_SEEN}/charts/app/Chart.yaml" ]
+  cmp "${root}/deploy/plain.yaml" "${KUBESCAPE_SEEN}/deploy/plain.yaml"
+  grep -qF '{{ required' "${root}/charts/app/templates/cm.yaml" # the project is not written to
+}
+
+@test "a chart that does not render is an incomplete scan, and its raw templates are not scanned" {
+  _spy
+  root="$(_chart)"
+  rm "${root}/charts/app/ci/scan-iac.yaml"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -r '.status' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = "INCOMPLETE" ]
+  [ "$(jq -r '.unscanned[0].path' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = "charts/app" ]
+  [ ! -e "${KUBESCAPE_SEEN}/charts/app/templates" ]
+  jq -e '.runs == []' "${BATS_TEST_TMPDIR}/out/k8s/k8s.sarif"
+}
+
+@test "without Helm a chart is not scanned" {
+  _spy
+  root="$(_chart)"
+  mkdir -p "${BATS_TEST_TMPDIR}/nohelm"
+  for t in bash env jq yq python3 find grep cp mkdir mktemp rm mv cat sed awk tr cut head sort tee dirname basename realpath readlink sha256sum wc chmod git xargs ls; do
+    at="$(command -v "${t}")"
+    ln -s "${at}" "${BATS_TEST_TMPDIR}/nohelm/${t}"
+  done
+  PATH="${BATS_TEST_TMPDIR}/bin:${BATS_TEST_TMPDIR}/nohelm" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [[ "${output}" == *"charts/app"*"no helm"* ]]
+}
+
+@test "findings of a rendered file name the template, at line 1, once for each control; a file the project lacks is dropped" {
+  _stub_kubescape 0
+  root="$(_chart)"
+  loc() { printf '{"ruleId":"%s","message":{"text":"m"},"fixes":[{}],"locations":[{"physicalLocation":{"artifactLocation":{"uri":"%s"},"region":{"startLine":9}}}]}' "$1" "$2"; }
+  printf '{"version":"2.1.0","runs":[{"results":[%s,%s,%s,%s]}]}' "$(loc C-1 charts/app/templates/cm.yaml)" \
+    "$(loc C-1 charts/app/templates/cm.yaml)" "$(loc C-1 charts/app/charts/dep/templates/x.yaml)" "$(loc C-2 deploy/plain.yaml)" >"${BATS_TEST_TMPDIR}/in.sarif"
+  KUBESCAPE_SARIF_FIXTURE="${BATS_TEST_TMPDIR}/in.sarif" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"dropped 1 result(s) in files the project does not have"* ]]
+  got="$(jq -r '.runs[0].results[] | [.ruleId, .locations[0].physicalLocation.artifactLocation.uri, .locations[0].physicalLocation.region.startLine, has("fixes")] | @csv' "${BATS_TEST_TMPDIR}/out/k8s/k8s.sarif" | sort)"
+  [ "${got}" = '"C-1","charts/app/templates/cm.yaml",1,false
+"C-2","deploy/plain.yaml",9,true' ]
+}
+
+# "Off" is for a project with neither a chart nor a manifest, and nothing else.
+
+@test "no manifests is marked as nothing to scan, with an empty run for code scanning" {
+  _stub_kubescape 0
+  mkdir -p "${BATS_TEST_TMPDIR}/repo"
+  printf 'name: ci\njobs:\n  - kind: x\n' >"${BATS_TEST_TMPDIR}/repo/ci.yaml"
+  printf 'kind: a word in a text\n' >"${BATS_TEST_TMPDIR}/repo/notes.md"
+  PROJECT_ROOT="${BATS_TEST_TMPDIR}/repo" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -c '[.status, .nothing]' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = '["SKIPPED",true]' ]
+  [ "$(jq -c '[.runs[] | [.tool.driver.name, .results]]' "${BATS_TEST_TMPDIR}/out/k8s/k8s.sarif")" = '[["kubescape",[]]]' ]
+  [ ! -s "${KUBESCAPE_ARGV}" ]
+}
+
+@test "a manifest is seen with JSON, quoted, indented and escaped keys" {
+  _stub_kubescape 0
+  n=0
+  for body in '{"apiVersion": "v1", "kind": "Pod"}' '{"items":[{"apiVersion":"v1","kind":"Pod"}]}' $'"apiVersion": v1\n\'kind\': Pod' \
+    $'  apiVersion: v1\n  kind: Pod' $'- apiVersion: v1\n  kind : Pod' $'apiVersion: v1\n"k\\u0069nd": Pod'; do
+    n=$((n + 1))
+    mkdir -p "${BATS_TEST_TMPDIR}/r${n}"
+    end=yaml; [[ "${body}" != \{* ]] || end=json
+    printf '%s\n' "${body}" >"${BATS_TEST_TMPDIR}/r${n}/m.${end}"
+    : >"${KUBESCAPE_ARGV}"
+    PROJECT_ROOT="${BATS_TEST_TMPDIR}/r${n}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out${n}"
+    echo "case ${n}: ${body}" >&2
+    [ -s "${KUBESCAPE_ARGV}" ]
+  done
+}
+
+@test "manifests of which Kubescape checked no resource are SKIPPED, not nothing" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  echo '{"results":[]}' >"${BATS_TEST_TMPDIR}/none.json"
+  KUBESCAPE_JSON_FIXTURE="${BATS_TEST_TMPDIR}/none.json" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -c '[.status, .nothing]' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = '["SKIPPED",null]' ]
+  jq -e '.runs == []' "${BATS_TEST_TMPDIR}/out/k8s/k8s.sarif"
+}
+
+# Every template of a chart is rendered, or named as not scanned.
+
+_pod() { printf '%s\n' 'apiVersion: v1' 'kind: Pod' 'metadata:' "  name: $1"; }
+
+# _mk DIR NAME [TYPE] — a chart in the repo, with a templates folder.
+_mk() {
+  local at="${BATS_TEST_TMPDIR}/repo/$1"
+  mkdir -p "${at}/templates"
+  printf '%s\n' "apiVersion: v2" "name: $2" "version: 0.1.0" "type: ${3:-application}" >"${at}/Chart.yaml"
+}
+
+_unscanned() { jq -r '.unscanned[].path' "${BATS_TEST_TMPDIR}/out/k8s/report.json" | LC_ALL=C sort; }
+
+# _each_template_is_scanned_or_named — the rule itself: a template is in the folder Kubescape read with its rendered
+# text, or in the report as not scanned. Partials and NOTES.txt are no manifests; "empty" renders to nothing.
+_each_template_is_scanned_or_named() {
+  local f
+  while IFS= read -r f; do
+    case "${f##*/}" in _* | NOTES.txt | empty.yaml) continue ;; esac
+    grep -qxF -- "${f}" <<<"$(_unscanned)" || [ -f "${KUBESCAPE_SEEN}/${f}" ] || {
+      echo "neither scanned nor named: ${f}" >&2; return 1
+    }
+  done < <(CDPATH='' cd -- "${BATS_TEST_TMPDIR}/repo" && find . -path '*/templates/*' -type f | sed 's|^\./||')
+}
+
+@test "a rendered file that Kubescape does not read, and a template that Helm leaves out, make the scan INCOMPLETE by name" {
+  _spy
+  _mk c c
+  t="${BATS_TEST_TMPDIR}/repo/c/templates"
+  for f in ok.yaml deploy.txt x.tpl Chart.yaml .hidden.yaml ignored.yaml _part.yaml NOTES.txt; do _pod "${f//[._]/}" >"${t}/${f}"; done
+  printf '{{- if .Values.no }}\nkind: Pod\n{{- end }}\n' >"${t}/empty.yaml"
+  echo 'templates/ignored.yaml' >"${BATS_TEST_TMPDIR}/repo/c/.helmignore"
+  PROJECT_ROOT="${BATS_TEST_TMPDIR}/repo" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(_unscanned)" = "$(printf '%s\n' c/templates/.hidden.yaml c/templates/Chart.yaml c/templates/deploy.txt c/templates/ignored.yaml c/templates/x.tpl)" ]
+  [ ! -e "${KUBESCAPE_SEEN}/c/templates/Chart.yaml" ]
+  _each_template_is_scanned_or_named
+}
+
+@test "a chart whose name starts with a dot is rendered, and named" {
+  _spy
+  _mk c .dot
+  _pod p >"${BATS_TEST_TMPDIR}/repo/c/templates/p.yaml"
+  PROJECT_ROOT="${BATS_TEST_TMPDIR}/repo" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(_unscanned)" = "c/templates/p.yaml" ]
+  _each_template_is_scanned_or_named
+}
+
+@test "a chart below a library chart is rendered on its own; a library's own template that is no partial is named" {
+  _spy
+  _mk lib lib library
+  _mk lib/charts/app app
+  _pod in-app >"${BATS_TEST_TMPDIR}/repo/lib/charts/app/templates/p.yaml"
+  _pod in-lib >"${BATS_TEST_TMPDIR}/repo/lib/templates/own.yaml"
+  PROJECT_ROOT="${BATS_TEST_TMPDIR}/repo" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  grep -qxF '  name: in-app' "${KUBESCAPE_SEEN}/lib/charts/app/templates/p.yaml"
+  [ "$(_unscanned)" = "lib/templates/own.yaml" ]
+  _each_template_is_scanned_or_named
+}
+
+@test "a subchart is rendered with its parent, not on its own" {
+  _spy
+  _mk p p
+  _mk p/charts/sub sub
+  printf '%s\n' 'global:' '  host: from-the-parent' >"${BATS_TEST_TMPDIR}/repo/p/values.yaml"
+  _pod '{{ required "host" .Values.global.host }}' >"${BATS_TEST_TMPDIR}/repo/p/charts/sub/templates/p.yaml"
+  PROJECT_ROOT="${BATS_TEST_TMPDIR}/repo" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  grep -qxF '  name: from-the-parent' "${KUBESCAPE_SEEN}/p/charts/sub/templates/p.yaml"
+}
+
+@test "a subchart that its parent leaves out is named" {
+  _spy
+  _mk p p
+  _mk p/charts/sub sub
+  printf '%s\n' 'dependencies:' '  - {name: sub, version: 0.1.0, condition: sub.enabled}' >>"${BATS_TEST_TMPDIR}/repo/p/Chart.yaml"
+  printf '%s\n' 'sub:' '  enabled: false' >"${BATS_TEST_TMPDIR}/repo/p/values.yaml"
+  _pod p >"${BATS_TEST_TMPDIR}/repo/p/templates/p.yaml"
+  _pod s >"${BATS_TEST_TMPDIR}/repo/p/charts/sub/templates/s.yaml"
+  PROJECT_ROOT="${BATS_TEST_TMPDIR}/repo" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(_unscanned)" = "p/charts/sub/templates/s.yaml" ]
+  _each_template_is_scanned_or_named
+}
+
+@test "a kustomization that only the render makes is checked too" {
+  _spy
+  _mk c c
+  printf 'namePrefix: a-\n# {{ printf "\\nresources:\\n- https://example.invalid/x" }}\n' >"${BATS_TEST_TMPDIR}/repo/c/templates/kustomization.yaml"
+  PROJECT_ROOT="${BATS_TEST_TMPDIR}/repo" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 2 ]
+  [[ "${output}" == *"a rendered chart holds a kustomization"* ]]
+  [ ! -s "${KUBESCAPE_ARGV}" ]
+}
+
+@test "with a chart, a manifest behind a link is in the folder that Kubescape reads, as a file" {
+  _spy
+  _mk c c
+  _pod p >"${BATS_TEST_TMPDIR}/repo/c/templates/p.yaml"
+  mkdir -p "${BATS_TEST_TMPDIR}/repo/deploy" "${BATS_TEST_TMPDIR}/repo/other"
+  _pod linked >"${BATS_TEST_TMPDIR}/repo/other/real.txt"
+  ln -s ../other/real.txt "${BATS_TEST_TMPDIR}/repo/deploy/link.yaml"
+  PROJECT_ROOT="${BATS_TEST_TMPDIR}/repo" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  [ ! -L "${KUBESCAPE_SEEN}/deploy/link.yaml" ]
+  grep -qxF '  name: linked' "${KUBESCAPE_SEEN}/deploy/link.yaml"
+}

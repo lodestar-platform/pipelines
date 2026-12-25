@@ -5,10 +5,11 @@ Usage: pip_audit.py OUT, in the project's checkout with its whole history, uv an
 
 uv writes each lock that git tracks as requirements with their hashes (the whole workspace, all
 extras and groups, without the project itself); pip-audit reads those files alone. Markers are taken
-off, so that what they would hide here is audited too. OUT keeps the files and the reports. Green
-only when every `name==version` of each export is in a report. A pyproject.toml with dependencies
-needs a uv.lock in its folder or in the workspace above it, a requirements*.txt one in its folder;
-the export must hold each direct dependency and each requirements row.
+off, so that what they would hide here is audited too. OUT keeps the files and the reports, and
+pip-audit.sarif for code scanning when every lock was audited. Green only when every
+`name==version` of each export is in a report. A pyproject.toml with dependencies needs a uv.lock in
+its folder or in the workspace above it, a requirements*.txt one in its folder; the export must hold
+each direct dependency and each requirements row.
 
 Environment: as scan_guard.py.
 Exit codes: 0 nothing found, 1 findings, 3 not (completely) audited, 127 no uv or pip-audit.
@@ -158,7 +159,9 @@ def run_pip_audit(pip_audit: str, requirements: Path, report: Path, env: dict) -
         skipped = [one["name"] for one in deps if "skip_reason" in one]
         audited = {(normal(o["name"]), o["version"]) for o in deps if "skip_reason" not in o}
         found = [
-            (one["name"], one["version"], v["id"]) for one in deps for v in one.get("vulns", [])
+            (one["name"], one["version"], v["id"], ", ".join(v.get("fix_versions", [])))
+            for one in deps
+            for v in one.get("vulns", [])
         ]
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise Refused(f"pip-audit left no readable report (exit {code})") from error
@@ -169,7 +172,32 @@ def run_pip_audit(pip_audit: str, requirements: Path, report: Path, env: dict) -
     return audited, found
 
 
+def write_sarif(out: Path, findings: list) -> None:
+    """The form of the template, so that its alerts carry over. Each names its lock's manifest."""
+    results = [
+        {
+            "ruleId": identifier,
+            "level": "warning",
+            "message": {"text": f"{name} {version}: {identifier} (fixed in: {fixed or 'no fix'})"},
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": manifest},
+                        "region": {"startLine": 1},
+                    }
+                }
+            ],
+        }
+        for name, version, identifier, fixed, manifest in findings
+    ]
+    scan = {"tool": {"driver": {"name": "pip-audit", "rules": []}}, "results": results}
+    out.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"version": "2.1.0", "runs": [scan]})
+    (out / "pip-audit.sarif").write_text(text, encoding="utf-8")
+
+
 def audit(out: Path) -> int:
+    (out / "pip-audit.sarif").unlink(missing_ok=True)
     tracked = [
         n.decode("utf-8", "surrogateescape") for n in git("ls-files", "-z").split(b"\0") if n
     ]
@@ -180,6 +208,7 @@ def audit(out: Path) -> int:
     pinned = manifests(tracked, set(locks))
     if not locks:
         summary("pip-audit: no uv.lock and no Python manifest with dependencies: nothing to audit")
+        write_sarif(out, [])
         return 0
     uv, pip_audit = shutil.which("uv"), shutil.which("pip-audit")
     if not uv or not pip_audit:
@@ -214,9 +243,11 @@ def audit(out: Path) -> int:
             audited, found = run_pip_audit(pip_audit, requirements, report, env)
             if lost := sorted(set(batch) - audited):
                 raise Refused(f"not in the report: {shown(', '.join(map('=='.join, lost)))}")
-            findings += found
+            manifest = str(PurePosixPath(lock).parent / "pyproject.toml")
+            findings += [(*one, manifest) for one in found]
             total += len(batch)
-    for name, version, identifier in findings:
+    write_sarif(out, findings)
+    for name, version, identifier, *_ in findings:
         summary(f"pip-audit: `{shown(name)} {shown(version)}`: {shown(identifier)}")
     summary(f"pip-audit: {len(locks)} lock(s), {total} package(s), {len(findings)} finding(s)")
     return 1 if findings else 0

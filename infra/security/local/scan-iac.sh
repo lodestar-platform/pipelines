@@ -210,7 +210,7 @@ if mode == "prep":
     dirs = [f[: -len("Chart.yaml")] for f in known if f.split("/")[-1] == "Chart.yaml"]
     with open(os.path.join(tmp, "chartlist"), "w") as c:
         for d in dirs:
-            if hidden(d) or skipped(d + "Chart.yaml") or any(d.startswith(o + "charts/") for o in dirs if o != d):
+            if hidden(d) or skipped(d + "Chart.yaml"):
                 continue
             c.write(d + "\0" + "^\\./" + re.escape(d).replace("\\]", r"\x5d") + SUBCHARTS + "templates$\0")
     tpls = [re.compile(re.escape(d) + SUBCHARTS + "templates/") for d in dirs]
@@ -256,19 +256,22 @@ elif mode == "rendered":
     charts = open(os.path.join(tmp, "chartlist")).read().split("\0")[0::2]
     kind, unread, wl = "0", [], []
     base = os.path.join(tmp, "render")
+    unreadable = set(open(os.path.join(tmp, "unreadable")).read().split("\0"))
     for n in sorted(os.listdir(base)):
         for d, _, names in os.walk(os.path.join(base, n)):
             for name in names:
                 rel = os.path.relpath(os.path.join(d, name), os.path.join(base, n))
                 if skipped(charts[int(n)] + rel.split("/", 1)[-1]):
                     os.remove(os.path.join(d, name))
-                elif not rel.endswith((".yaml", ".yml", ".json")) or hidden(rel):
+                elif n + "/" + rel in unreadable:
                     unread.append(n + "/" + rel)
                 elif re.search(WORKLOAD, open(os.path.join(d, name), "rb").read()):
                     kind = "1"
                     wl.append(n + "/" + rel)
     open(os.path.join(tmp, "rendered_workloads"), "w").write("".join(f + "\0" for f in wl))
     out("kind=" + kind, *unread)
+elif mode == "kept":
+    out(*[f for f in sys.stdin.read().split("\0") if f and not skipped(f)])
 elif mode == "exists":
     for u in sys.stdin.read().split("\0"):
         p = urllib.parse.unquote(u)
@@ -308,8 +311,12 @@ fi
 charts=()
 names=()
 tpl_res=()
+all_charts=()
+declare -A CHART_COVERED=() _root=()
+while IFS= read -r -d '' _d && IFS= read -r -d '' _; do all_charts+=("${_d}"); done <"${tmp}/chartlist"
+while IFS= read -r -d '' _d; do _root[":${_d}"]=1; done < <(chart::roots "${REPO_ROOT}" ${all_charts[@]+"${all_charts[@]}"})
 while IFS= read -r -d '' _d && IFS= read -r -d '' _r; do
-  [[ "$(yq -r '.type // ""' "${REPO_ROOT}/${_d}Chart.yaml" 2>/dev/null || true)" != library ]] || continue
+  [[ -n "${_root[":${_d}"]:-}" ]] || continue
   charts+=("${_d}")
   tpl_res+=("${_r}")
   names+=("$(yq -r '.name // ""' "${REPO_ROOT}/${_d}Chart.yaml" 2>/dev/null || true)")
@@ -426,6 +433,7 @@ not_rendered=""
 helm_bin=""
 tpl_skips=()
 unread=()
+: >"${tmp}/missed"
 if [ "${#charts[@]}" -gt 0 ]; then
   helm_bin="$(command -v helm || true)"
   helm_state="unavailable"
@@ -436,28 +444,26 @@ if [ -n "${helm_bin}" ]; then
     _c="${charts[${_i}]}"
     refuse_chart_links "${REPO_ROOT}/${_c%/}"
     mkdir -p "${tmp}/render/${_i}"
-    # The chart's own scan values (ci/scan-iac.yaml), when it has them: a deploy renders by
-    # digest and the default values have none. A symbolic link is never followed.
-    _vals=()
-    _sv="${REPO_ROOT}/${_c%/}/ci/scan-iac.yaml"
-    if [[ -L "${_sv}" || -L "${_sv%/*}" ]]; then
-      warn "checkov: $(_cl "${_sv#"${REPO_ROOT}"/} is a symbolic link: not used to render ${_c%/}")"
-    elif [[ -f "${_sv}" ]]; then
-      _vals=(-f "${_sv}")
-      # The file can switch a template off for this scan only: the log names what it sets.
-      _set="$("${YQ_BIN}" -o=json 'explode(.)' "${_sv}" 2>/dev/null | jq -r '[paths((type | IN("object", "array") | not) or length == 0)
-        | map(select(type == "string")) | join(".")] | unique | join(", ")')" || _set=""
-      warn "checkov: $(_cl "${_c%/} is rendered with its ci/scan-iac.yaml, which sets: ${_set:-(its keys cannot be read)}")"
-    fi
-    # Nothing of the caller's environment (a token) is there for a chart to reach.
-    if env -i PATH="${PATH}" HOME="${tmp}/home" TMPDIR="${TMPDIR:-/tmp}" "${helm_bin}" template "${REPO_ROOT}/${_c%/}" --output-dir "${tmp}/render/${_i}" ${_vals[@]+"${_vals[@]}"} 2>&1 >/dev/null | clean_log >&2; then
+    if chart::render checkov "${REPO_ROOT}" "${_c}" "${tmp}/render/${_i}" "${tmp}/home"; then
       tpl_skips+=(--skip-path "${tpl_res[${_i}]}")
+      chart::cover "${REPO_ROOT}" "${_c}" "${tmp}/render/${_i}" "${tmp}/pack/${_i}" "${tmp}/home"
+      # Checkov leaves out the raw templates of this chart and of its subcharts: each must be in the render.
+      _below=()
+      for _d in "${all_charts[@]}"; do [[ "${_d}" != "${_c}" && "${_d}" != "${_c}charts/"* ]] || _below+=("${_d}"); done
+      chart::missed "${REPO_ROOT}" "${_below[@]}" >>"${tmp}/missed"
     else
       helm_state="render-failed"
       _c="${_c%/}"
       not_rendered+="${not_rendered:+, }${_c:-.}"
     fi
   done
+  : >"${tmp}/unreadable"
+  for _i in "${!charts[@]}"; do
+    [[ ! -d "${tmp}/render/${_i}" ]] || while IFS= read -r -d '' _f; do printf '%s/%s\0' "${_i}" "${_f}"; done < <(chart::unread "${tmp}/render/${_i}") >>"${tmp}/unreadable"
+  done
+  while IFS= read -r -d '' _f; do
+    printf '%s\0%s\0' "${_f}" "a template that no render has; leave it out with exceptions.checkov_paths" >>"${tmp}/unscanned"
+  done < <(_py kept "${REPO_ROOT}" "${tmp}" <"${tmp}/missed")
   _py rendered "${REPO_ROOT}" "${tmp}" >"${tmp}/rendered"
   {
     IFS= read -r -d '' rendered_kind

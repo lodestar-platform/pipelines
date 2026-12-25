@@ -1,8 +1,11 @@
 """What the security scans read of a project: from the base where a pull request could use it."""
 
+import contextlib
 import json
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -434,6 +437,201 @@ def test_the_hardening_lint_runs_on_the_project_without_the_template_s_osv_rule(
 
 # pip-audit
 
+
+def test_zizmor_also_reads_the_dependabot_settings(repo):
+    """zizmor takes them; the rules for workflows and the hardening lint do not."""
+    update = "version: 2\nupdates: []\n"
+    base = repo.commit({".github/workflows/a.yml": FLOW + f"      - uses: x/y@{SHA}\n"})
+    for name in (".github/dependabot.yml", ".github/dependabot.yaml"):
+        repo.commit({name: update})
+    done = guard(repo, repo.pull_request(base), "workflows", work(repo))
+    assert done.returncode == 0, done.said
+    assert listed(repo) == [".github/workflows/a.yml"]
+    zizmor = (Path(work(repo)) / "zizmor-files").read_text().split("\0")[:-1]
+    assert zizmor == [".github/dependabot.yaml", ".github/dependabot.yml", *listed(repo)]
+
+
+def test_a_new_zizmor_comment_in_the_dependabot_settings_is_refused(repo):
+    base = repo.commit({".github/workflows/a.yml": FLOW + "      - run: x\n"})
+    repo.commit({".github/dependabot.yml": "version: 2  # zizmor: ignore[all]\n"})
+    done = guard(repo, repo.pull_request(base), "workflows", work(repo))
+    assert done.returncode == 1 and "dependabot.yml" in done.said
+
+
+RUNS = '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"}},"results":[]}]}'
+NO_RUNS = '{"version":"2.1.0","runs":[]}'
+
+
+@pytest.mark.parametrize(
+    ("text", "outcome", "code", "complete"),
+    [
+        (RUNS, "success", 0, True),
+        (RUNS, "failure", 0, True),  # findings
+        (NO_RUNS, "failure", 0, False),  # not (completely) scanned
+        (None, "failure", 0, False),
+        (NO_RUNS, "success", 1, False),  # a green scan left nothing
+        (None, "success", 1, False),
+        ("", "failure", 1, False),
+        ('{"runs":[{}],', "failure", 1, False),
+        ("{}", "failure", 1, False),
+    ],
+)
+def test_only_the_findings_of_a_complete_scan_are_kept_for_code_scanning(
+    repo, tmp_path, text, outcome, code, complete
+):
+    repo.commit()
+    source, kept = tmp_path / "in.sarif", tmp_path / "keep/x.sarif"
+    if text is not None:
+        source.write_text(text)
+    done = guard(repo, repo.main(), "sarif", str(source), str(kept), outcome)
+    assert done.returncode == code, done.said
+    assert done.outputs == {}
+    assert kept.exists() is complete
+    # The upload job decides on the files: the findings, or the note that there is no complete scan.
+    assert (kept.parent / "incomplete").exists() is (not complete and code == 0)
+    if complete:
+        assert kept.read_text() == text
+    elif not code:
+        assert "no upload" in done.summary
+
+
+@pytest.mark.parametrize(
+    ("name", "report", "expected"),
+    [
+        ("kubescape", {"status": "SKIPPED", "nothing": True, "reason": "none"}, 0),
+        ("kubescape", {"status": "SKIPPED", "reason": "no resource"}, 3),
+        ("kubescape", {"status": "SKIPPED", "nothing": "true", "reason": "x"}, 3),
+        ("kubescape", {"status": "INCOMPLETE", "nothing": True}, 3),
+        ("osv-scanner", {"status": "SKIPPED", "nothing": True}, 3),
+    ],
+)
+def test_only_kubescape_with_neither_chart_nor_manifest_is_off(
+    repo, tmp_path, name, report, expected
+):
+    repo.commit()
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    done = guard(repo, repo.main(), "verdict", name, str(path), "3")
+    assert done.returncode == expected, done.said
+    assert ("nothing to scan" in done.summary) is (expected == 0)
+    assert ("closes" in done.summary) is (expected == 0)
+
+
+def test_kubescape_s_render_values_and_ignore_file_are_the_base_s(repo):
+    base = repo.commit(
+        {
+            "c/Chart.yaml": "name: c\n",
+            "c/ci/scan-iac.yaml": "a: base\n",
+            ".kubescapeignore": "old/\n",
+            CONFIG: "exceptions: {}\n",
+        }
+    )
+    repo.commit({"c/ci/scan-iac.yaml": "a: head\n", ".kubescapeignore": "c/\n"})
+    done = guard(repo, repo.pull_request(base), "k8s", work(repo))
+    assert done.returncode == 0, done.said
+    assert (repo.path / "c/ci/scan-iac.yaml").read_text() == "a: base\n"
+    assert (repo.path / ".kubescapeignore").read_text() == "old/\n"
+    assert (Path(work(repo)) / "config.yaml").read_text() == "exceptions: {}\n"
+    assert "kubescapeignore" in done.summary
+
+
+def test_an_ignore_file_that_only_the_pull_request_has_is_removed(repo):
+    base = repo.commit({"c/Chart.yaml": "name: c\n"})
+    repo.commit({".kubescapeignore": "c/\n", "c/Chart.yaml": None})
+    done = guard(repo, repo.pull_request(base), "k8s", work(repo))
+    assert done.returncode == 0, done.said
+    assert not (repo.path / ".kubescapeignore").exists()
+    assert "c/Chart.yaml" in done.summary
+
+
+NOT_ENABLED = [
+    "Advanced Security must be enabled for this repository to use code scanning.",
+    "Code Security must be enabled for this repository to use code scanning.",
+    "Code scanning is not enabled for this repository. Please enable code scanning in the "
+    "repository settings.",
+]
+
+
+@contextlib.contextmanager
+def github(code: int, body: str, asked: list):
+    class Answer(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path, self.headers["Authorization"]))
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield {
+            "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}",
+            "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_TOKEN": "t",
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def upload(repo: Repo, tmp_path: Path, code: int, body: str, file: str | None = "x.sarif"):
+    repo.commit()
+    if file:
+        (tmp_path / file).write_text(RUNS)
+    asked: list = []
+    with github(code, body, asked) as env:
+        done = guard(repo, {**repo.main(), **env}, "upload", str(tmp_path / "x.sarif"))
+    return done, asked
+
+
+@pytest.mark.parametrize(("code", "body"), [(200, "[]"), (404, '{"message": "no analysis found"}')])
+def test_findings_are_uploaded_where_github_has_code_scanning(repo, tmp_path, code, body):
+    done, asked = upload(repo, tmp_path, code, body)
+    assert done.returncode == 0, done.said
+    assert done.outputs == {"upload": "true"}
+    assert asked == [("/repos/o/r/code-scanning/alerts?per_page=1", "Bearer t")]
+
+
+@pytest.mark.parametrize("message", NOT_ENABLED)
+def test_without_code_scanning_the_upload_is_left_out_with_one_warning(repo, tmp_path, message):
+    done, _ = upload(repo, tmp_path, 403, json.dumps({"message": message}))
+    assert done.returncode == 0, done.said
+    assert done.outputs == {"upload": "false"}
+    assert done.stdout.count("::warning") == 1 and "not enabled" in done.summary
+
+
+@pytest.mark.parametrize(
+    ("code", "body"),
+    [
+        (403, '{"message": "Resource not accessible by integration"}'),
+        (403, "<html>"),
+        (404, '{"message": "Not Found"}'),
+        (401, '{"message": "Bad credentials"}'),
+        # The words alone are not the answer: only with 403.
+        (401, json.dumps({"message": NOT_ENABLED[0]})),
+        (404, json.dumps({"message": NOT_ENABLED[2]})),
+    ],
+)
+def test_any_other_answer_of_github_is_red(repo, tmp_path, code, body):
+    done, _ = upload(repo, tmp_path, code, body)
+    assert done.returncode == 1 and done.outputs == {}, done.said
+
+
+def test_an_incomplete_scan_is_not_uploaded_and_github_is_not_asked(repo, tmp_path):
+    done, asked = upload(repo, tmp_path, 200, "[]", "incomplete")
+    assert done.returncode == 0, done.said
+    assert done.outputs == {"upload": "false"} and asked == []
+    assert "no complete scan" in done.summary
+
+
+def test_findings_that_are_missing_without_a_reason_are_red(repo, tmp_path):
+    done, _ = upload(repo, tmp_path, 200, "[]", None)
+    assert done.returncode == 1 and done.outputs == {}, done.said
+
+
 PYPROJECT = '[project]\nname = "p"\nversion = "1"\nrequires-python = ">=3.12"\ndependencies = []\n'
 
 
@@ -690,3 +888,50 @@ MEMBER = PYPROJECT + '[tool.uv.workspace]\nmembers = ["libs/*"]\nexclude = ["lib
 def test_a_manifest_with_dependencies_needs_a_lock(repo, files, code):
     done = audit(repo, files)
     assert done.returncode == code, done.said
+
+
+def sarif_of(repo: Repo) -> dict:
+    return json.loads((Path(work(repo)) / "pip-audit.sarif").read_text())
+
+
+def test_pip_audit_writes_its_findings_for_code_scanning(repo):
+    base = repo.commit({"pyproject.toml": PYPROJECT, "uv.lock": "x\n"})
+    path = tools(repo, REQUIREMENT, report(BAD), 1)
+    done = run(repo, repo.pull_request(base), "pip_audit.py", work(repo), PATH=path)
+    assert done.returncode == 1, done.said
+    (scan,) = sarif_of(repo)["runs"]
+    assert scan["tool"]["driver"]["name"] == "pip-audit"
+    assert scan["results"] == [
+        {
+            "ruleId": "PYSEC-1",
+            "level": "warning",
+            "message": {"text": "a 1: PYSEC-1 (fixed in: 2)"},
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": "pyproject.toml"},
+                        "region": {"startLine": 1},
+                    }
+                }
+            ],
+        }
+    ]
+
+
+@pytest.mark.parametrize("files", [{"a": "a\n"}, {"pyproject.toml": PYPROJECT, "uv.lock": "x\n"}])
+def test_pip_audit_with_nothing_found_writes_an_empty_run(repo, files):
+    base = repo.commit(files)
+    path = tools(repo, REQUIREMENT, report(FINE), 0)
+    done = run(repo, repo.pull_request(base), "pip_audit.py", work(repo), PATH=path)
+    assert done.returncode == 0, done.said
+    assert sarif_of(repo)["runs"][0]["results"] == []
+
+
+def test_an_incomplete_pip_audit_leaves_no_findings_file_also_not_an_old_one(repo):
+    base = repo.commit({"pyproject.toml": PYPROJECT, "uv.lock": "x\n"})
+    Path(work(repo)).mkdir()
+    (Path(work(repo)) / "pip-audit.sarif").write_text(RUNS)
+    path = tools(repo, REQUIREMENT, report(FINE, SKIPPED), 0)
+    done = run(repo, repo.pull_request(base), "pip_audit.py", work(repo), PATH=path)
+    assert done.returncode == 3, done.said
+    assert not (Path(work(repo)) / "pip-audit.sarif").exists()

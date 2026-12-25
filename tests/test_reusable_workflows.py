@@ -1199,9 +1199,11 @@ SCANS = [
     "scorecard",
 ]
 READING = {name: [name] for name in SCANS[:5]}
-READING["advisory-scanners"] = ["pip-audit", "osv-scanner", "guarddog"]
+READING["advisory-scanners"] = ["pip-audit", "osv-scanner", "guarddog", "kubescape"]
 CODEQL = ["codeql-languages", "codeql", "codeql-upload"]
+UPLOADS = {"iac-scan": "iac-upload", "advisory-scanners": "advisory-upload"}
 SCAN_JOBS = {**READING, "sast": CODEQL, "scorecard": ["scorecard"]}
+SCAN_JOBS |= {gate: [*READING[gate], job] for gate, job in UPLOADS.items()}
 
 
 def scan_job(name: str) -> dict:
@@ -1257,6 +1259,7 @@ EVENT = {
         "check-pins",
         "scan-iac",
         "scan-advisory",
+        "scan-k8s",
     ],
 )
 def test_every_script_that_reads_the_base_is_told_it_by_github(name):
@@ -1265,7 +1268,9 @@ def test_every_script_that_reads_the_base_is_told_it_by_github(name):
         assert "${{" not in step.get("run", "")
         run = step.get("run", "")
         if re.search(
-            r"(secret_scan|pip_audit)\.py|scan_guard\.py\"? (?!verdict|hardening|skips)", run
+            r"(secret_scan|pip_audit)\.py"
+            r"|scan_guard\.py\"? (?!verdict|hardening|skips|sarif|upload)",
+            run,
         ):
             assert step["env"].items() >= EVENT.items(), step.get("name")
             found += 1
@@ -1302,6 +1307,7 @@ def test_every_workflow_check_gets_the_files_and_the_shared_configuration():
         "--strict-collection --config",
         "nested-actions-check.sh",
     ]
+    assert 'workflows-check/zizmor-files"' in text
     places = [text.index(command) for command in wanted]
     assert places == sorted(places)
     (nested,) = [s for s in action("check-workflow-hardening") if "nested" in s.get("run", "")]
@@ -1317,25 +1323,177 @@ def test_zizmor_does_not_fall_back_to_offline_audits(tmp_path, token, code):
     (bin_ / "zizmor").write_text("#!/bin/sh\n")
     (bin_ / "zizmor").chmod(0o755)
     (tmp_path / "workflows-check").mkdir()
-    (tmp_path / "workflows-check/files").write_text("a\0")
+    (tmp_path / "workflows-check/zizmor-files").write_text("a\0")
     env = {"OWN": str(tmp_path / "own"), "RUNNER_TEMP": str(tmp_path), "GH_TOKEN": token}
     env["PATH"] = "/usr/bin:/bin"
     done = subprocess.run(["bash", "-eo", "pipefail", "-c", run], env=env, cwd=tmp_path)
     assert done.returncode == code
 
 
+def test_the_nested_actions_are_checked_also_after_a_red_lint():
+    found = action("check-workflow-hardening")
+    assert found[0]["id"] == "tools"
+    (nested,) = [s for s in found if "nested" in s.get("run", "")]
+    assert nested["if"] == "${{ !cancelled() && steps.tools.outcome == 'success' }}"
+    assert not any("continue-on-error" in s for s in found)
+    assert [s for s in found if "if" in s] == [nested]
+
+
+@pytest.mark.parametrize(
+    ("name", "title", "tool"),
+    [
+        ("scan-iac", "Install the pinned helm and Checkov", "checkov"),
+        ("scan-advisory", "Install the pinned scanner", "guarddog"),
+    ],
+)
+@pytest.mark.parametrize("code", [0, 1])
+def test_the_scanner_s_version_is_printed(tmp_path, name, title, tool, code):
+    own = tmp_path / "own"
+    (own / ".tools/bin").mkdir(parents=True)
+    (own / "scripts").mkdir()
+    (own / "scripts/tools.sh").write_text("exit 0\n")
+    program = own / ".tools/bin" / tool
+    program.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo 9.8.7\nexit {code}\n')
+    program.chmod(0o755)
+    env = {"OWN": str(own), "SCANNER": tool, "PATH": "/usr/bin:/bin"}
+    argv = ["bash", "-eo", "pipefail", "-c", step_of(name, title)]
+    done = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == code
+    assert code or f"{tool} version: 9.8.7" in done.stdout
+
+
+# scanner -> the job that scans, the upload job, the action and the file its scan leaves.
+SARIF = {
+    "pip-audit": ("pip-audit", "advisory-upload", "scan-advisory", "pip-audit.sarif"),
+    "osv-scanner": ("osv-scanner", "advisory-upload", "scan-advisory", "osv/osv.sarif"),
+    "kubescape": ("kubescape", "advisory-upload", "scan-k8s", "k8s/k8s.sarif"),
+    "checkov": ("iac-scan", "iac-upload", "scan-iac", "iac/iac.sarif"),
+}
+
+
+@pytest.mark.parametrize("scanner", list(SARIF))
+def test_a_scan_hands_over_its_findings_only_through_the_completeness_check(scanner):
+    scan, _, name, _ = SARIF[scanner]
+    assert set(scan_job(scan)["outputs"]) == {"failed"}
+    found = action(name)
+    (keep,) = [s for s in found if 'scan_guard.py" sarif' in s.get("run", "")]
+    (kept,) = [s for s in found if s.get("with", {}).get("name", "").startswith("sarif-")]
+    assert keep["id"] == "sarif" and keep["if"].startswith("${{ !cancelled()")
+    assert kept["if"].startswith("${{ !cancelled()") and "outputs" not in kept["if"]
+    assert kept["with"]["if-no-files-found"] == "error"
+    assert kept["with"]["path"] == "${{ runner.temp }}/sarif/"
+    named = "${{ inputs.scanner }}" if name == "scan-advisory" else scanner
+    assert kept["with"]["name"] == f"sarif-{named}"
+    assert "outputs" not in yaml.safe_load((ACTIONS / name / "action.yml").read_text())
+
+
+@pytest.mark.parametrize("scanner", list(SARIF))
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_the_completeness_check_reads_the_scanner_s_own_file(tmp_path, scanner, outcome):
+    _, _, name, file = SARIF[scanner]
+    own = tmp_path / "own/scripts"
+    own.mkdir(parents=True)
+    (own / "scan_guard.py").write_text((ROOT / "scripts/scan_guard.py").read_text())
+    source = tmp_path / "scan" / file
+    source.parent.mkdir(parents=True)
+    source.write_text('{"version":"2.1.0","runs":[{"results":[]}]}')
+    (keep,) = [s for s in action(name) if 'scan_guard.py" sarif' in s.get("run", "")]
+    env = {"OWN": str(own.parent), "RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    env |= {"SCANNER": scanner, "OUTCOME": outcome}
+    argv = ["bash", "-eo", "pipefail", "-c", keep["run"]]
+    assert subprocess.run(argv, env=env, cwd=tmp_path).returncode == 0
+    assert (tmp_path / f"sarif/{scanner}.sarif").read_text() == source.read_text()
+
+
+OWN_PR = "github.event.pull_request.head.repo.full_name == github.repository"
+NOT_A_FORK = f"github.event_name != 'pull_request' || {OWN_PR}"
+
+
+@pytest.mark.parametrize(
+    ("job", "needs", "given"),
+    [
+        ("iac-upload", ["iac-scan"], ("sarif-checkov", "checkov.sarif", "checkov")),
+        (
+            "advisory-upload",
+            ["pip-audit", "osv-scanner", "kubescape"],
+            (
+                "sarif-${{ matrix.scanner }}",
+                "${{ matrix.scanner }}.sarif",
+                "${{ matrix.scanner }}",
+            ),
+        ),
+        (
+            "codeql-upload",
+            ["codeql-languages", "codeql"],
+            ("codeql-${{ matrix.language }}", "codeql.sarif", "/language:${{ matrix.language }}"),
+        ),
+    ],
+)
+def test_every_upload_job_uploads_through_the_same_action(job, needs, given):
+    spec = scan_job(job)
+    assert spec["needs"] == needs
+    if job == "advisory-upload":
+        assert spec["strategy"] == {"fail-fast": False, "matrix": {"scanner": needs}}
+    checkout, up, _ = steps(spec)
+    assert checkout["with"] == {"persist-credentials": False}
+    assert up["uses"] == "$/.github/actions/upload-findings"
+    assert up["with"] == dict(zip(("artifact", "file", "category"), given, strict=True))
+    assert "if" not in up and "outputs.sarif" not in json.dumps(spec)
+
+
+def test_the_upload_takes_the_files_of_the_scan_and_never_from_a_fork():
+    fork, download, what, upload = action("upload-findings")
+    assert fork["if"] == "github.event_name == 'pull_request' && " + OWN_PR.replace("==", "!=")
+    assert "GITHUB_STEP_SUMMARY" in fork["run"]
+    assert download["if"] == what["if"] == NOT_A_FORK
+    assert download["uses"].startswith("actions/download-artifact@")
+    folder = "${{ runner.temp }}/findings"
+    assert download["with"] == {"name": "${{ inputs.artifact }}", "path": folder}
+    assert what["id"] == "what" and 'scan_guard.py" upload' in what["run"]
+    assert what["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
+    assert what["env"]["FILE"] == "${{ inputs.file }}"
+    assert upload["if"] == "steps.what.outputs.upload == 'true'"
+    assert upload["uses"].startswith("github/codeql-action/upload-sarif@")
+    assert upload["with"] == {
+        "sarif_file": folder + "/${{ inputs.file }}",
+        "category": "${{ inputs.category }}",
+    }
+
+
+def test_the_kubescape_scan_installs_its_tools_and_reads_the_base_s_settings():
+    text = "\n".join(commands("scan-k8s"))
+    wanted = [
+        'tools.sh" only helm yq jq',
+        'tools.sh" kubescape',
+        'tools-install.sh" kubescape',
+        'scan_guard.py" k8s',
+        "scan-k8s.sh",
+        'scan_guard.py" verdict kubescape',
+        'scan_guard.py" sarif',
+    ]
+    places = [text.index(one) for one in wanted]
+    assert places == sorted(places)
+    (kept,) = [s for s in action("scan-k8s") if s.get("if") == "always()"]
+    assert kept["with"]["name"] == "kubescape"
+
+
 @pytest.mark.parametrize("scanner", ["pip-audit", "osv-scanner", "guarddog"])
 def test_each_advisory_scanner_has_its_job_and_leaves_its_files(scanner):
     (check,) = [s for s in steps(scan_job(scanner)) if "scan-advisory" in s.get("uses", "")]
     assert check["with"] == {"scanner": scanner}
-    (upload,) = [s for s in action("scan-advisory") if "upload-artifact" in s.get("uses", "")]
-    assert upload["if"] == "always()" and upload["with"]["name"] == "${{ inputs.scanner }}"
-    (upload,) = [s for s in action("scan-iac") if "upload-artifact" in s.get("uses", "")]
-    assert upload["if"] == "always()"
+    (upload,) = [s for s in action("scan-advisory") if s.get("if") == "always()"]
+    assert upload["with"]["name"] == "${{ inputs.scanner }}"
+    (upload,) = [s for s in action("scan-iac") if s.get("if") == "always()"]
+    assert upload["with"]["name"] == "iac-scan"
 
 
 @pytest.mark.parametrize(
-    ("name", "title"), [("scan-iac", "Checkov"), ("scan-advisory", "OSV-Scanner and GuardDog")]
+    ("name", "title"),
+    [
+        ("scan-iac", "Checkov"),
+        ("scan-advisory", "OSV-Scanner and GuardDog"),
+        ("scan-k8s", "Kubescape"),
+    ],
 )
 def test_a_scanner_s_verdict_is_the_step_s_status(tmp_path, name, title):
     """A stand-in run.sh ends 0 without a report: the step must not."""
@@ -1360,6 +1518,7 @@ def test_a_scanner_s_verdict_is_the_step_s_status(tmp_path, name, title):
         ("check-pins", "scripts/pins-refresh.sh"),
         ("scan-iac", "infra/security/run.sh"),
         ("scan-advisory", "scripts/pip_audit.py"),
+        ("scan-k8s", "infra/security/run.sh"),
     ],
 )
 def test_a_security_action_runs_the_script_of_its_own_commit(name, script):
@@ -1398,6 +1557,9 @@ def test_each_step_of_the_advisory_scan_has_its_scanner_and_a_verdict_is_require
         "pip-audit": "inputs.scanner == 'pip-audit'",
         "The configuration of the base": "inputs.scanner != 'pip-audit'",
         "OSV-Scanner and GuardDog": "inputs.scanner != 'pip-audit'",
+        "Keep the findings of a complete scan": (
+            "${{ !cancelled() && inputs.scanner != 'guarddog' }}"
+        ),
         "A verdict for this scanner": None,
     }
     assert action("scan-advisory")[-2]["name"] == "A verdict for this scanner"
@@ -1478,12 +1640,13 @@ def test_the_iac_scan_is_off_only_when_the_plan_says_so():
     assert given == "${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode != 'off' }}"
 
 
-def test_only_the_upload_of_codeql_may_write_and_only_codeql_reads_the_alerts():
+def test_only_the_uploads_may_write_and_only_codeql_reads_the_alerts():
     rights = {name: job["permissions"] for name, job in load(SECURITY)["jobs"].items()}
     read = {"contents": "read"}
     assert rights.pop("report") == {}
     assert rights.pop("codeql") == {**read, "security-events": "read"}
-    assert rights.pop("codeql-upload") == {**read, "security-events": "write"}
+    for job in ("codeql-upload", "iac-upload", "advisory-upload"):
+        assert rights.pop(job) == {**read, "security-events": "write"}
     assert all(found == read for found in rights.values())
     assert CI["jobs"]["security"]["permissions"] == {**read, "security-events": "write"}
     writers = [p.name for p in WORKFLOWS.glob("reusable-*.yml") if ": write" in p.read_text()]
@@ -1531,7 +1694,7 @@ def test_codeql_scans_each_language_whole_and_judges_its_own_result():
         "language": "${{ matrix.language }}",
         "fail-level": "${{ inputs.sast-fail-level }}",
     }
-    pins = {s["uses"].split("@")[1] for s in (init, analyze, steps(scan_job("codeql-upload"))[2])}
+    pins = {s["uses"].split("@")[1] for s in (init, analyze, action("upload-findings")[3])}
     assert len(pins) == 1
 
 
@@ -1541,16 +1704,8 @@ def test_the_upload_runs_after_a_red_verdict_too_and_not_for_a_fork():
     listed = "needs.codeql-languages.outputs.languages"
     assert job["if"] == "${{ !cancelled() && " + listed + " != '' }}"
     assert job["strategy"] == scan_job("codeql")["strategy"]
-    _, download, upload, skipped, _ = steps(job)
-    own = "github.event.pull_request.head.repo.full_name == github.repository"
-    assert download["if"] == upload["if"] == f"github.event_name != 'pull_request' || {own}"
-    assert skipped["if"] == ("github.event_name == 'pull_request' && " + own.replace("==", "!="))
-    assert "GITHUB_STEP_SUMMARY" in skipped["run"]
-    assert download["with"]["name"] == "codeql-${{ matrix.language }}"
-    assert upload["with"]["category"] == "/language:${{ matrix.language }}"
     (kept,) = [s for s in action("check-codeql") if "upload-artifact" in s.get("uses", "")]
     assert kept["if"] == "always()" and kept["with"]["name"] == "codeql-${{ inputs.language }}"
-    assert upload["with"]["sarif_file"] == download["with"]["path"] + "/codeql.sarif"
 
 
 def test_the_languages_and_the_verdict_come_from_our_script():

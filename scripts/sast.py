@@ -31,14 +31,23 @@ import os
 import re
 import shutil
 import sys
-import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from collections import Counter
 from pathlib import Path
 
-from scan_guard import Refused, files, git, output, pull_request, removed, shown, summary, trusted
+from scan_guard import (
+    Refused,
+    fetch,
+    files,
+    git,
+    output,
+    pull_request,
+    removed,
+    shown,
+    summary,
+    trusted,
+)
 
 LANGUAGES = {
     "python": (".py",),
@@ -180,31 +189,6 @@ def key(result: dict) -> tuple[str, str] | None:
     return (rule_id(result), mark) if mark else None
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    """The token goes to GitHub's API only."""
-
-    def redirect_request(self, *args):
-        return None
-
-
-def fetch(path: str, accept: str) -> object:
-    base, repository = os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"]
-    headers = {"Accept": accept, "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"}
-    request = urllib.request.Request(
-        f"{base}/repos/{repository}/code-scanning/analyses{path}", headers=headers
-    )
-    for wait in (5, 15, None):
-        try:
-            with urllib.request.build_opener(NoRedirect).open(request, timeout=60) as answer:
-                return json.load(answer)
-        except (OSError, ValueError) as error:
-            # A refusal stays one; anything else may be over in a moment.
-            if wait is None or getattr(error, "code", 500) < 500:
-                raise
-            time.sleep(wait)
-    raise AssertionError
-
-
 def known(language: str) -> list[dict]:
     """The findings that the default branch holds."""
     query = {
@@ -212,11 +196,13 @@ def known(language: str) -> list[dict]:
         "tool_name": "CodeQL",
         "per_page": "100",
     }
-    listed = fetch(f"?{urllib.parse.urlencode(query)}", "application/vnd.github+json")
+    listed = fetch(
+        f"/code-scanning/analyses?{urllib.parse.urlencode(query)}", "application/vnd.github+json"
+    )
     for one in listed:  # the newest first
         ours = one["category"].endswith(f"/language:{language}")
         if ours and one["commit_sha"] != os.environ["GITHUB_SHA"]:
-            data = fetch(f"/{int(one['id'])}", "application/sarif+json")
+            data = fetch(f"/code-scanning/analyses/{int(one['id'])}", "application/sarif+json")
             summary(f"compared with the default branch at `{shown(one['commit_sha'])[:12]}`")
             found = [result for run in data["runs"] for result in run["results"]]
             for result in found:
