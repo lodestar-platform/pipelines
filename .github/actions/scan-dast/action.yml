@@ -1,0 +1,42 @@
+name: Run the ZAP baseline
+description: >-
+  The project's make target ci-kind-dast, which makes the deployed app reachable and runs this repository's ZAP scan
+  (scripts/ci/kind-dast.sh). It never fails its job: the result is an artifact, judged by check-dast in a job of its own.
+inputs:
+  required:
+    description: '`false` only warns beside the failure.'
+    required: true
+  frontend:
+    description: nextjs, astro or none.
+    required: true
+  cluster:
+    description: The kind cluster's name.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: ZAP baseline
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        TARGETS: ci-kind-dast
+        REQUIRED: ${{ inputs.required }}
+        SUITE_LIMIT: 15m
+        FRONTEND: ${{ inputs.frontend }}
+        CLUSTER: ${{ inputs.cluster }}
+      run: |
+        export PATH="$PWD/.tools/bin:$PATH" FRONTEND_KIND="$FRONTEND"
+        if [ "$FRONTEND" != none ]; then export KIND_FRONTEND="$FRONTEND"; fi
+        export KIND_CLUSTER="$CLUSTER" KUBECONFIG="$PWD/.local/kind/kubeconfig"
+        export DAST_SCAN="$OWN/scripts/ci/kind-dast.sh" DAST_OUTPUT_DIR="$RUNNER_TEMP/scan-dast"
+        rm -rf -- "$DAST_OUTPUT_DIR"
+        mkdir -- "$DAST_OUTPUT_DIR"
+        code=0
+        bash "$OWN/scripts/ci/run-suites.sh" || code=$?
+        echo "$code" >"$DAST_OUTPUT_DIR/exit-code"
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: dast
+        path: ${{ runner.temp }}/scan-dast/
+        retention-days: 90

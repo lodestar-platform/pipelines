@@ -13,11 +13,11 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install the pinned kind
+    - name: Install the pinned kind, and jq and yq for the ZAP scan
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
-      run: bash "$OWN/scripts/tools.sh" only kind
+      run: bash "$OWN/scripts/tools.sh" only kind jq yq
     - name: Install PyYAML, yamllint and yamale
       shell: bash
       env:

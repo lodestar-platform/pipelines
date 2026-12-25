@@ -88,6 +88,9 @@ settings:
   vulnerability:
     fail_level: medium
     vex: true
+  sast:
+    # A new CodeQL finding from this level on blocks; the others are only reported.
+    fail_level: high
   scorecard:
-    # Decided later, from the score at that time.
-    threshold: null
+    # At least this in total, and 10 for the checks that scripts/scorecard.py names.
+    threshold: 6.0

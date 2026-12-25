@@ -20,9 +20,9 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
 | `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/part_settings.py`, `scripts/config_guard.py`, `scripts/unbuilt_dockerfiles.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
-| `scripts/scan_guard.py`, `scripts/secret_scan.py`, `scripts/pip_audit.py` | what the security scans read of a project, and two of the scans ([gates.md](gates.md#the-security-scans)) |
+| `scripts/scan_guard.py`, `scripts/secret_scan.py`, `scripts/pip_audit.py`, `scripts/sast.py`, `scripts/scorecard.py` | what the security scans read of a project, two of the scans, and the verdicts on CodeQL and Scorecard ([gates.md](gates.md#the-security-scans)) |
 | `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
-| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory` | their steps, so that scripts and pins come from the called commit |
+| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `plan-codeql`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides` | their steps, so that scripts and pins come from the called commit |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
 
@@ -45,12 +45,13 @@ jobs:
   ci:
     permissions:
       contents: read
+      security-events: write # only the job that uploads CodeQL's findings gets it
     uses: lodestar-platform/pipelines/.github/workflows/reusable-ci.yml@COMMIT_OF_THE_RELEASE_TAG # vX.Y.Z
 ```
 
 Pin the commit of a release tag, in full, with `# vX.Y.Z` behind it. Never pin the commit of a pull request: a call by
 commit works only while that commit is on a branch or a tag ([troubleshooting](#troubleshooting)). These are all the permissions the called jobs ask for; with fewer, the run ends before any job
-starts. The required check is `ci / CI OK`. `edited` covers a new title and a new base branch.
+starts. GitHub gives a pull request from a fork a read-only token all the same. The required check is `ci / CI OK`. `edited` covers a new title and a new base branch.
 
 | Workflow | Gates | What it needs of the project |
 |---|---|---|
@@ -63,9 +64,10 @@ starts. The required check is `ci / CI OK`. `edited` covers a new title and a ne
 | `reusable-chart.yml` | `chart` | the chart (`charts/app`) with `ci/identity.yaml`, `ci/crds/sources.tsv`, a `values.<env>.yaml` and `tests/rules`; `.github/ct.yaml` with `lint-conf` and `chart-yaml-schema`; the make target `ci-chart-tests` |
 | `reusable-container-hardening.yml` | `container-hardening` | `.github/container-images.yml` when it has Dockerfiles; its `.hadolint.yaml` if any |
 | `reusable-shell-policy-tests.yml` | `shell-policy-tests` | what its tests need: `scripts/tools.sh` for the names of `bats-tools`; with policies, a `kyverno-test.yaml` below them |
-| `reusable-kind.yml` | `kind` | `kind_suites` in `project.yaml`, the make target `ci-kind-deploy` and the listed ones; `mise.toml`, `scripts/tools.sh`; a chart |
+| `reusable-kind.yml` | `kind`, `dast` | `kind_suites` in `project.yaml`, the make targets `ci-kind-deploy` and `ci-kind-dast` and the listed ones; `dast.health_path` in `infra/security/config.yaml`; `mise.toml`, `scripts/tools.sh`; a chart |
 | `reusable-live-suite.yml` | `live-suite` | `live_suites` in `project.yaml` and the listed make targets; `mise.toml`, `scripts/tools.sh` |
-| `reusable-security.yml` | `secret-scan`, `workflow-hardening`, `dependency-review`, `pins`, `iac-scan`, `advisory-scanners` ([gates.md](gates.md#the-security-scans)) | `.github/allowed-actions.txt` (one `OWNER/REPO[/PATH]@*` a line, also for the shared workflows and actions); pins to check; the dependency graph |
+| `reusable-security.yml` | `secret-scan`, `workflow-hardening`, `dependency-review`, `pins`, `iac-scan`, `advisory-scanners`, `sast`, `scorecard` ([gates.md](gates.md#the-security-scans)) | `.github/allowed-actions.txt` (one `OWNER/REPO[/PATH]@*` a line, also for the shared workflows and actions); pins to check; the dependency graph; code scanning |
+| `reusable-override-report.yml` | none: [the weekly override report](#the-weekly-override-report) | `project.yaml` |
 
 `make ci-frontend-guards` and `make ci-docs-guards` run the project's own configuration tests; a missing target fails
 the gate. The guards of the frontends run with the frontends installed, and with the backend when there is one.
@@ -105,8 +107,8 @@ manifest_folders: [tools/report, "."]
 
 A project that adopts the shared CI merges this list before it makes `ci / CI OK` required.
 
-`CI OK` fails for every gate of the plan that no called workflow runs yet: `sast`, `dast`, `scorecard`, `sbom`,
-`vulnerability`, `licences`, `signed-images` and `ai-review` have none. Every floor gate of a pull request has one.
+`CI OK` fails for every gate of the plan that no called workflow runs yet: `sbom`, `vulnerability`,
+`licences`, `signed-images` and `ai-review` have none. Every floor gate of a pull request has one.
 
 Settings, under `with:` of the `uses:` job. None switches a gate off; a wrong value fails the run.
 
@@ -184,10 +186,41 @@ live_suites:
   frontends' `test-results` and `playwright-report` folders are kept for 7 days when the job fails.
 - Time limits: 40 minutes for the deploy, 25 for each cluster target and 60 for its job; 30 for each live target and 40
   for its job.
-- The ZAP baseline is not part of `kind`: it belongs to `dast`. Do not list it.
+- The ZAP baseline is the gate `dast`. Do not list it: the first entry of the newest node runs `make ci-kind-dast` after
+  its targets, for at most 15 minutes. The target makes the deployed app reachable on the runner, sets `DAST_TARGET_URL`
+  to that address (`http://127.0.0.1:PORT`) and runs `bash "$DAST_SCAN"`, whose exit status it keeps. With a script that
+  forwards the ports, exports the variable and runs a command:
+
+  ```make
+  ci-kind-dast:
+  	scripts/ci/kind-forward.sh bash "$$DAST_SCAN"
+  ```
+
+  It gets the variables of the suites, `DAST_SCAN` and `DAST_OUTPUT_DIR`. `dast.health_path` in the project's
+  `infra/security/config.yaml` is the path that must answer first ([gates.md](gates.md#the-zap-baseline)).
 - What the project's code gets: the runner, with its Docker daemon, `sudo` and the network, as any job on a
   GitHub-hosted runner; the cluster's admin kubeconfig; a read-only checkout without stored credentials. No secret and
   no registry login.
+
+### The weekly override report
+
+A second workflow of the project lists every entry of `.github/gate-overrides.yaml` with its reason and end date, and
+those that ended or that the planner refuses. The list is in the run's summary and in the artifact `gate-overrides`; ended or
+refused entries also give a warning. It opens no issue and blocks nothing; a file that cannot be read makes it red.
+
+```yaml
+name: Override report
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  overrides:
+    permissions:
+      contents: read
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-override-report.yml@COMMIT_OF_THE_RELEASE_TAG # vX.Y.Z
+```
 
 ## The gate scripts
 
@@ -213,6 +246,7 @@ on `PATH`, so a project's copy never replaces them.
 | `release-name.sh` | prints the release name: `SERVICE_NAME`, else the name in `project.yaml` | none | `PROJECT_ROOT`, `SERVICE_NAME` | 0 printed; 2 no usable name | bash |
 | `shell-lint.sh` | shellcheck over every tracked `.sh` and `.bats`; folders off the relaxed list also get the optional checks and shfmt | `[SHELLCHECK]` | `PROJECT_ROOT`, `SHFMT`, `SHELL_LINT_RELAXED` (`scripts/ci/shell-lint-relaxed.txt`) | 0 passed; 1 nothing tracked or a finding; 2 misuse; 127 missing tool | git, shellcheck, shfmt |
 | `project-bats.sh` | the bats files of each folder pass; `infra/security/local/tests` with `LIB_TS=0`. No bats file at all is a warning | `FOLDER...` | `PROJECT_ROOT` | 0 passed or none; 2 misuse; else `run-bats.sh`'s | bats |
+| `kind-dast.sh` | the ZAP baseline of the app at `DAST_TARGET_URL`, an address of this machine; the project's `ci-kind-dast` runs it | none | `DAST_TARGET_URL`, `DAST_OUTPUT_DIR` (both required) | 0 no finding; 1 findings or a ZAP error; 2 misuse; 3 nothing scanned; 127 missing tool | docker, curl, jq, yq |
 | `run-bats.sh` | bats files side by side, one process for each file or `# bats-group:` | `[-j JOBS] PATH...` (from the current folder) | none | 0 passed; 1 failed or no test; 2 misuse; 127 no bats | bats |
 | `kubeconform.sh` | every render of the chart, the bootstrap and the two manifest folders is valid, strictly and offline. The CRD schemas are the chart's `ci/crds`. A link that leaves the chart is refused | none | `PROJECT_ROOT`, `CHART` (`charts/app`), `BOOTSTRAP_SCRIPT` (`scripts/k8s-bootstrap.sh`), `SECRETSTORE_DIR` (`deploy/external-secrets`), `CLOUDFLARED_DIR` (`deploy/cloudflared`), `RENDER_FLOOR` (`27`), `DEPLOY_RELEASE`, and those below | 0 valid; 1 a render, a schema or a missing folder; 2 misuse or unreadable `project.yaml`; 127 missing tool | helm, kubeconform, yq, python3 |
 | `kube_schemas.py` | `core`: schemas from the OpenAPI spec. `crds fetch`, `generate`, `check`: the CRD schemas in `<chart>/ci/crds` match the sources in its `sources.tsv` | `core SPEC OUTDIR` or `crds fetch\|generate\|check` | `PROJECT_ROOT`, `CHART` (`charts/app`), `CRD_DIR`, `CRD_SOURCES`, `CRD_CACHE` (`.tools/crd-sources` here) | 0 done; 1 difference, no or bad source, failed download; 2 misuse | python3; PyYAML for `generate` and `check` |
@@ -654,7 +688,15 @@ One area only: `make workflows-check`, `make scripts-check`, `make python-check`
 - **Cause:** a reusable workflow called by commit is found only while that commit is on a branch or a tag.
 - **Fix:** pin the commit of a release tag, with `# vX.Y.Z` behind it. Never pin the commit of a pull request.
 
-The same message with no job also comes from a caller that grants fewer permissions than the example above.
+The same message with no job also comes from a caller that grants fewer permissions than the example above, such as one
+without `security-events: write`.
+
+### CodeQL says that every finding counts as new
+
+- **Symptom:** `sast` is red with findings that nobody added, and the summary has "every finding counts as new".
+- **Cause:** the default branch has no CodeQL analysis of that language for another commit (404, or "no earlier
+  analysis"), or the API refused or failed. The summary holds the reason.
+- **Fix:** let the default branch's run finish and upload, even red, then run the pull request again.
 
 ### An update of a Python lock is green, but the tool cannot be installed
 

@@ -77,13 +77,18 @@ The floor gates are required wherever they run, in every profile. No profile, ov
 advisory.
 
 The design puts DAST on main with the other supply-chain gates; here it also runs, advisory, on a pull request
-in `standard` and `production`, against the kind cluster, as the template does today.
+in `standard` and `production`, against the kind cluster, as the template does today
+([ZAP](#the-zap-baseline)).
 
 | Setting | lite | standard | production |
 |---|---|---|---|
 | vulnerability fail level | high | high | medium |
 | accepted findings need VEX | no | no | yes |
-| Scorecard threshold | none | none | none yet: decided later, from the score at that time |
+| new CodeQL findings that block | none | none | high and critical |
+| Scorecard | reported | reported | at least 6.0 in total, and `Dangerous-Workflow`, `Token-Permissions`, `Binary-Artifacts` and `Vulnerabilities` each 10 |
+
+With `none` a required `sast` still fails when the scan did not finish. A pull request is held to the stricter
+settings of its base and itself.
 
 ## Choose a profile
 
@@ -171,7 +176,7 @@ reasons for each gate (`not_applicable`); any other pair is refused. `paths-unch
 | `no-backend` | `api-compatibility`, `integration-tests`, `dast` |
 | `no-database` | `migration-lint` |
 | `no-frontend` | `accessibility`, `lighthouse` |
-| `no-chart` | `chart`, `kind` |
+| `no-chart` | `chart`, `kind`, `dast` |
 | `no-images` | `signed-images`, `container-hardening`, `live-suite`, `sbom`, `vulnerability`, `licences`, `dast` |
 | `no-docs` | `docs` |
 | `no-iac` | `iac-scan` |
@@ -179,7 +184,9 @@ reasons for each gate (`not_applicable`); any other pair is refused. `paths-unch
 
 `gate_planner.py summary` turns the plan on stdin into Markdown for the run's summary. Text from the project is
 shown as code. `gate_planner.py expiring --overrides FILE --today DATE [--days 14]` lists the overrides that
-end within the days or have ended.
+end within the days or have ended. `gate_planner.py report --project FILE --overrides FILE --today DATE` lists every
+override with its reason and end date, in three groups: active, no longer valid, refused. The weekly report
+([README.md](README.md#the-weekly-override-report)) shows it.
 
 ## Parts
 
@@ -197,7 +204,7 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 | `images` | a tracked Dockerfile or `.github/container-images.yml` is there | `container-hardening` |
 | `shell` | a tracked `.sh` or `.bats` file is there; never `unchanged` | `shell-policy-tests` |
 | `policies` | the policy folder is there; never `unchanged` | `shell-policy-tests` (its Kyverno tests) |
-| `kind` | the chart's folder is there | `kind` |
+| `kind` | the chart's folder is there | `kind`, `dast` |
 | `live` | a tracked Dockerfile or `.github/container-images.yml` is there | `live-suite` |
 
 - `absent`: neither the pull request nor its base has it.
@@ -226,7 +233,7 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
   Kubernetes manifest and no CloudFormation template. Dockerfiles and compose files do not count (`container-hardening`
   checks Dockerfiles). Only the checkout decides; when the base had such a file, the summary says so in bold and the
   pull request shows a warning. A `.yaml`, `.yml` or `.json` file with a NUL byte counts, and in doubt the scan runs. Without a backend,
-  `api-compatibility` is `no-backend` and `migration-lint` is `no-database`. `lint` and `unit-tests` have no such reason:
+  `api-compatibility` and `dast` are `no-backend` and `migration-lint` is `no-database`. `lint` and `unit-tests` have no such reason:
   in a project without any part they stay required and fail.
 - A call of `reusable-ci.yml` runs when a part of one of its gates is `run` (the shell call: always). The frontend's call also runs for a change
   of the backend alone (the OpenAPI drift check) or of the static frontend alone (the guards); its other jobs are then
@@ -274,6 +281,23 @@ verdict is the exit status of the project's make targets, after the project's ow
 - Code of the deploy or of a suite can replace the tools or scripts of the later steps. The list itself is read in a
   job of its own, before any of it, and the job's result comes from GitHub.
 
+### The ZAP baseline
+
+`dast` scans the app that the `kind` job deployed. The first `kind_suites` entry of the newest node (without one, the
+first entry) runs it after its own targets; no setting of the project chooses the entry or leaves ZAP out. The job calls
+`make ci-kind-dast`, which makes the app reachable and runs this repository's scan
+([README.md](README.md#the-cluster-tests-and-the-live-suite)). ZAP and its image are this repository's.
+
+- The step never fails the cluster job. Its report goes to the job "ZAP verdict", on a machine that ran nothing of the
+  project. Green needs status `GREEN` and exit 0. Findings, a target that is missing, fails or never starts the scan, an
+  app that does not answer, and no report at all (also because the suites before it failed) are red.
+- **The scan is only as honest as the project's code:** it runs behind the deploy and the suites, which hold the machine
+  and could replace the scanner or its report, and the target names the address. An address that is not this machine's is
+  refused, and the report names the one that was scanned.
+- Every ZAP alert counts, whatever its risk: there is no list of accepted alerts. Only an override relaxes the gate.
+- Without a chart there is no cluster and so no scan (`no-chart`).
+- Its findings are an artifact (`dast`), not in code scanning.
+
 ## Shared checks and the project's code
 
 A job's steps share the machine: the project's code (its make targets, scripts, tests, package installs) could replace
@@ -294,7 +318,7 @@ Where this cannot hold, the check is only as good as the project's code is hones
   browser come from the project's own Playwright.
 - The image checks run what the project's Dockerfile built, in containers.
 - `kind` and `live-suite`: every target after the first, the state of the cluster on failure and its deletion run
-  behind project code.
+  behind project code. So does the ZAP scan ([above](#the-zap-baseline)); its verdict does not.
 
 ## Configuration files
 
@@ -315,8 +339,10 @@ reader of the change sees them.
 
 ## The security scans
 
-`reusable-security.yml` runs whatever changed, one job for each scanner, each with `contents: read`, the whole history
-and no code of the project. A gate's verdict is its scanner's own result; SARIF uploads are not here yet.
+`reusable-security.yml` runs whatever changed, one job for each scanner, without any code of the project. Each has
+`contents: read` and nothing more, but for CodeQL: the scan also has `security-events: read`, and the job that uploads
+its findings, alone, `security-events: write`. A gate's verdict is its scanner's own result. Only CodeQL's findings go to
+code scanning; the other scanners leave artifacts.
 
 | Gate | What runs | Green means |
 |---|---|---|
@@ -325,6 +351,8 @@ and no code of the project. A gate's verdict is its scanner's own result; SARIF 
 | `dependency-review` | the dependency review action, pull requests only: from `high`, licences of `grant.yaml` | the action passed; where GitHub refuses it (no dependency graph, no paid feature on a private repository) the gate fails |
 | `pins` | `pins-refresh.sh --check` (changed rows towards the default branch, else all) and `locks-check.sh` over the project's `tools/requirements` | every vendor answered and agreed |
 | `iac-scan` | Checkov (`scan-iac.sh`) over the files and rendered charts, the bootstrap chart among them; on a pull request over the base too | report `GREEN` and exit 0, and no skipped check that the base does not have |
+| `sast` | CodeQL, `security-extended`, without a build, for Python and for JavaScript and TypeScript | every language of the project was scanned to the end, and in `production` nothing new is high or critical ([below](#codeql)) |
+| `scorecard` | OpenSSF Scorecard, on the default branch only | a readable result, and in `production` the limits ([below](#scorecard)) |
 | `advisory-scanners` | pip-audit (from every tracked `uv.lock`), OSV-Scanner, GuardDog | each audited everything; exit 1, 2, 3 and 127 all fail the job |
 
 No variable switches a scan off: `CODE_SECURITY` of today's workflows is not read. The dependency graph is free on
@@ -350,13 +378,15 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `infra/security/config.yaml` (exceptions of Checkov and OSV) | the base's, printed |
 | `infra/security/grant.yaml`, `.github/dependency-review-exceptions.txt` | the base's, printed |
 | `osv-scanner.toml` | refused |
+| `.github/codeql/` | not read, and named: the queries and paths are this repository's |
+| comments that suppress a CodeQL alert (`codeql[...]`, `lgtm`) | no effect on the verdict: a result marked as suppressed counts like any other |
 | pip and uv configuration (`pip.conf`, `uv.toml`, `UV_*`, `PIP_*`) | not used: every uv call of ours has `--no-config`, `tools.sh` and `locks-check.sh` run uv outside the project and drop the variables; pip-audit reads uv's export alone |
 | environment markers in `uv.lock` | taken off before pip-audit: every `name==version` of the export must be in a report |
 | a `python` row in `tools/pins.tsv` that is a path | refused: `3.N` or `3.N.N` only |
 | a local action outside `.github/actions` | found through its `uses:`, and checked by every rule |
 | `mise.toml` settings that send downloads elsewhere | refused by `pins_refresh.py` |
 
-To accept a finding of the pull request itself, merge the fingerprint, comment or exception to the default branch
+To accept a finding of the pull request itself (for CodeQL see [below](#codeql)), merge the fingerprint, comment or exception to the default branch
 first.
 
 What these scans do not see:
@@ -374,8 +404,64 @@ What these scans do not see:
 - The dependency review blocks in the `runtime` scope only, the action's default, as today (decided).
 - Kubescape stays with the template for now.
 
-`sbom`, `vulnerability`, `licences` and `signed-images` come with the build on the default branch. `sast`,
-`scorecard` and `dast` have no job yet.
+`sbom`, `vulnerability`, `licences` and `signed-images` come with the build on the default branch.
+
+### CodeQL
+
+`scripts/sast.py` judges the SARIF file of this run, not GitHub's own check.
+
+**High or critical** is a rule with a `security-severity` of 7.0 or more. A rule without one counts when its level is
+`error`. A finding whose rule or severity cannot be read counts too.
+
+**New** is decided against the default branch, on every event and for a pull request to any branch:
+
+- The comparison is the newest CodeQL analysis of the default branch for the same language **that was made for another
+  commit than the one under test**. GitHub's analysis holds every finding at that commit: the open alerts and the
+  dismissed ones, not the fixed ones.
+- A finding is old when that analysis holds the same rule with the same fingerprint (`primaryLocationLineHash`, made of
+  the text of the lines). So a finding that moved, or whose file was renamed, is old. Each one is counted: a second copy
+  of a known finding is new.
+- A finding without a fingerprint is new.
+- **When there is nothing to compare with** (no analysis yet, no right, GitHub does not answer) every high or critical
+  finding is new, and the summary says so with the reason. Without such a finding the run is green.
+
+What that means:
+
+| Run | What happens |
+|---|---|
+| the first run of a project | every high or critical finding blocks. Run the default branch first: its run is red when it has some, and uploads them all the same. They are old from the next commit on |
+| a pull request | compared with the default branch. An alert that only the pull request has, open or dismissed, never makes its finding old |
+| the default branch | compared with an earlier commit. A finding that a new query or a merge brings turns the run red once. Running it again stays red, and the next commit is green: the alert stays open in code scanning until somebody fixes or dismisses it |
+| a pull request right after a merge | until the default branch's run has uploaded, findings of that merge count as new. Run it again |
+
+**To accept a false finding of a pull request**, change the code, or merge an override of `sast` first. Dismissing the
+alert on the pull request changes nothing: accepted findings come from the default branch.
+
+**A scan that did not finish is red** in every profile: no result file or two, one that is not CodeQL's, that names no
+rule, that does not say the scan ended well or that holds an error of the scan (a file that could not be read), and a
+project without a file of either language. A language whose last file the pull request removes is named with a warning.
+Files of the other languages that CodeQL knows are named as not scanned.
+
+The upload runs after a red verdict too. When it fails, the gate fails. A pull request from a fork uploads nothing (it has
+no right to write), and the summary says so; the verdict is the same. A private repository needs GitHub's paid code
+security: without it the scan or the upload fails, and so does the gate. No variable switches it off.
+
+What it does not see: what CodeQL leaves out by itself (such as `node_modules` and minified files), and languages other
+than the two.
+
+### Scorecard
+
+It runs on the default branch only (pushes, the schedule and manual runs), **never on a pull request**: several checks
+read the default branch and its settings, and a pull request would be judged by what is already merged. So it cannot stop a merge: it turns the
+default branch's run red afterwards. A new advisory for a dependency (`Vulnerabilities`) can do that without any change.
+
+`scripts/scorecard.py` reads the JSON result. In `production` the total must be at least 6.0 and each of the four checks
+exactly 10. Such a check without a result (Scorecard writes -1) or that is missing is not a 10 and fails. Another check without
+a result does not block, but Scorecard leaves it out of the total, so the summary names it. No result, or one that
+cannot be read, is red in every profile. In the other profiles the numbers are only reported.
+
+The result is an artifact. It is not published to the Scorecard API and not uploaded to code scanning, so the job needs
+no right to write. On a tag the action may refuse to run; the gate is then red.
 
 ## Modes inside a called workflow
 

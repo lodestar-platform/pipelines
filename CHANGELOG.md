@@ -8,6 +8,12 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- CodeQL, Scorecard and ZAP in the shared CI, the gates `sast`, `scorecard` and `dast`. In `production` a new high or
+  critical CodeQL finding blocks, compared with the default branch, and Scorecard needs 6.0 in total and 10 in four
+  checks; a scan that did not finish is red in every profile (`docs/gates.md`). A caller must now grant
+  `security-events: write`, and a project with a chart and a backend needs the make target `ci-kind-dast`. Without a chart
+  `dast` is off (`no-chart`).
+- `reusable-override-report.yml`: a weekly list of a project's gate overrides, with their reasons and end dates.
 - The security scans that only read code in the shared CI: `reusable-security.yml` with `secret-scan`,
   `workflow-hardening`, `dependency-review`, `pins`, `iac-scan` and `advisory-scanners`. A pull request cannot silence
   its own scan: exceptions are read from the default branch, and a skip that Checkov does not make on the base is refused

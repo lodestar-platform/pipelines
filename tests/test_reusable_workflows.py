@@ -658,6 +658,9 @@ def test_a_call_of_group_3_gets_its_places_from_the_callers_settings(call):
     inputs = load(CALLED[call])["on"]["workflow_call"]["inputs"]
     passed = {n: v for n, v in job["with"].items() if not n.startswith("required")}
     passed.pop("policies", None)
+    dast = passed.pop("run-dast", None)
+    mode = "fromJSON(needs.plan.outputs.plan).gates.dast.mode"
+    assert dast == ("${{ " + mode + " != 'off' }}" if call == "kind" else None)
     assert passed == {n: "${{ inputs." + v + " }}" for n, v in NEW_PASSED[call].items()}
     for name, ours in NEW_PASSED[call].items():
         assert inputs[name]["default"] == {**SETTINGS, **PLACES}[ours]
@@ -818,7 +821,13 @@ LATE_IN_A_JOB = {
     ("reusable-frontend.yml", "guards"): {"setup-node"},
     ("reusable-frontend.yml", "lighthouse"): {*BROWSER, "check-lighthouse-budgets"},
     ("reusable-frontend.yml", "openapi-drift"): {"setup-node"},
-    ("reusable-kind.yml", "kind"): {*BROWSER, "setup-node", "run-suites", "end-kind-cluster"},
+    ("reusable-kind.yml", "kind"): {
+        *BROWSER,
+        "setup-node",
+        "run-suites",
+        "scan-dast",
+        "end-kind-cluster",
+    },
     ("reusable-live-suite.yml", "live"): {*BROWSER, "setup-node", "run-suites"},
 }
 
@@ -1032,7 +1041,7 @@ EACH_RUN = {
     "kind": [
         {
             "targets": "ci-kind-deploy",
-            "required": "${{ inputs.required }}",
+            "required": "${{ inputs.required-kind }}",
             "frontend": "${{ matrix.frontend }}",
             "limit": "40m",
             "cluster": CLUSTER_NAME,
@@ -1041,7 +1050,7 @@ EACH_RUN = {
         },
         {
             "targets": "${{ matrix.targets }}",
-            "required": "${{ inputs.required }}",
+            "required": "${{ inputs.required-kind }}",
             "frontend": "${{ matrix.frontend }}",
             "limit": "25m",
             "cluster": CLUSTER_NAME,
@@ -1066,6 +1075,107 @@ def test_each_run_of_targets_is_exactly_this_and_has_no_condition(call):
         assert set(step) == {"name", "uses", "with"}
 
 
+def test_zap_runs_in_the_cluster_job_and_is_judged_in_a_job_of_its_own():
+    jobs = load("reusable-kind.yml")["jobs"]
+    job = jobs["kind"]
+    zap = place(job, "scan-dast")
+    # Last of the project's code: its spider uses up the app's rate limit.
+    last = max(n for n, s in enumerate(steps(job)) if "run-suites" in s.get("uses", ""))
+    assert zap == last + 1 == place(job, "end-kind-cluster") - 1
+    assert steps(job)[zap] == {
+        "name": "ZAP baseline (make ci-kind-dast)",
+        "if": "matrix.dast && inputs.run-dast",
+        "uses": "$/.github/actions/scan-dast",
+        "with": {
+            "required": "${{ inputs.required-dast }}",
+            "frontend": "${{ matrix.frontend }}",
+            "cluster": CLUSTER_NAME,
+        },
+    }
+    judge_ = jobs["dast"]
+    # It runs when the cluster job failed too, and then finds no report.
+    assert judge_["if"] == "${{ !cancelled() && inputs.run-dast }}"
+    assert judge_["needs"] == ["kind"] and judge_["permissions"] == {}
+    assert uses(judge_) == ["check-dast"]
+    assert not any(runs_project_code(step) for step in steps(judge_))
+    assert listed_gates("reusable-kind.yml") == {
+        "kind": ["settings", "suites", "kind"],
+        "dast": ["settings", "dast"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("make", "kept"),
+    [("exit 0", "0"), ("exit 1", "1"), ("echo \"make: Nothing to be done for '$2'.\"", "1")],
+)
+def test_the_zap_step_keeps_the_result_and_never_fails_the_cluster_job(tmp_path, make, kept):
+    (tmp_path / "bin").mkdir()
+    stub = tmp_path / "bin/make"
+    seen = '"$2 $DAST_SCAN $KUBECONFIG $KIND_CLUSTER $FRONTEND_KIND"'
+    stub.write_text(f"#!/bin/bash\necho {seen} >{tmp_path}/seen\n{make}\n")
+    stub.chmod(0o755)
+    # A result that was there before does not count.
+    old = tmp_path / "scan-dast/dast"
+    old.mkdir(parents=True)
+    (old / "report.json").write_text('{"status": "GREEN"}')
+    env = {
+        "OWN": str(ROOT),
+        "RUNNER_TEMP": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+        "PATH": f"{tmp_path}/bin:/usr/bin:/bin",
+        "TARGETS": "ci-kind-dast",
+        "SUITE_LIMIT": "1m",
+        "REQUIRED": "true",
+        "FRONTEND": "nextjs",
+        "CLUSTER": "fst",
+    }
+    argv = ["bash", "-eo", "pipefail", "-c", step_of("scan-dast", "ZAP baseline")]
+    done = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "scan-dast/exit-code").read_text() == f"{kept}\n"
+    assert not (old / "report.json").exists()
+    script = ROOT / "scripts/ci/kind-dast.sh"
+    assert script.is_file()
+    assert (tmp_path / "seen").read_text() == (
+        f"ci-kind-dast {script} {tmp_path}/.local/kind/kubeconfig fst nextjs\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "exit_code", "code"),
+    [
+        ("GREEN", "0", 0),
+        ("GREEN", "1", 1),
+        ("RED", "1", 1),
+        ("RED", "0", 3),
+        ("SKIPPED", "0", 3),
+        (None, "0", 3),
+        ("GREEN", None, 1),
+        ("GREEN", "", 1),
+    ],
+)
+def test_the_zap_verdict_is_green_only_for_a_finished_scan(tmp_path, status, exit_code, code):
+    (tmp_path / "dast/dast").mkdir(parents=True)
+    if status:
+        (tmp_path / "dast/dast/report.json").write_text(json.dumps({"status": status}))
+    if exit_code is not None:
+        (tmp_path / "dast/exit-code").write_text(exit_code)
+    env = {"OWN": str(ROOT), "RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "s")
+    argv = ["bash", "-eo", "pipefail", "-c", step_of("check-dast", "The verdict")]
+    done = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == code, done.stdout + done.stderr
+
+
+def test_the_report_of_zap_goes_from_one_job_to_the_other():
+    (up,) = [s for s in action("scan-dast") if "upload-artifact" in s.get("uses", "")]
+    (down,) = [s for s in action("check-dast") if "download-artifact" in s.get("uses", "")]
+    assert up["if"] == "always()"
+    assert up["with"]["name"] == down["with"]["name"] == "dast"
+    assert up["with"]["path"] == "${{ runner.temp }}/scan-dast/"
+    assert down["with"]["path"] == "${{ runner.temp }}/dast"
+
+
 SECURITY = "reusable-security.yml"
 SCANS = [
     "secret-scan",
@@ -1074,9 +1184,13 @@ SCANS = [
     "pins",
     "iac-scan",
     "advisory-scanners",
+    "sast",
+    "scorecard",
 ]
-SCAN_JOBS = {name: [name] for name in SCANS[:5]}
-SCAN_JOBS["advisory-scanners"] = ["pip-audit", "osv-scanner", "guarddog"]
+READING = {name: [name] for name in SCANS[:5]}
+READING["advisory-scanners"] = ["pip-audit", "osv-scanner", "guarddog"]
+CODEQL = ["codeql-languages", "codeql", "codeql-upload"]
+SCAN_JOBS = {**READING, "sast": CODEQL, "scorecard": ["scorecard"]}
 
 
 def scan_job(name: str) -> dict:
@@ -1089,7 +1203,7 @@ def test_the_security_gates_run_whatever_changed_each_in_a_job_of_its_own():
     assert listed_gates(SECURITY) == SCAN_JOBS
 
 
-@pytest.mark.parametrize("name", [job for jobs in SCAN_JOBS.values() for job in jobs])
+@pytest.mark.parametrize("name", [job for jobs in READING.values() for job in jobs])
 def test_a_scan_job_reads_only_sees_the_history_and_runs_nothing_of_the_project(name):
     job = scan_job(name)
     assert job["permissions"] == {"contents": "read"}
@@ -1351,3 +1465,173 @@ def test_the_iac_scan_is_off_only_when_the_plan_says_so():
     assert spec == {"type": "boolean", "default": True}
     given = CI["jobs"]["security"]["with"]["run-iac-scan"]
     assert given == "${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode != 'off' }}"
+
+
+def test_only_the_upload_of_codeql_may_write_and_only_codeql_reads_the_alerts():
+    rights = {name: job["permissions"] for name, job in load(SECURITY)["jobs"].items()}
+    read = {"contents": "read"}
+    assert rights.pop("report") == {}
+    assert rights.pop("codeql") == {**read, "security-events": "read"}
+    assert rights.pop("codeql-upload") == {**read, "security-events": "write"}
+    assert all(found == read for found in rights.values())
+    assert CI["jobs"]["security"]["permissions"] == {**read, "security-events": "write"}
+    writers = [p.name for p in WORKFLOWS.glob("reusable-*.yml") if ": write" in p.read_text()]
+    assert sorted(writers) == ["reusable-ci.yml", SECURITY]
+
+
+@pytest.mark.parametrize("name", [*CODEQL, "scorecard"])
+def test_the_jobs_of_codeql_and_scorecard_run_nothing_of_the_project(name):
+    job = scan_job(name)
+    assert steps(job)[0]["with"]["persist-credentials"] is False
+    assert not any(runs_project_code(step) for step in steps(job))
+    text = json.dumps(job) + "".join(json.dumps(action(a)) for a in uses(job))
+    for word in ("secrets.", "CODE_SECURITY", "vars.", "id-token", 'continue-on-error": true'):
+        assert word not in text, word
+
+
+def test_codeql_scans_each_language_whole_and_judges_its_own_result():
+    job = scan_job("codeql")
+    listed = "needs.codeql-languages.outputs.languages"
+    assert job["needs"] == ["codeql-languages"] and job["if"] == f"{listed} != ''"
+    matrix = {"language": "${{ fromJSON(" + listed + ") }}"}
+    assert job["strategy"] == {"fail-fast": False, "matrix": matrix}
+    # On a pull request CodeQL would else leave out what is not in the changed lines.
+    assert job["env"] == {"CODEQL_ACTION_DIFF_INFORMED_QUERIES": "false"}
+    _, init, analyze, check, _ = steps(job)
+    assert init["with"] == {
+        "languages": "${{ matrix.language }}",
+        "build-mode": "none",
+        "queries": "security-extended",
+    }
+    assert analyze["with"] == {
+        "category": "/language:${{ matrix.language }}",
+        "output": "${{ runner.temp }}/codeql-results",
+        "upload": "never",
+        "upload-database": False,
+    }
+    assert check["uses"] == "$/.github/actions/check-codeql" and "if" not in check
+    assert check["with"] == {
+        "language": "${{ matrix.language }}",
+        "fail-level": "${{ inputs.sast-fail-level }}",
+    }
+    pins = {s["uses"].split("@")[1] for s in (init, analyze, steps(scan_job("codeql-upload"))[2])}
+    assert len(pins) == 1
+
+
+def test_the_upload_runs_after_a_red_verdict_too_and_not_for_a_fork():
+    job = scan_job("codeql-upload")
+    assert job["needs"] == ["codeql-languages", "codeql"]
+    listed = "needs.codeql-languages.outputs.languages"
+    assert job["if"] == "${{ !cancelled() && " + listed + " != '' }}"
+    assert job["strategy"] == scan_job("codeql")["strategy"]
+    _, download, upload, skipped, _ = steps(job)
+    own = "github.event.pull_request.head.repo.full_name == github.repository"
+    assert download["if"] == upload["if"] == f"github.event_name != 'pull_request' || {own}"
+    assert skipped["if"] == ("github.event_name == 'pull_request' && " + own.replace("==", "!="))
+    assert "GITHUB_STEP_SUMMARY" in skipped["run"]
+    assert download["with"]["name"] == "codeql-${{ matrix.language }}"
+    assert upload["with"]["category"] == "/language:${{ matrix.language }}"
+    (kept,) = [s for s in action("check-codeql") if "upload-artifact" in s.get("uses", "")]
+    assert kept["if"] == "always()" and kept["with"]["name"] == "codeql-${{ inputs.language }}"
+    assert upload["with"]["sarif_file"] == download["with"]["path"] + "/codeql.sarif"
+
+
+def test_the_languages_and_the_verdict_come_from_our_script():
+    (plan,) = [s for s in action("plan-codeql") if "sast.py" in s["run"]]
+    assert plan["env"].items() >= EVENT.items()
+    (check,) = [s for s in action("check-codeql") if "sast.py" in s.get("run", "")]
+    assert check["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
+    assert check["env"]["DEFAULT_BRANCH"] == EVENT["DEFAULT_BRANCH"]
+    for name in ("plan-codeql", "check-codeql", "scan-scorecard"):
+        assert not any("${{" in step.get("run", "") for step in action(name))
+
+
+def test_scorecard_runs_only_when_planned_and_publishes_nothing():
+    spec = load(SECURITY)["on"]["workflow_call"]["inputs"]["run-scorecard"]
+    assert spec == {"type": "boolean", "default": True}
+    given = CI["jobs"]["security"]["with"]["run-scorecard"]
+    assert given == "${{ fromJSON(needs.plan.outputs.plan).gates.scorecard.mode != 'off' }}"
+    assert scan_job("scorecard")["if"] == "inputs.run-scorecard"
+    clear, scan, judge_, keep = action("scan-scorecard")
+    assert scan["uses"].startswith("ossf/scorecard-action@")
+    file = scan["with"]["results_file"]
+    assert scan["with"] == {
+        "results_file": file,
+        "results_format": "json",
+        "publish_results": False,
+    }
+    # A file of the project in its place would else be judged when the action wrote none.
+    assert f"rm -f -- {file}" in clear["run"]
+    assert f'scorecard.py" {file} "$LIMIT"' in judge_["run"] and "if" not in judge_
+    assert keep["if"] == "always()" and keep["with"]["path"] == file
+
+
+def test_the_limits_come_from_the_plan_and_are_never_empty():
+    given = CI["jobs"]["security"]["with"]
+    settings = "fromJSON(needs.plan.outputs.plan).settings"
+    assert given["sast-fail-level"] == "${{ " + settings + ".sast.fail_level }}"
+    assert given["scorecard-threshold"] == ("${{ " + settings + ".scorecard.threshold || 'none' }}")
+    inputs = load(SECURITY)["on"]["workflow_call"]["inputs"]
+    # Whoever calls the scans alone gets the limits of `production`.
+    production = yaml.safe_load((ROOT / "policy/profiles/production.yaml").read_text())["settings"]
+    assert inputs["sast-fail-level"]["default"] == production["sast"]["fail_level"]
+    assert float(inputs["scorecard-threshold"]["default"]) == production["scorecard"]["threshold"]
+    assert not {"sast-fail-level", "scorecard-threshold"} & set(CI["on"]["workflow_call"]["inputs"])
+
+
+REPORT = "reusable-override-report.yml"
+
+
+def test_the_override_report_reads_only_and_opens_nothing():
+    ((_, job),) = load(REPORT)["jobs"].items()
+    assert job["permissions"] == {"contents": "read"}
+    assert load(REPORT)["on"] == {"workflow_call": None}
+    assert steps(job)[0]["with"] == {"persist-credentials": False}
+    text = json.dumps(job) + json.dumps(action("report-overrides"))
+    assert "github.token" not in text and "secrets." not in text and "gh " not in text
+
+
+@pytest.mark.parametrize(
+    ("kind", "code", "words"),
+    [
+        ("none", 0, "no override file"),
+        ("empty", 0, "None."),
+        ("broken", 2, ""),
+        ("link", 1, ""),
+        ("folder", 1, ""),
+    ],
+)
+def test_the_override_report_step(tmp_path, kind, code, words):
+    (tmp_path / "overrides-venv/bin").mkdir(parents=True)
+    python = tmp_path / "overrides-venv/bin/python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    project = tmp_path / "project"
+    (project / ".github").mkdir(parents=True)
+    (project / "project.yaml").write_text("name: x\n")
+    path = project / ".github/gate-overrides.yaml"
+    if kind == "link":
+        path.symlink_to(project / "project.yaml")
+    elif kind == "folder":
+        path.mkdir()
+    elif kind != "none":
+        path.write_text({"empty": "[]\n", "broken": "[\n"}[kind])
+    env = {"OWN": str(ROOT), "RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "s")
+    argv = ["bash", "-eo", "pipefail", "-c", step_of("report-overrides", "List the overrides")]
+    done = subprocess.run(argv, env=env, cwd=project, capture_output=True, text=True)
+    assert done.returncode == code, done.stdout + done.stderr
+    if code == 0:
+        assert words in (tmp_path / "s").read_text()
+        assert (tmp_path / "overrides/overrides.md").read_text() == (tmp_path / "s").read_text()
+
+
+def test_the_example_caller_of_the_override_report_is_weekly_and_grants_what_it_needs():
+    text = (ROOT / "docs/README.md").read_text()
+    blocks = re.findall(r"```yaml\n(.*?)```", text, re.S)
+    (block,) = [b for b in blocks if f"{REPORT}@" in b]
+    data = yaml.safe_load(block)
+    events = data.pop(True)
+    assert re.fullmatch(r"\d+ \d+ \* \* [0-6]", events["schedule"][0]["cron"])
+    ((_, job),) = data["jobs"].items()
+    assert job["permissions"] == grants(REPORT) and data["permissions"] == {}

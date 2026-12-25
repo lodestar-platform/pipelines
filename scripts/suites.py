@@ -9,6 +9,7 @@ project.yaml lists the jobs under `kind_suites` or `live_suites`. Each entry is 
   node       kind only, required: the leg of tools/kind-nodes.tsv whose image the cluster runs
   frontend   nextjs (default), astro or none; the targets get it as KIND_FRONTEND and FRONTEND_KIND
   browser    true installs that frontend's Playwright before the targets
+The first job of the newest node (else the first job) also runs the ZAP baseline: `dast` in its row.
 The list of the checkout runs. A target that only the base's list holds, for the same node and
 frontend, is named, also in one warning.
 
@@ -64,12 +65,16 @@ def entries(data: object, what: str) -> list[dict]:
         if job["browser"] and job["frontend"] == "none":
             raise Refused(f"{where}: browser needs a frontend")
         if what == "kind":
+            job["dast"] = False
             job["node"] = entry.get("node")
             if job["node"] not in legs():
                 raise Refused(f"{where}: node is one of {', '.join(legs())}")
         label = ", ".join(job[k] for k in ("node", "frontend") if k in job)
         job["name"] = f"{label}: {' '.join(targets)}"
         jobs.append({**job, "targets": " ".join(targets)})
+    if what == "kind":
+        # One job runs the ZAP baseline; no key of the project chooses it or leaves it out.
+        next((job for job in jobs if job["node"] == "newest"), jobs[0])["dast"] = True
     return jobs
 
 
@@ -135,7 +140,8 @@ def main(argv: list[str]) -> int:
         said = left_out(base, what, jobs)
         said += "".join(f"- runs `{clean(job['name'])}`\n" for job in jobs)
         if what == "kind":
-            said += "- the ZAP baseline is not part of this gate: it belongs to `dast`\n"
+            (zap,) = [job["targets"] for job in jobs if job["dast"]]
+            said += f"- the ZAP baseline (`dast`) runs after `{clean(zap)}`\n"
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
             out.write(said)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:

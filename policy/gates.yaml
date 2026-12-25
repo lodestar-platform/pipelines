@@ -79,7 +79,7 @@ gates:
     only: main
   - id: dast
     description: "DAST (ZAP baseline)."
-    not_applicable: [no-backend, no-images, paths-unchanged]
+    not_applicable: [no-backend, no-chart, no-images, paths-unchanged]
   - id: advisory-scanners
     description: "pip-audit, osv-scanner and guarddog."
     not_applicable: []

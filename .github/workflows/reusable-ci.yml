@@ -285,12 +285,15 @@ jobs:
       fromJSON(needs.plan.outputs.plan).parts.kind != 'unchanged' &&
       fromJSON(needs.plan.outputs.plan).parts.kind != 'absent' &&
       fromJSON(needs.plan.outputs.plan).parts.kind != 'removed' &&
-      fromJSON(needs.plan.outputs.plan).gates.kind.mode != 'off'
+      (fromJSON(needs.plan.outputs.plan).gates.kind.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.dast.mode != 'off')
     permissions:
       contents: read
     uses: ./.github/workflows/reusable-kind.yml
     with:
-      required: ${{ fromJSON(needs.plan.outputs.plan).gates.kind.mode == 'required' }}
+      required-kind: ${{ fromJSON(needs.plan.outputs.plan).gates.kind.mode == 'required' }}
+      required-dast: ${{ fromJSON(needs.plan.outputs.plan).gates.dast.mode == 'required' }}
+      run-dast: ${{ fromJSON(needs.plan.outputs.plan).gates.dast.mode != 'off' }}
       kind-cluster: ${{ inputs.kind-cluster }}
       kind-tools: ${{ inputs.kind-tools }}
       frontend-directory: ${{ inputs.frontend-directory }}
@@ -325,9 +328,12 @@ jobs:
       fromJSON(needs.plan.outputs.plan).gates.dependency-review.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.pins.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode != 'off' ||
-      fromJSON(needs.plan.outputs.plan).gates.advisory-scanners.mode != 'off'
+      fromJSON(needs.plan.outputs.plan).gates.advisory-scanners.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.sast.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.scorecard.mode != 'off'
     permissions:
       contents: read
+      security-events: write # the upload of CodeQL's findings alone
     uses: ./.github/workflows/reusable-security.yml
     with:
       run-iac-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode != 'off' }}
@@ -337,6 +343,11 @@ jobs:
       required-pins: ${{ fromJSON(needs.plan.outputs.plan).gates.pins.mode == 'required' }}
       required-iac-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode == 'required' }}
       required-advisory-scanners: ${{ fromJSON(needs.plan.outputs.plan).gates.advisory-scanners.mode == 'required' }}
+      required-sast: ${{ fromJSON(needs.plan.outputs.plan).gates.sast.mode == 'required' }}
+      sast-fail-level: ${{ fromJSON(needs.plan.outputs.plan).settings.sast.fail_level }}
+      run-scorecard: ${{ fromJSON(needs.plan.outputs.plan).gates.scorecard.mode != 'off' }}
+      required-scorecard: ${{ fromJSON(needs.plan.outputs.plan).gates.scorecard.mode == 'required' }}
+      scorecard-threshold: ${{ fromJSON(needs.plan.outputs.plan).settings.scorecard.threshold || 'none' }}
 
   # The one required check. It reads each call's report: a gate that is missing, or skipped without the plan's
   # reason, fails it. So does a gate of the plan that no job here runs.
@@ -359,5 +370,5 @@ jobs:
             "pr-title": ["pr-title"], "chart": ["chart"],
             "container-hardening": ["container-hardening"],
             "shell-policy-tests": ["shell-policy-tests"],
-            "kind": ["kind"], "live-suite": ["live-suite"],
-            "security": ["secret-scan", "workflow-hardening", "dependency-review", "pins", "iac-scan", "advisory-scanners"]}
+            "kind": ["kind", "dast"], "live-suite": ["live-suite"],
+            "security": ["secret-scan", "workflow-hardening", "dependency-review", "pins", "iac-scan", "advisory-scanners", "sast", "scorecard"]}
