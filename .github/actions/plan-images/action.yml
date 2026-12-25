@@ -1,0 +1,36 @@
+name: Plan the image checks
+description: >-
+  The image matrix of a pull request, from the project's .github/container-images.yml
+  (.github/scripts/container_matrix.py, which checks all of it first): linux/amd64 only. Each tracked Dockerfile
+  that no image builds is named.
+inputs:
+  healthcheck-exempt-ids:
+    description: Image ids that may declare no health check.
+    default: ""
+outputs:
+  matrix:
+    description: One entry for each image and platform.
+    value: ${{ steps.matrix.outputs.platform_matrix }}
+runs:
+  using: composite
+  steps:
+    - name: Install PyYAML for the matrix reader
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/matrix-venv"
+    - name: Render the matrix
+      id: matrix
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        BUILD_ARM64: "false"
+        HEALTHCHECK_EXEMPT_IDS: ${{ inputs.healthcheck-exempt-ids }}
+      run: |
+        "$RUNNER_TEMP/matrix-venv/bin/python" "$OWN/.github/scripts/container_matrix.py" --matrix >/dev/null
+    - name: Name the Dockerfiles that no image builds
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        MATRIX: ${{ steps.matrix.outputs.platform_matrix }}
+      run: python3 "$OWN/scripts/unbuilt_dockerfiles.py"

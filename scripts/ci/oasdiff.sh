@@ -10,6 +10,7 @@
 #   EVENT_NAME              anything but `pull_request` skips with a summary line (push to main, tags).
 #   BREAKING_CHANGE_LABEL   `true` when the pull request carries the `breaking-change` label.
 #   OPENAPI_SNAPSHOT        the snapshot path in PROJECT_ROOT (default frontend-nextjs/lib/api/openapi.json).
+#   OPENAPI_BASE_SNAPSHOT   its path in the base (default: OPENAPI_SNAPSHOT).
 #   OASDIFF_GUIDE           the page the failure message points to (default wiki/api-lifecycle.md).
 #
 # The base snapshot is read from the first parent of HEAD. On a pull request, actions/checkout tests the merge commit
@@ -17,7 +18,7 @@
 # request will merge into (`github.event.pull_request.base.sha` is not refreshed when the base moves). The job checks
 # out with fetch-depth 2 so that parent is present; no network fetch is needed. Locally, run it on a merge commit.
 #
-# Only "the base has no snapshot and the revision has one" is a skip (the snapshot is new). A path that neither has,
+# Only "the base has no snapshot and the revision has one" is a skip (a new API, said as a warning). A path that neither has,
 # or a base tree git cannot read, fails: a check that looked at nothing must not pass. Before the call, both files
 # must be JSON objects with an `openapi` string and at least one path: oasdiff itself reports "no breaking change"
 # for an empty base and a breaking change (which the label allows) for an empty revision.
@@ -26,6 +27,7 @@
 # `oasdiff breaking BASE REVISION --fail-on ERR` exits 1 on any error-level breaking change; see
 # https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES.md and `oasdiff breaking --help`. Any other
 # non-zero exit (for example a spec that fails to load) is a failure whatever the label says.
+# It runs in an empty folder, so no configuration file of the project changes what counts.
 # Install the pinned binary with `make tools`.
 #
 # Exit codes: 0 passed or skipped, 1 a breaking change or a check that could not run, 2 misuse or a
@@ -40,14 +42,15 @@ source "${own}/scripts/lib/common.sh"
 trap 'lib_err_trap "oasdiff" "${LINENO}" "${BASH_COMMAND}" "$?"' ERR
 export PATH="${own}/.tools/bin:${PATH}"
 snapshot="${OPENAPI_SNAPSHOT:-frontend-nextjs/lib/api/openapi.json}"
+base_snapshot="${OPENAPI_BASE_SNAPSHOT:-${snapshot}}"
 
 usage() {
   cat <<'USAGE'
 Usage: oasdiff.sh [BASE.json REVISION.json]
 
 With no argument: compare the OpenAPI snapshot with the one in the first parent of HEAD (a pull request's merge commit).
-With two files: compare them. Environment: PROJECT_ROOT, EVENT_NAME, BREAKING_CHANGE_LABEL, OPENAPI_SNAPSHOT, OASDIFF_GUIDE
-(see the script header).
+With two files: compare them. Environment: PROJECT_ROOT, EVENT_NAME, BREAKING_CHANGE_LABEL, OPENAPI_SNAPSHOT,
+OPENAPI_BASE_SNAPSHOT, OASDIFF_GUIDE (see the script header).
 USAGE
 }
 
@@ -105,20 +108,21 @@ else
   base="${tmp}/base-openapi.json"
   # ls-tree: exit 0 with no output means "not in that commit"; any other exit means the tree cannot be read.
   rc=0
-  entry="$(git ls-tree HEAD^1 -- "${snapshot}" 2>"${tmp}/git.err")" || rc=$?
+  entry="$(git ls-tree HEAD^1 -- "${base_snapshot}" 2>"${tmp}/git.err")" || rc=$?
   if ((rc != 0)); then
     fail "oasdiff: git cannot read the base tree (exit ${rc}): $(cat "${tmp}/git.err")"
     exit 1
   fi
   if [[ -z "${entry}" ]]; then
     if [[ ! -e "${snapshot}" ]]; then
-      fail "oasdiff: ${snapshot} is in neither the base nor the checked revision; check OPENAPI_SNAPSHOT"
+      fail "oasdiff: ${base_snapshot} is in neither the base nor the checked revision; check OPENAPI_SNAPSHOT"
       exit 1
     fi
-    say "skipped: the base revision has no ${snapshot} yet"
+    echo "::warning title=API compatibility::new API: the base has no ${base_snapshot}, so nothing was compared"
+    say "skipped: the base revision has no ${base_snapshot} yet"
     exit 0
   fi
-  git show "HEAD^1:./${snapshot#./}" >"${base}"
+  git show "HEAD^1:./${base_snapshot#./}" >"${base}"
   revision="${snapshot}"
 fi
 
@@ -126,8 +130,13 @@ need_tool oasdiff jq
 check_spec base "${base}"
 check_spec revision "${revision}"
 
+# oasdiff reads .oasdiff.* from the folder it runs in, which a pull request controls: it runs in an empty one.
+empty="$(mktemp -d)"
+exit_hook_add rm -rf "${empty}"
+base="$(realpath -- "${base}")"
+revision="$(realpath -- "${revision}")"
 status=0
-oasdiff breaking "${base}" "${revision}" --fail-on ERR || status=$?
+(cd "${empty}" && oasdiff breaking "${base}" "${revision}" --fail-on ERR) || status=$?
 case "${status}" in
   0)
     say "no breaking change"

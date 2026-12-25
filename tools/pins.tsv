@@ -15,3 +15,6 @@ k8s-openapi	1.34.13	any	https://raw.githubusercontent.com/kubernetes/kubernetes/
 kubescape-nsa	v2.0.39	any	https://github.com/kubescape/regolibrary/releases/download/v2.0.39/nsa	d5f079fb766304b264a5749499f1a3a466ab88bca7730dd72b48c3bd9a931432
 kubescape-mitre	v2.0.39	any	https://github.com/kubescape/regolibrary/releases/download/v2.0.39/mitre	6f2c268bb17e9945399ce3f215164f1149e9efa4b60485423cffda1d3b7bc0a6
 kubescape-inputs	v2.0.39	any	https://github.com/kubescape/regolibrary/releases/download/v2.0.39/default_config_inputs	6e05e01793eecc8dad788ae3b0d83138ae9eddb6f5932c113ae1bd8ffc97b8c7
+# What `ct lint` of the chart gate calls (uv: rows have a hashed lock in tools/requirements/).
+yamale	6.1.0	any	uv:yamale	-
+yamllint	1.38.0	any	uv:yamllint	-

@@ -15,6 +15,8 @@ GOOD = {
     "ADVISORY_PYTHON_VERSIONS": '["3.14"]',
     "UNIT_TOOLS": TOOLS,
     "COVERAGE_FLOOR": "85",
+    "OPENAPI_FILE": "frontend-nextjs/lib/api/openapi.json",
+    "OPENAPI_BASE_FILE": "openapi.json",
 }
 
 
@@ -35,6 +37,8 @@ def test_today_s_values(tmp_path):
         f"unit-tools={TOOLS}",
         "unit-tools-key=" + TOOLS.replace(" ", "-"),
         "coverage-floor=85",
+        "openapi-file=frontend-nextjs/lib/api/openapi.json",
+        "openapi-base-file=openapi.json",
     ]
 
 
@@ -75,3 +79,10 @@ def test_a_wrong_setting_is_refused(tmp_path, name, value):
     assert done.returncode == 2 and out == ""
     assert name.lower().replace("_", "-") in done.stderr
     assert "::" not in done.stderr
+
+
+@pytest.mark.parametrize("value", ["", "..", "../x", "/tmp/x", "a b", "-x", "x\ny=1"])
+@pytest.mark.parametrize("name", ["OPENAPI_FILE", "OPENAPI_BASE_FILE"])
+def test_an_openapi_file_is_a_path_inside_the_project(tmp_path, name, value):
+    done, out = run(tmp_path, **{name: value})
+    assert done.returncode == 2 and out == ""

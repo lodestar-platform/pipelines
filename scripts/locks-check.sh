@@ -9,8 +9,8 @@ set -Eeuo pipefail
 
 own="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="${own}/.tools/bin:${PATH}"
-# Also installed with the machine's python3 (scripts/yaml-venv.sh), so resolved for that too.
-ON_PYTHON3=pyyaml.txt
+# Also installed with the machine's python3 (yaml-venv.sh, the chart gate), so resolved for that too.
+ON_PYTHON3="pyyaml.txt yamale.txt yamllint.txt"
 
 (($# == 0)) || {
   echo "usage: locks-check.sh" >&2
@@ -45,7 +45,7 @@ for lock in "${locks[@]}"; do
     continue
   }
   versions=("${pinned}")
-  if [[ "${lock##*/}" == "${ON_PYTHON3}" ]]; then
+  if [[ " ${ON_PYTHON3} " == *" ${lock##*/} "* ]]; then
     versions+=("$(python3 -I -c 'import sys; print("%d.%d" % sys.version_info[:2])')")
   fi
   for version in "${versions[@]}"; do

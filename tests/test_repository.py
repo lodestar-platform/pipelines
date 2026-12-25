@@ -64,7 +64,8 @@ def test_every_tool_is_locked_for_both_platforms():
     assert sorted(tools) == sorted(lock)
     for name, version in tools.items():
         (entry,) = lock[name]
-        assert entry["version"] == version
+        # A tool with options is a table that holds its version.
+        assert entry["version"] == (version["version"] if isinstance(version, dict) else version)
         for platform in ("linux-x64", "macos-arm64"):
             assert entry[f"platforms.{platform}"]["checksum"].startswith("sha256:")
 

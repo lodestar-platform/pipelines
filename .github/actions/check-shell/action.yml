@@ -1,0 +1,80 @@
+name: Shell, secret and policy tests
+description: >-
+  The shared shell lint and secret-template check over the project, then the project's bats files with its own
+  tools (its scripts/tools.sh install) and its Kyverno tests. shellcheck, shfmt, bats, kyverno, their pins and the
+  shared scripts are those of this action's commit.
+inputs:
+  bats-directories:
+    description: Folders of bats files, one space between (checked by check-part-settings).
+    required: true
+  bats-tools:
+    description: Tools for the project's scripts/tools.sh install, one space between.
+    required: true
+  bats-tools-key:
+    description: The same names with dashes, for the cache key.
+    required: true
+  policy-directory:
+    description: The folder of the Kyverno policies and their tests.
+    required: true
+  policies:
+    description: Whether the project has policies.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned shellcheck, shfmt, bats and kyverno
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/tools.sh" only shellcheck shfmt bats kyverno
+    - name: Shellcheck and shfmt
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: SHFMT="$OWN/.tools/bin/shfmt" bash "$OWN/scripts/ci/shell-lint.sh" "$OWN/.tools/bin/shellcheck"
+    - name: Secret templates
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/ci/check-secrets.sh"
+    # Restored everywhere, saved only from a push to main.
+    - id: tools-cache
+      name: Restore the project's tools
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .tools
+        key: tools-repo-${{ inputs.bats-tools-key }}-${{ runner.os }}-${{ hashFiles('tools/pins.tsv', 'mise.toml', 'mise.lock') }}
+    - name: Install the project's tools for its tests
+      shell: bash
+      env:
+        BATS_TOOLS: ${{ inputs.bats-tools }}
+      run: |
+        if [ ! -f scripts/tools.sh ]; then
+          echo "no scripts/tools.sh: the bats files run with the shared bats only"
+          exit 0
+        fi
+        read -ra tools <<<"$BATS_TOOLS"
+        bash scripts/tools.sh install "${tools[@]}"
+    - name: Save the project's tools
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+        steps.tools-cache.outputs.cache-hit != 'true' && hashFiles('scripts/tools.sh') != ''
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .tools
+        key: tools-repo-${{ inputs.bats-tools-key }}-${{ runner.os }}-${{ hashFiles('tools/pins.tsv', 'mise.toml', 'mise.lock') }}
+    - name: The project's bats files
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        BATS_DIRECTORIES: ${{ inputs.bats-directories }}
+      run: |
+        read -ra folders <<<"$BATS_DIRECTORIES"
+        PATH="$OWN/.tools/bin:$PWD/.tools/bin:$PATH" bash "$OWN/scripts/ci/project-bats.sh" "${folders[@]}"
+    - name: Admission policy tests
+      if: inputs.policies == 'true'
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        POLICY_DIRECTORY: ${{ inputs.policy-directory }}
+      run: '"$OWN/.tools/bin/kyverno" test "$POLICY_DIRECTORY" --require-tests'

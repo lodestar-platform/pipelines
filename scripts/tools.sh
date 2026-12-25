@@ -2,6 +2,7 @@
 # Install the pinned toolchain into ./.tools (never system-wide, never through a piped installer).
 #
 # Usage: scripts/tools.sh [--dry-run] install|checkov|guarddog|kubescape
+#        scripts/tools.sh [--dry-run] k8s-openapi
 #        scripts/tools.sh [--dry-run] only TOOL...  (mise and these of mise.toml, by the first name in MISE_TOOLS)
 #        scripts/tools.sh mise ARG...   (the pinned mise, with the settings below; pins-refresh.sh runs `mise lock`)
 #
@@ -13,6 +14,7 @@
 # 4. The data file of tools/pins.tsv (k8s-openapi), checked against its sha256, into .tools/opt.
 # checkov, guarddog: that scanner, after install: a venv of its own from tools/requirements/<name>.txt (--require-hashes),
 #    linked into .tools/bin.
+# k8s-openapi: the data file alone, for a job that installs single tools with `only`.
 # kubescape: the framework files that scan-k8s.sh uses (tools/pins.tsv), checked against their sha256, into .tools/opt.
 #    The program itself comes from infra/security/tools-install.sh.
 # Env (used by the tests): PINS, TOOLS_DIR, TOOLS_PROTO (curl --proto, default =https).
@@ -43,6 +45,9 @@ MISE_TOOLS=(
   "aqua:yannh/kubeconform kubeconform"
   "github:prometheus/prometheus promtool"
   "node node"
+  "aqua:helm/chart-testing ct"
+  "github:helm-unittest/helm-unittest -" # a helm plugin: its folder is linked, by the tool's name
+  "aqua:kyverno/kyverno kyverno"
 )
 TMP=""
 
@@ -59,14 +64,15 @@ if [[ "${1:-}" == --dry-run ]]; then
   shift
 fi
 case "$#:${1:-}" in
-  1:install | 1:checkov | 1:guarddog | 1:kubescape | *:mise) ;;
+  1:install | 1:checkov | 1:guarddog | 1:kubescape | 1:k8s-openapi | *:mise) ;;
   [2-9]:only | [1-9][0-9]:only)
     rows=()
     for name in "${@:2}"; do
       found=""
       for row in "${MISE_TOOLS[@]}"; do
         read -r _ exe _ <<<"${row}"
-        [[ "${exe}" == "${name}" ]] && found="${row}"
+        [[ "${exe}" != - ]] || exe="${row%% *}"
+        [[ "${exe##*/}" == "${name}" ]] && found="${row}"
       done
       [[ -n "${found}" ]] || {
         echo "tools: no tool ${name} in mise.toml" >&2
@@ -77,7 +83,7 @@ case "$#:${1:-}" in
     MISE_TOOLS=("${rows[@]}")
     ;;
   *)
-    echo "usage: tools.sh [--dry-run] install|checkov|guarddog|kubescape|only TOOL..." >&2
+    echo "usage: tools.sh [--dry-run] install|checkov|guarddog|kubescape|k8s-openapi|only TOOL..." >&2
     exit 2
     ;;
 esac
@@ -151,7 +157,12 @@ install_tools() {
   local row key exes exe bp found dir keys=() dirs=()
   for row in "${MISE_TOOLS[@]}"; do
     keys+=("${row%% *}")
-    echo "==> ${row#* } (${row%% *}: mise, locked)"
+    exes="${row#* }"
+    [[ "${exes}" != - ]] || {
+      exes="${row%% *}"
+      exes="${exes##*/}"
+    }
+    echo "==> ${exes} (${row%% *}: mise, locked)"
   done
   if [[ "${dry_run}" == true ]]; then
     return
@@ -166,6 +177,12 @@ install_tools() {
     die "an installed tool failed the tree check; nothing was linked"
   for row in "${MISE_TOOLS[@]}"; do
     read -r key exes <<<"${row}"
+    if [[ "${exes}" == - ]]; then
+      mkdir -p "${TOOLS_DIR}/helm-plugins"
+      dir="$(mise_run where "${key}")" || die "mise where ${key} failed"
+      ln -sfn "${dir}" "${TOOLS_DIR}/helm-plugins/${key##*/}"
+      continue
+    fi
     for exe in ${exes}; do
       found=""
       for bp in $(mise_run bin-paths "${key}"); do
@@ -203,6 +220,8 @@ elif [[ "$1" == install ]]; then
 elif [[ "$1" == only ]]; then
   install_mise
   install_tools
+elif [[ "$1" == k8s-openapi ]]; then
+  install_data k8s-openapi
 elif [[ "$1" == kubescape ]]; then
   for name in nsa mitre inputs; do install_data "kubescape-${name}"; done
 else

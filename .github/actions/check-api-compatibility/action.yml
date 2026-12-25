@@ -1,0 +1,32 @@
+name: Check the API compatibility
+description: >-
+  Compare the committed OpenAPI file with the base's and fail on a breaking change without the breaking-change label
+  (scripts/ci/oasdiff.sh). oasdiff, jq, their pins and the script are those of this action's commit; the workspace is
+  the project's checkout of the pull request's merge commit, with its first parent.
+inputs:
+  openapi-file:
+    description: The committed OpenAPI file.
+    required: true
+  base-file:
+    description: The path of that file in the base.
+    required: true
+  breaking-change:
+    description: '`true` when the pull request carries the breaking-change label.'
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned oasdiff and jq
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/tools.sh" only oasdiff jq
+    - name: Compare the OpenAPI file with the base's
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        EVENT_NAME: ${{ github.event_name }}
+        BREAKING_CHANGE_LABEL: ${{ inputs.breaking-change }}
+        OPENAPI_SNAPSHOT: ${{ inputs.openapi-file }}
+        OPENAPI_BASE_SNAPSHOT: ${{ inputs.base-file }}
+      run: bash "$OWN/scripts/ci/oasdiff.sh"

@@ -42,6 +42,18 @@ on:
         description: The least total coverage, 1 to 100, beside the project's own fail_under.
         type: number
         default: 85
+      required-api-compatibility:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      openapi-file:
+        description: The committed OpenAPI file.
+        type: string
+        default: frontend-nextjs/lib/api/openapi.json
+      openapi-base-file:
+        description: The path of that file in the base.
+        type: string
+        default: frontend-nextjs/lib/api/openapi.json
     outputs:
       report:
         description: One result for each gate, as JSON.
@@ -62,6 +74,8 @@ jobs:
       unit-tools: ${{ steps.settings.outputs.unit-tools }}
       coverage-floor: ${{ steps.settings.outputs.coverage-floor }}
       unit-tools-key: ${{ steps.settings.outputs.unit-tools-key }}
+      openapi-file: ${{ steps.settings.outputs.openapi-file }}
+      openapi-base-file: ${{ steps.settings.outputs.openapi-base-file }}
     steps:
       - id: settings
         uses: $/.github/actions/check-settings
@@ -71,6 +85,8 @@ jobs:
           advisory-python-versions: ${{ inputs.advisory-python-versions }}
           unit-tools: ${{ inputs.unit-tools }}
           coverage-floor: ${{ inputs.coverage-floor }}
+          openapi-file: ${{ inputs.openapi-file }}
+          openapi-base-file: ${{ inputs.openapi-base-file }}
 
   lint:
     name: Lint and types
@@ -298,10 +314,38 @@ jobs:
         if: always() && job.status != 'success'
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
+  # A breaking change of the committed OpenAPI file fails, unless the pull request carries the breaking-change label
+  # (only triage permission or above can add one). Outside pull requests the script says that it skips.
+  api-compatibility:
+    name: API compatibility (oasdiff)
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: ${{ !inputs.required-api-compatibility }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      # The pull request's merge commit, whose first parent holds the base's file.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: $/.github/actions/check-api-compatibility
+        with:
+          openapi-file: ${{ needs.settings.outputs.openapi-file }}
+          base-file: ${{ needs.settings.outputs.openapi-base-file }}
+          breaking-change: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-change') }}
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
   # One result for each gate: the caller's final check reads this, not the result of the call.
   report:
     name: Gate report
-    needs: [settings, lint, migration-lint, unit, integration, e2e]
+    needs: [settings, lint, migration-lint, unit, integration, e2e, api-compatibility]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -313,4 +357,4 @@ jobs:
         uses: $/.github/actions/report-gates
         with:
           needs: ${{ toJSON(needs) }}
-          gates: '{"lint": ["lint"], "migration-lint": ["migration-lint"], "unit-tests": ["settings", "unit"], "integration-tests": ["integration", "e2e"]}'
+          gates: '{"lint": ["lint"], "migration-lint": ["migration-lint"], "unit-tests": ["settings", "unit"], "integration-tests": ["integration", "e2e"], "api-compatibility": ["settings", "api-compatibility"]}'

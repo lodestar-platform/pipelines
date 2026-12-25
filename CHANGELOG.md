@@ -8,6 +8,10 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- The chart, the images and the shell and policy tests in the shared CI: `reusable-chart.yml`,
+  `reusable-container-hardening.yml` and `reusable-shell-policy-tests.yml`, and oasdiff in the backend's call. A project
+  needs the make target `ci-chart-tests`. A `Chart.yaml`, a `.bats` file or a `kyverno-test.yaml` where no job looks
+  stops the plan.
 - The frontends and the docs site in the shared CI: `reusable-frontend.yml`, `reusable-frontend-astro.yml` and
   `reusable-docs-site.yml`. The plan now says for each part (backend, frontends, docs) whether it runs, did not change
   is absent or is removed by the pull request, and the final check accepts a skip only by that. A project needs the

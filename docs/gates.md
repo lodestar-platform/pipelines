@@ -191,11 +191,18 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 | `frontend` | its folder is there | `lint`, `unit-tests`, `api-compatibility`, `accessibility`, `lighthouse` |
 | `frontend-astro` | its folder is there | `lint`, `unit-tests`, `accessibility`, `lighthouse` |
 | `docs` | the docs site's folder or a tracked Markdown file is there | `docs` |
+| `chart` | the chart's folder is there | `chart` |
+| `images` | a tracked Dockerfile or `.github/container-images.yml` is there | `container-hardening` |
+| `shell` | a tracked `.sh` or `.bats` file is there; never `unchanged` | `shell-policy-tests` |
+| `policies` | the policy folder is there; never `unchanged` | `shell-policy-tests` (its Kyverno tests) |
 
 - `absent`: neither the pull request nor its base has it.
 - `unchanged`: only on a pull request to the default branch, when the base's filter file answers false for the part's
   name (`frontend_astro` for `frontend-astro`) **and** git shows no change there: the part's folder; for the backend its
-  four marks, `alembic` and `tests`; for `docs` the site's folder, every `.md` file, `lychee.toml` and `Makefile`.
+  four marks, `alembic` and `tests`; for `docs` the site's folder, every `.md` file, `lychee.toml` and `Makefile`; for
+  `chart` the folder, `project.yaml`, `Makefile`, `scripts`, `deploy`, `.github`, `tools` and the mise files; for
+  `images` the Dockerfiles, the manifest and its contexts, both frontends' folders, the backend's paths, `.github`,
+  `scripts`, `tools`, the mise files, `.dockerignore`, `README.md`, `LICENSE` and `VERSION`.
 - `removed`: the pull request deletes the whole part, and the run's summary says so in bold. Only when all of this
   holds: the base has it; nothing is at its path any more, no file, link or submodule (for the backend all four marks);
   the folder setting of the callers is the same in base and pull request; `project.yaml` no longer declares it; another
@@ -204,10 +211,11 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
   ([README.md](README.md)), and so does a folder that `frontends` or `docs_site` of `project.yaml` declares and that is
   nowhere. A part moved to another place is therefore found, not taken for removed, unless a listed folder holds it.
 - A gate is switched off only when every part that holds it is unchanged, absent or removed: `paths-unchanged` if one
-  is unchanged, else `no-frontend`, `no-backend` or `no-docs` where the policy allows it. Without a backend,
+  is unchanged, else `no-frontend`, `no-backend`, `no-docs`, `no-chart` or `no-images` where the policy allows it. `shell-policy-tests`
+  is never switched off by a part: its call always runs. Without a backend,
   `api-compatibility` is `no-backend` and `migration-lint` is `no-database`. `lint` and `unit-tests` have no such reason:
   in a project without any part they stay required and fail.
-- A call of `reusable-ci.yml` runs when a part of one of its gates is `run`. The frontend's call also runs for a change
+- A call of `reusable-ci.yml` runs when a part of one of its gates is `run` (the shell call: always). The frontend's call also runs for a change
   of the backend alone (the OpenAPI drift check) or of the static frontend alone (the guards); its other jobs are then
   skipped.
 - The `docs` gate checks the Markdown's links and the guides' shell blocks. With a docs site it also builds and checks

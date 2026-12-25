@@ -383,7 +383,7 @@ def test_a_required_failure_in_a_report_fails_although_the_call_succeeded(run):
 
 # The calls of reusable-ci, with the parts of the plan (scripts/parts.py).
 CALL_JOBS = {
-    "backend": ["lint", "unit-tests"],
+    "backend": ["lint", "unit-tests", "api-compatibility"],
     "frontend": ["lint", "unit-tests", "api-compatibility"],
 }
 
@@ -473,3 +473,16 @@ def test_a_change_of_the_static_frontend_alone_needs_the_frontend_guards(run):
     assert code == 1 and "lint" in out
     code, out, _ = of(run, states, SKIPPED, SKIPPED)
     assert code == 1 and "`frontend`" in out and "lint" in out
+
+
+@pytest.mark.parametrize("state", ["absent", "removed"])
+def test_without_any_frontend_the_drift_check_is_not_the_frontend_call_s(run, state):
+    states = {"backend": "run", "frontend": state, "frontend-astro": state}
+    code, out, _ = of(run, states, frontend=SKIPPED)
+    assert code == 0, out
+
+
+def test_with_the_static_frontend_alone_the_drift_check_still_runs(run):
+    states = {"backend": "run", "frontend": "absent", "frontend-astro": "unchanged"}
+    code, out, _ = of(run, states, frontend=SKIPPED)
+    assert code == 1 and "api-compatibility" in out

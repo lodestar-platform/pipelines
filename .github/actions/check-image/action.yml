@@ -1,0 +1,53 @@
+name: Build and check an image
+description: >-
+  Verify the base images' signatures, build one image of the matrix into the local daemon (no push, no registry
+  login, no build cache) and check it with --strict. cosign, jq, yq, their pins and the scripts are those of this
+  action's commit.
+inputs:
+  entry:
+    description: toJSON of one entry of the matrix.
+    required: true
+  ref:
+    description: The local tag to build.
+    required: true
+  healthcheck-exempt-ids:
+    description: Image ids that may declare no health check.
+    default: ""
+  unsigned-base-images:
+    description: A file of the project with the unsigned bases it accepts; empty is this repository's list.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned cosign, jq and yq, and PyYAML
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only cosign jq yq
+        bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/image-venv"
+    - name: Verify the base images' signatures
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        BASE_IMAGES_UNSIGNED: ${{ inputs.unsigned-base-images }}
+      run: bash "$OWN/infra/security/local/verify-base-images.sh"
+    - name: Build the image locally
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        ENTRY: ${{ inputs.entry }}
+        IMAGE_REF: ${{ inputs.ref }}
+        PLATFORM: ${{ fromJSON(inputs.entry).platform }}
+        SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+        VCS_REF: ${{ github.sha }}
+        VCS_BRANCH: ${{ github.ref_name }}
+      run: PATH="$RUNNER_TEMP/image-venv/bin:$PATH" bash "$OWN/scripts/ci/build-image.sh" "$ENTRY" "$IMAGE_REF"
+    - name: Check the image
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        IMAGE_ID: ${{ fromJSON(inputs.entry).id }}
+        IMAGE_REF: ${{ inputs.ref }}
+        HEALTHCHECK_EXEMPT_IDS: ${{ inputs.healthcheck-exempt-ids }}
+      run: PATH="$RUNNER_TEMP/image-venv/bin:$PATH" bash "$OWN/scripts/ci/image-checks.sh" --strict "$IMAGE_ID" "$IMAGE_REF"

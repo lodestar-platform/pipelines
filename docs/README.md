@@ -18,10 +18,10 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `.github/actions/` | `setup-python` and `setup-node`, the setup steps of a project (below) |
 | `policy/` | the gates, the three profiles and the schema of the override file |
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
-| `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
+| `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/part_settings.py`, `scripts/unbuilt_dockerfiles.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
 | `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
-| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets` | their steps, so that scripts and pins come from the called commit |
+| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell` | their steps, so that scripts and pins come from the called commit |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
 
@@ -54,24 +54,46 @@ starts. The required check is `ci / CI OK`. `edited` covers a new title and a ne
 | Workflow | Gates | What it needs of the project |
 |---|---|---|
 | `reusable-ci.yml` | plans, calls the others, ends with `CI OK` | `project.yaml`; `.github/changes.yml` if parts are to be skipped |
-| `reusable-backend.yml` | `lint`, `migration-lint`, `unit-tests`, `integration-tests` | `uv.lock`, `mise.toml`, `scripts/tools.sh`, `.squawk.toml`, `alembic.ini`, and the make targets `ruff-format-check`, `ruff-lint`, `mypy-check`, `env-docs-check`, `unit-test`, `ci-test-integration`, `e2e-test` |
+| `reusable-backend.yml` | `lint`, `migration-lint`, `unit-tests`, `api-compatibility` (oasdiff), `integration-tests` | `uv.lock`, `mise.toml`, `scripts/tools.sh`, `.squawk.toml`, `alembic.ini`, and the make targets `ruff-format-check`, `ruff-lint`, `mypy-check`, `env-docs-check`, `unit-test`, `ci-test-integration`, `e2e-test` |
 | `reusable-frontend.yml` | `lint`, `unit-tests`, `api-compatibility` (OpenAPI drift only), `accessibility`, `lighthouse` | `mise.toml`, `scripts/tools.sh`; in the frontend's folder `package.json` with `packageManager`, `pnpm-lock.yaml`, `lighthouserc.json`, the scripts `lint`, `format-check`, `typecheck`, `build`, `test:unit`, `test:coverage`, `test:a11y` and Playwright and `lhci`; the make targets `openapi-drift-check` and `ci-frontend-guards`. Its guards also run for the static frontend and count as `lint` |
 | `reusable-frontend-astro.yml` | `lint`, `unit-tests`, `accessibility` (all browser tests and axe), `lighthouse` | the same files in its folder, the scripts `lint`, `format-check`, `typecheck`, `test:unit`, `build`, `test:e2e`; a Dockerfile whose server takes `PORT` and answers `/healthz` |
 | `reusable-docs-site.yml` | `docs` | `mise.toml`, `scripts/tools.sh` with `lychee`, the make targets `docs-links` and `docs-shell-lint`; with a docs site also its scripts `test`, `build`, `test:a11y` and the make target `ci-docs-guards`. It uploads nothing to Pages |
 | `reusable-pr-title.yml` | `pr-title` | nothing |
+| `reusable-chart.yml` | `chart` | the chart (`charts/app`) with `ci/identity.yaml`, `ci/crds/sources.tsv`, a `values.<env>.yaml` and `tests/rules`; `.github/ct.yaml`; the make target `ci-chart-tests` |
+| `reusable-container-hardening.yml` | `container-hardening` | `.github/container-images.yml` when it has Dockerfiles; its `.hadolint.yaml` if any |
+| `reusable-shell-policy-tests.yml` | `shell-policy-tests` | what its tests need: `scripts/tools.sh` for the names of `bats-tools`; with policies, a `kyverno-test.yaml` below them |
 
 `make ci-frontend-guards` and `make ci-docs-guards` run the project's own configuration tests; a missing target fails
 the gate. The guards of the frontends run with the frontends installed, and with the backend when there is one.
 
-**A project with a backend and no frontend cannot pass `api-compatibility` yet:** the only check of that gate here is
-the OpenAPI drift check, which needs a frontend. The next group brings oasdiff. A project with a frontend and no backend
-has the gate off (`no-backend`).
+`api-compatibility` has two checks. With a backend, oasdiff compares the committed OpenAPI file (`openapi-file`) with
+the base's, which is read from git. A base without it is a new API, and the run warns so; a file that the pull request
+deletes while the backend stays fails. An intended break carries the label `breaking-change`. With a frontend too, the
+drift check compares that file with the code. A backend alone therefore has nothing that compares the file with the
+code. A project with a frontend and no backend has the gate off (`no-backend`).
+
+`ci-chart-tests` is the project's own test of its chart: unit tests, golden renders and its guards, such as a
+production release that must not render a development `ENV`. A missing target fails the gate. It runs with `CHART` and
+`SERVICE_NAME` set and the pinned helm and helm-unittest on `PATH`.
+
+The image checks run on a pull request only: each image of the manifest is built for linux/amd64, without a push,
+registry login or secret. hadolint reads every tracked Dockerfile on every run; one that no image builds is named in a
+warning. Dockerfiles without a manifest fail. The images of the default branch are the release's to check.
+
+The shell gate runs on every run, whatever changed: shellcheck and shfmt (the project's own
+`scripts/ci/shell-lint-relaxed.txt`), the secret templates, the bats files of `bats-directories` and
+`kyverno test <policy-directory> --require-tests`. The template's tree-wide pytest guards are not part of it and stay
+in the project's own workflow.
 
 **Another `pyproject.toml` or `package.json` than the parts' own stops the plan, and so does a submodule.** The parts'
 own are the `pyproject.toml` at the top and the `package.json` directly in each of the three folders. A project that has
 another one on purpose, also below `src`, `alembic`, `tests` or a part's folder, lists its folder in `project.yaml`
 (`.` is the files at the top alone), a submodule by its path or a folder above it. It merges that before the file is
 added, because the list is read from the base. A listed folder is not looked at: a part moved below it goes unseen.
+
+The same holds for a `Chart.yaml` outside the chart's folder, a `.bats` file that is not directly in one of
+`bats-directories` and a `kyverno-test.yaml` outside `policy-directory`: each stops the plan, so that nothing is left
+unchecked without a word.
 
 ```yaml
 manifest_folders: [tools/report, "."]
@@ -96,6 +118,13 @@ Settings, under `with:` of the `uses:` job. None switches a gate off; a wrong va
 | `docs-directory` | `docs-site` | the docs site's folder |
 | `astro-dockerfile` | `Dockerfile.frontend-astro` | the image Lighthouse runs against |
 | `astro-lighthouse-port` | `3419` | the port of the URLs in its `lighthouserc.json` |
+| `openapi-file` | `frontend-nextjs/lib/api/openapi.json` | the committed OpenAPI file |
+| `chart-directory` | `charts/app` | the chart's folder |
+| `healthcheck-exempt-ids` | `frontend-astro waf` | image ids that may declare no health check |
+| `unsigned-base-images` | empty | a file of the project with the unsigned bases it accepts; empty is this repository's list |
+| `policy-directory` | `deploy/policies` | the Kyverno policies and their tests |
+| `bats-directories` | `infra/security/local/tests tests/scripts` | the folders of bats files |
+| `bats-tools` | `shellcheck shfmt bats yq kyverno squawk oasdiff lychee helm4 promtool jq mise` | what the bats files need, installed by the project's `scripts/tools.sh` |
 
 A folder is a path inside the project, without `..` or a link. A folder other than the default must be in the project,
 in the pull request or its base. Write a folder setting as a plain value: the planner reads it from the base's caller too,
@@ -103,7 +132,7 @@ and a part whose setting differs between base and pull request runs. Node and pn
 
 A part is skipped only when it did not change, the project does not have it, or the pull request removes it
 ([gates.md](gates.md#parts)). So give a
-project that skips parts these names in `.github/changes.yml`: `backend`, `frontend`, `frontend_astro`, `docs`.
+project that skips parts these names in `.github/changes.yml`: `backend`, `frontend`, `frontend_astro`, `docs`, `chart`, `images`.
 
 Group the runs by the pull request's number, as above: after a merge `github.ref` of a pull request's event is the
 default branch, and an edited title would cancel the run of main.
@@ -122,14 +151,14 @@ that file or a part's name that part runs. It sets `no-database` when neither th
 Each script in `scripts/ci/` checks the project in `PROJECT_ROOT` (default: the current folder) and finds its own
 library and reader beside itself. A `PROJECT_ROOT` that is no folder is exit 2. Run one with `bash <path>`;
 `--help` prints the usage of those that have one. `make tools` installs the pinned tools (hadolint, squawk, oasdiff, jq,
-yq, helm, kubeconform, promtool, node) and the Kubernetes OpenAPI spec (`tools/pins.tsv`); the scripts put them first
+yq, helm, kubeconform, promtool, node, chart-testing, helm-unittest, kyverno) and the Kubernetes OpenAPI spec (`tools/pins.tsv`); the scripts put them first
 on `PATH`, so a project's copy never replaces them.
 
 | Script | What it decides | Arguments | Environment (default) | Exit codes | Tool |
 |---|---|---|---|---|---|
 | `hadolint.sh` | every tracked Dockerfile and Containerfile passes hadolint; a project's `.hadolint.yaml` applies | none | `PROJECT_ROOT` | 0 passed; 1 none tracked or git failed; 2 misuse; 127 missing tool; else hadolint's | hadolint, git |
 | `squawk.sh` | the migrations' PostgreSQL SQL, or the given files, pass squawk with the project's `.squawk.toml` | `[FILE...]` (from the current folder) | `PROJECT_ROOT`, `SQUAWK_LEGACY_REVISION` (`0001`), `SQUAWK_LEGACY_EXCLUDE` (`prefer-text-field`), `SQUAWK_DB_URL` (`postgresql+asyncpg://`), `SQUAWK_SCRIPT_LOCATION` (`alembic.ini`'s) | 0 clean; 1 findings or no input; 2 misuse; 127 missing tool; else squawk's | squawk; the project's `.venv` with Alembic |
-| `oasdiff.sh` | no breaking change in the OpenAPI snapshot, unless labelled. Skips on events other than `pull_request`, and when the base has no snapshot yet | `[BASE REVISION]` (from the current folder) | `PROJECT_ROOT`, `EVENT_NAME` (`pull_request`), `BREAKING_CHANGE_LABEL` (`false`), `OPENAPI_SNAPSHOT` (`frontend-nextjs/lib/api/openapi.json`), `OASDIFF_GUIDE` (`wiki/api-lifecycle.md`) | 0 passed or skipped; 1 breaking or unreadable input; 2 misuse; 127 missing tool; else oasdiff's | oasdiff, jq, git |
+| `oasdiff.sh` | no breaking change in the OpenAPI snapshot, unless labelled. Skips on events other than `pull_request`, and when the base has no snapshot yet | `[BASE REVISION]` (from the current folder) | `PROJECT_ROOT`, `EVENT_NAME` (`pull_request`), `BREAKING_CHANGE_LABEL` (`false`), `OPENAPI_SNAPSHOT` (`frontend-nextjs/lib/api/openapi.json`), `OPENAPI_BASE_SNAPSHOT` (`OPENAPI_SNAPSHOT`; the file's path at the base), `OASDIFF_GUIDE` (`wiki/api-lifecycle.md`) | 0 passed or skipped; 1 breaking or unreadable input; 2 misuse; 127 missing tool; else oasdiff's | oasdiff, jq, git |
 | `check-secrets.sh` | Secret templates hold only placeholders (`check_secrets.py`). With no secret file it skips with exit 0, on purpose | none | `PROJECT_ROOT` | 0 clean or skipped; 1 a real value, an unreadable file or a failed run; 2 misuse; 127 no python3 | python3 |
 | `lighthouse-assert.sh` | Lighthouse budgets: a miss is a warning, or a failure when the gate is required; no report or a tool error fails. `PROJECT_ROOT` is the frontend folder, after `lhci collect` | `[CONFIG]` (`lighthouserc.json`) | `PROJECT_ROOT`, `LIGHTHOUSE_REPORTS_ARTIFACT` (`lighthouse-reports`), `LIGHTHOUSE_REQUIRED` (off), `GITHUB_STEP_SUMMARY` | 0 met, or advisory findings only; 1 a finding when required, no report or unreadable results; 2 misuse; 127 missing tool; else lhci's | jq, pnpm with the project's `lhci` |
 | `retry.sh` | runs one command again, with a time limit for each try. It reads nothing of a project | `ATTEMPTS DELAY TIMEOUT COMMAND [ARG...]` | none | the command's; 2 misuse; 143 or 130 on a signal | timeout |
@@ -137,6 +166,11 @@ on `PATH`, so a project's copy never replaces them.
 | `pr-title.sh` | the pull request title is a Conventional Commit; with the breaking-change label it has `!`. The title is never printed | none | `PR_TITLE` and `PR_BREAKING` (`true` or `false`), both required; `GITHUB_STEP_SUMMARY`. It reads nothing of a project | 0 fine; 1 refused; 2 misuse | bash |
 | `render-floor.sh` | a render on stdin has at least `MIN` resources. It reads nothing of a project | `MIN [NAME]` | none | 0 enough; 1 too few; 2 misuse or unreadable | grep |
 | `rules-test.sh` | the chart's alert and recording rules pass `promtool check rules` and the unit tests in `<chart>/tests/rules`, in both monitoring flavours. The chart holds `ci/identity.yaml`, and no link that leaves it | none | `PROJECT_ROOT`, `CHART` (`charts/app`), and those below | 0 passed; 1 no chart, render, rules or tests; 2 misuse; 127 missing tool; else promtool's | helm, promtool, yq |
+| `chart-values.sh` | `helm lint` and `helm template` of the chart with every `values.*.yaml` and `ci/*-values.yaml`; a chart without a `values.<env>.yaml` or with a link fails | none | `PROJECT_ROOT`, `CHART` (`charts/app`), `DEPLOY_RELEASE` | 0 passed; 1 a render or no values file; 2 misuse; 127 no helm | helm |
+| `release-name.sh` | prints the release name: `SERVICE_NAME`, else the name in `project.yaml` | none | `PROJECT_ROOT`, `SERVICE_NAME` | 0 printed; 2 no usable name | bash |
+| `shell-lint.sh` | shellcheck over every tracked `.sh` and `.bats`; folders off the relaxed list also get the optional checks and shfmt | `[SHELLCHECK]` | `PROJECT_ROOT`, `SHFMT`, `SHELL_LINT_RELAXED` (`scripts/ci/shell-lint-relaxed.txt`) | 0 passed; 1 nothing tracked or a finding; 2 misuse; 127 missing tool | git, shellcheck, shfmt |
+| `project-bats.sh` | the bats files of each folder pass; `infra/security/local/tests` with `LIB_TS=0`. No bats file at all is a warning | `FOLDER...` | `PROJECT_ROOT` | 0 passed or none; 2 misuse; else `run-bats.sh`'s | bats |
+| `run-bats.sh` | bats files side by side, one process for each file or `# bats-group:` | `[-j JOBS] PATH...` (from the current folder) | none | 0 passed; 1 failed or no test; 2 misuse; 127 no bats | bats |
 | `kubeconform.sh` | every render of the chart, the bootstrap and the two manifest folders is valid, strictly and offline. The CRD schemas are the chart's `ci/crds`. A link that leaves the chart is refused | none | `PROJECT_ROOT`, `CHART` (`charts/app`), `BOOTSTRAP_SCRIPT` (`scripts/k8s-bootstrap.sh`), `SECRETSTORE_DIR` (`deploy/external-secrets`), `CLOUDFLARED_DIR` (`deploy/cloudflared`), `RENDER_FLOOR` (`27`), `DEPLOY_RELEASE`, and those below | 0 valid; 1 a render, a schema or a missing folder; 2 misuse or unreadable `project.yaml`; 127 missing tool | helm, kubeconform, yq, python3 |
 | `kube_schemas.py` | `core`: schemas from the OpenAPI spec. `crds fetch`, `generate`, `check`: the CRD schemas in `<chart>/ci/crds` match the sources in its `sources.tsv` | `core SPEC OUTDIR` or `crds fetch\|generate\|check` | `PROJECT_ROOT`, `CHART` (`charts/app`), `CRD_DIR`, `CRD_SOURCES`, `CRD_CACHE` (`.tools/crd-sources` here) | 0 done; 1 difference, no or bad source, failed download; 2 misuse | python3; PyYAML for `generate` and `check` |
 

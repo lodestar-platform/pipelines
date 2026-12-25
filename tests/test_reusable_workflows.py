@@ -30,6 +30,13 @@ PLACES = {
     "docs-directory": "docs-site",
     "astro-dockerfile": "Dockerfile.frontend-astro",
     "astro-lighthouse-port": 3419,
+    "openapi-file": "frontend-nextjs/lib/api/openapi.json",
+    "chart-directory": "charts/app",
+    "healthcheck-exempt-ids": "frontend-astro waf",
+    "unsigned-base-images": "",
+    "policy-directory": "deploy/policies",
+    "bats-directories": "infra/security/local/tests tests/scripts",
+    "bats-tools": "shellcheck shfmt bats yq kyverno squawk oasdiff lychee helm4 promtool jq mise",
 }
 # call -> input of the called workflow -> what reusable-ci passes into it.
 PASSED = {
@@ -45,6 +52,21 @@ PASSED = {
     },
     "docs-site": {"directory": "docs-directory", "python-version": "python-version"},
 }
+NEW_PASSED = {
+    "chart": {"chart-directory": "chart-directory"},
+    "container-hardening": {
+        "healthcheck-exempt-ids": "healthcheck-exempt-ids",
+        "unsigned-base-images": "unsigned-base-images",
+    },
+    "shell-policy-tests": {
+        "bats-directories": "bats-directories",
+        "bats-tools": "bats-tools",
+        "policy-directory": "policy-directory",
+    },
+}
+# The settings the planning job takes.
+PLANNED = [name for name in PLACES if name.endswith("-directory")]
+PLANNED += ["openapi-file", "bats-directories"]
 GATES = [g["id"] for g in yaml.safe_load((ROOT / "policy/gates.yaml").read_text())["gates"]]
 
 
@@ -88,7 +110,8 @@ def report_step(workflow: str) -> dict:
 def listed_gates(workflow: str, switch: bool = True) -> dict:
     """gate -> jobs of the report; with an input that switches, the list for `switch`."""
     text = report_step(workflow)["with"]["gates"]
-    found = re.fullmatch(r"\$\{\{ inputs\.[\w-]+ && '(.*)' \|\| '(.*)' \}\}", text)
+    switches = r"(?:inputs\.[\w-]+|github\.event_name == 'pull_request')"
+    found = re.fullmatch(r"\$\{\{ " + switches + r" && '(.*)' \|\| '(.*)' \}\}", text)
     if found:
         text = found[1] if switch else found[2]
     return json.loads(text)
@@ -167,13 +190,14 @@ def condition(call: str, states: dict, modes: dict) -> bool:
 def test_a_call_runs_exactly_when_the_table_says_so(call):
     held = parts.CALLS[call]
     assert sorted(held) == sorted(job_map()[call])
-    names = sorted({part for holders in held.values() for part in holders})
+    others = {p for (c, _), found in parts.ALSO.items() if c == call for p in found}
+    names = sorted({part for holders in held.values() for part in holders} | others)
     states = ("run", "unchanged", "absent", "removed", None)
     for found in itertools.product(states, repeat=len(names)):
         state = dict(zip(names, found, strict=True))
         for one in (None, *held):
             modes = {gate: "required" if gate == one else "off" for gate in held}
-            wanted = one is not None and parts.runs(state, held[one])
+            wanted = one is not None and parts.held(state, call, one)
             assert condition(call, state, modes) is wanted, (state, one)
 
 
@@ -202,12 +226,34 @@ def test_no_backend_job_uses_a_setting_before_it_is_checked():
             assert found.startswith("required-"), (name, found)
 
 
+def test_the_backend_s_call_compares_the_committed_openapi_file_with_the_base_s():
+    job = BACKEND["jobs"]["api-compatibility"]
+    assert job["continue-on-error"] == "${{ !inputs.required-api-compatibility }}"
+    checkout, check, _ = steps(job)
+    assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 2}
+    assert check["uses"] == "$/.github/actions/check-api-compatibility"
+    label = "contains(github.event.pull_request.labels.*.name, 'breaking-change')"
+    assert check["with"] == {
+        "openapi-file": "${{ needs.settings.outputs.openapi-file }}",
+        "base-file": "${{ needs.settings.outputs.openapi-base-file }}",
+        "breaking-change": "${{ " + label + " }}",
+    }
+    (run,) = [s for s in action("check-api-compatibility") if "oasdiff.sh" in s["run"]]
+    assert run["env"]["BREAKING_CHANGE_LABEL"] == "${{ inputs.breaking-change }}"
+    assert run["env"]["OPENAPI_BASE_SNAPSHOT"] == "${{ inputs.base-file }}"
+    assert run["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+    passed = CI["jobs"]["backend"]["with"]
+    assert passed["openapi-file"] == "${{ inputs.openapi-file }}"
+    assert passed["openapi-base-file"] == "${{ fromJSON(needs.plan.outputs.plan).openapi_base }}"
+
+
 def test_the_settings_have_today_s_defaults_in_both_workflows():
     for workflow in (CI, BACKEND):
         inputs = workflow["on"]["workflow_call"]["inputs"]
         found = {n: s["default"] for n, s in inputs.items() if not n.startswith("required")}
-        places = PLACES if workflow is CI else {}
-        assert found == {**SETTINGS, **places}
+        base = {"openapi-base-file": PLACES["openapi-file"]}
+        backend = {"openapi-file": PLACES["openapi-file"], **base}
+        assert found == {**SETTINGS, **(PLACES if workflow is CI else backend)}
     assert CI["jobs"]["backend"]["with"].items() >= {
         (name, "${{ inputs." + name + " }}") for name in SETTINGS
     }
@@ -221,9 +267,7 @@ def test_the_planning_job_reads_the_whole_history_without_credentials():
     checkout, plan = steps(CI["jobs"]["plan"])
     assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
     assert plan["uses"] == "$/.github/actions/plan-gates"
-    assert plan["with"] == {
-        name: "${{ inputs." + name + " }}" for name in PLACES if name.endswith("-directory")
-    }
+    assert plan["with"] == {name: "${{ inputs." + name + " }}" for name in PLANNED}
 
 
 def grants(workflow: str) -> dict[str, str]:
@@ -290,6 +334,7 @@ def action(name: str) -> list:
         ("check-settings", "scripts/backend_settings.py"),
         ("check-pr-title", "scripts/ci/pr-title.sh"),
         ("lint-migrations", "scripts/ci/squawk.sh"),
+        ("check-api-compatibility", "scripts/ci/oasdiff.sh"),
     ],
 )
 def test_an_action_runs_the_script_of_its_own_commit(name, script):
@@ -566,7 +611,10 @@ def test_an_unchanged_frontend_counts_only_the_guards_as_lint():
 
 def test_without_a_backend_there_is_no_drift_check_and_no_python_for_the_guards():
     jobs = load("reusable-frontend.yml")["jobs"]
-    assert jobs["openapi-drift"]["if"] == "inputs.backend-present"
+    drift = jobs["openapi-drift"]["if"]
+    for backend, one, two in itertools.product((True, False), ("true", "false"), ("true", "false")):
+        values = {"backend-present": backend, "present": one, "astro-present": two}
+        assert job_runs(drift, **values) is (backend and "true" in (one, two))
     (python,) = [s for s in steps(jobs["guards"]) if "setup-python" in s.get("uses", "")]
     assert python["if"] == "inputs.backend-present"
 
@@ -583,3 +631,142 @@ def test_without_a_docs_site_only_its_jobs_are_left_out():
     assert "inputs.site &&" in report_step("reusable-docs-site.yml")["with"]["gates"]
     (settings,) = [s for s in steps(jobs["settings"]) if s.get("id") == "settings"]
     assert settings["with"]["changed"] == "${{ inputs.site }}"
+
+
+@pytest.mark.parametrize("call", list(NEW_PASSED))
+def test_a_call_of_group_3_gets_its_places_from_the_callers_settings(call):
+    job = CI["jobs"][call]
+    inputs = load(CALLED[call])["on"]["workflow_call"]["inputs"]
+    passed = {n: v for n, v in job["with"].items() if not n.startswith("required")}
+    passed.pop("policies", None)
+    assert passed == {n: "${{ inputs." + v + " }}" for n, v in NEW_PASSED[call].items()}
+    for name, ours in NEW_PASSED[call].items():
+        assert inputs[name]["default"] == PLACES[ours]
+    assert job["permissions"] == {"contents": "read"}
+    for name, inner in load(CALLED[call])["jobs"].items():
+        assert inner["permissions"] in ({}, {"contents": "read"}), name
+        for step in steps(inner):
+            if step.get("uses", "").startswith("actions/checkout@"):
+                assert step["with"]["persist-credentials"] is False, name
+
+
+def commands(name: str) -> list[str]:
+    return [s["run"] for s in action(name) if "run" in s]
+
+
+def test_the_chart_gate_runs_today_s_checks_in_today_s_order():
+    text = "\n".join(commands("check-chart"))
+    wanted = [
+        'scripts/tools.sh" only helm kubeconform promtool yq ct helm-unittest',
+        'scripts/tools.sh" k8s-openapi',
+        "scripts/ci/release-name.sh",
+        "ct lint --config .github/ct.yaml --charts",
+        "make ci-chart-tests",
+        "scripts/ci/chart-values.sh",
+        'scripts/ci/kube_schemas.py" crds fetch',
+        'scripts/ci/kube_schemas.py" crds check',
+        "scripts/ci/kubeconform.sh",
+        "scripts/ci/rules-test.sh",
+    ]
+    places = [text.index(command) for command in wanted]
+    assert places == sorted(places)
+    job = load("reusable-chart.yml")["jobs"]["chart"]
+    assert job["timeout-minutes"] == 10 and "if" not in job
+    (check,) = [s for s in steps(job) if s.get("uses") == "$/.github/actions/check-chart"]
+    assert check["with"] == {
+        "chart-directory": "${{ needs.settings.outputs.chart-directory }}",
+        "service-name": "${{ vars.SERVICE_NAME }}",
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "script"),
+    [
+        ("check-part-settings", "scripts/part_settings.py"),
+        ("check-chart", "scripts/ci/kubeconform.sh"),
+    ],
+)
+def test_a_group_3_action_runs_the_script_of_its_own_commit(name, script):
+    test_an_action_runs_the_script_of_its_own_commit(name, script)
+
+
+CONTAINERS = "reusable-container-hardening.yml"
+
+
+def test_every_dockerfile_is_linted_and_images_are_built_on_pull_requests_only():
+    jobs = load(CONTAINERS)["jobs"]
+    assert "if" not in jobs["hadolint"]
+    assert jobs["plan"]["if"] == jobs["images"]["if"] == "github.event_name == 'pull_request'"
+    assert jobs["images"]["needs"] == ["settings", "plan"]
+    assert jobs["images"]["strategy"] == {
+        "fail-fast": False,
+        "matrix": "${{ fromJSON(needs.plan.outputs.matrix) }}",
+    }
+    assert jobs["images"]["runs-on"] == "${{ matrix.runner }}"
+    timeouts = [jobs[name]["timeout-minutes"] for name in ("hadolint", "plan", "images")]
+    assert timeouts == [10, 5, 45]
+    assert listed_gates(CONTAINERS) == {
+        "container-hardening": ["settings", "hadolint", "plan", "images"]
+    }
+    assert listed_gates(CONTAINERS, switch=False) == {
+        "container-hardening": ["settings", "hadolint"]
+    }
+
+
+def test_a_pull_requests_images_get_no_registry_no_secret_and_no_push():
+    text = (WORKFLOWS / CONTAINERS).read_text()
+    for name in ("lint-dockerfiles", "plan-images", "check-image"):
+        text += (ACTIONS / name / "action.yml").read_text()
+    for word in ("secrets.", "github.token", "docker login", "login-action", "--push", "packages:"):
+        assert word not in text
+    plan = "\n".join(commands("plan-images"))
+    assert "container_matrix.py" in plan and "unbuilt_dockerfiles.py" in plan
+    (step,) = [s for s in action("plan-images") if s.get("id") == "matrix"]
+    assert step["env"]["BUILD_ARM64"] == "false"
+    built = "\n".join(commands("check-image"))
+    order = ["verify-base-images.sh", "build-image.sh", 'image-checks.sh" --strict']
+    assert [built.index(c) for c in order] == sorted(built.index(c) for c in order)
+
+
+@pytest.mark.parametrize(
+    ("name", "script"),
+    [
+        ("lint-dockerfiles", "scripts/ci/hadolint.sh"),
+        ("plan-images", ".github/scripts/container_matrix.py"),
+        ("check-image", "scripts/ci/image-checks.sh"),
+    ],
+)
+def test_an_image_action_runs_the_script_of_its_own_commit(name, script):
+    test_an_action_runs_the_script_of_its_own_commit(name, script)
+
+
+def test_the_shell_gate_runs_today_s_checks_in_today_s_order():
+    text = "\n".join(commands("check-shell"))
+    wanted = [
+        'scripts/tools.sh" only shellcheck shfmt bats kyverno',
+        "scripts/ci/shell-lint.sh",
+        "scripts/ci/check-secrets.sh",
+        "scripts/tools.sh install",
+        "scripts/ci/project-bats.sh",
+        'kyverno" test',
+    ]
+    places = [text.index(command) for command in wanted]
+    assert places == sorted(places)
+    assert "--require-tests" in text
+    (kyverno,) = [s for s in action("check-shell") if 'kyverno" test' in s.get("run", "")]
+    assert kyverno["if"] == "inputs.policies == 'true'"
+    job = load("reusable-shell-policy-tests.yml")["jobs"]["shell"]
+    assert job["timeout-minutes"] == 25 and "if" not in job
+    plan = "fromJSON(needs.plan.outputs.plan).parts.policies"
+    passed = CI["jobs"]["shell-policy-tests"]["with"]["policies"]
+    assert passed == "${{ " + f"{plan} != 'absent' && {plan} != 'removed'" + " }}"
+
+
+def test_the_project_s_tools_cache_is_saved_only_from_a_push_to_main():
+    (save,) = [s for s in action("check-shell") if "cache/save@" in s.get("uses", "")]
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in save["if"]
+
+
+@pytest.mark.parametrize("name", ["check-shell"])
+def test_the_shell_action_runs_the_scripts_of_its_own_commit(name):
+    test_an_action_runs_the_script_of_its_own_commit(name, "scripts/ci/shell-lint.sh")

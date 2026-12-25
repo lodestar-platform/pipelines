@@ -97,3 +97,35 @@ setup() {
   [ "${status}" -eq 2 ]
   [[ "${output}" == *nope* && "${output}" != *"==> "* ]]
 }
+
+@test "tools only installs a helm plugin by its tool's name" {
+  unset PINS
+  run bash "${script}" --dry-run only helm-unittest ct kyverno
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"==> helm-unittest "* && "${output}" == *"==> ct "* && "${output}" == *"==> kyverno "* ]]
+}
+
+@test "a helm plugin is linked as a folder into helm-plugins, not as a program" {
+  mkdir -p "${BATS_TEST_TMPDIR}/bin" "${TOOLS_DIR}" "${BATS_TEST_TMPDIR}/installed"
+  # The pinned mise is a stand-in that says where the tool is.
+  # shellcheck disable=SC2016 # the stand-in expands it
+  printf '%s\n' '#!/usr/bin/env bash' 'case "$1" in where) echo "${PLUGIN_AT}" ;; esac' >"${BATS_TEST_TMPDIR}/mise"
+  sum="$(sha256sum "${BATS_TEST_TMPDIR}/mise" | cut -d' ' -f1)"
+  for platform in linux-amd64 darwin-arm64; do
+    printf 'mise\t1.0.0\t%s\tfile://%s\t%s\n' "${platform}" "${BATS_TEST_TMPDIR}/mise" "${sum}"
+  done >"${BATS_TEST_TMPDIR}/pins.tsv"
+  export PLUGIN_AT="${TOOLS_DIR}/mise/data/installs/plugin/1"
+  mkdir -p "${PLUGIN_AT}"
+  : >"${PLUGIN_AT}/plugin.yaml"
+  TOOLS_PROTO='=file' run bash "${script}" only helm-unittest
+  [ "${status}" -eq 0 ]
+  [ "$(readlink "${TOOLS_DIR}/helm-plugins/helm-unittest")" = "${PLUGIN_AT}" ]
+  [ ! -e "${TOOLS_DIR}/bin/-" ]
+}
+
+@test "tools k8s-openapi installs only the schema source" {
+  unset PINS
+  run bash "${script}" --dry-run k8s-openapi
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"==> k8s-openapi "* && "${output}" != *"==> mise "* && "${output}" != *python* ]]
+}

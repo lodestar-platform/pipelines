@@ -207,3 +207,45 @@ merge_with() {
   [ "${status}" -eq 1 ]
   [[ "${output}" != *"skipped"* ]]
 }
+
+# ---- the base's file may lie elsewhere (a caller's setting that the pull request changed) ----
+
+run_pr() { PROJECT_ROOT="${R}" PATH="${REPO_ROOT}/.tools/bin:${PATH}" run bash "${SCRIPT}"; }
+
+@test "pull request: a moved snapshot is compared with the file at the base's path" {
+  merge_with "${FIX}/openapi-base.json"
+  git -C "${R}" mv frontend-nextjs/lib/api/openapi.json api.json
+  cp "${FIX}/openapi-breaking.json" "${R}/api.json"
+  git -C "${R}" add -A
+  git -C "${R}" commit -q --amend --no-edit
+  export OPENAPI_SNAPSHOT=api.json OPENAPI_BASE_SNAPSHOT=frontend-nextjs/lib/api/openapi.json
+  run_pr
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"api-path-removed-without-deprecation"* ]]
+}
+
+@test "pull request: no file at the base's path is a new API, and it is said as a warning" {
+  NO_BASE_SNAPSHOT=1 merge_with "${FIX}/openapi-base.json"
+  run_pr
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"::warning"*"new API"* ]]
+}
+
+@test "pull request: the snapshot deleted while the base holds it fails, label or not" {
+  merge_with "${FIX}/openapi-base.json"
+  git -C "${R}" rm -q frontend-nextjs/lib/api/openapi.json
+  git -C "${R}" commit -q --amend --no-edit
+  BREAKING_CHANGE_LABEL=true run_pr
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"does not exist"* ]]
+}
+
+@test "a configuration file of the project cannot hide a breaking change" {
+  cd "${BATS_TEST_TMPDIR}"
+  for name in .oasdiff.yaml oasdiff.yaml; do
+    printf 'exclude-elements: [endpoints]\nmatch-path: ^/nothing$\n' >"${name}"
+    run bash "${SCRIPT}" "${FIX}/openapi-base.json" "${FIX}/openapi-breaking.json"
+    [ "${status}" -eq 1 ]
+    rm "${name}"
+  done
+}
