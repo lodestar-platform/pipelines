@@ -1,0 +1,4 @@
+# The gitleaks configuration of the shared secret scan (scripts/secret_scan.py): the rules of gitleaks and nothing
+# of the project. A project accepts one finding with its fingerprint in .gitleaksignore of the default branch.
+[extend]
+useDefault = true

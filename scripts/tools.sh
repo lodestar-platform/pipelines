@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the pinned toolchain into ./.tools (never system-wide, never through a piped installer).
 #
-# Usage: scripts/tools.sh [--dry-run] install|checkov|guarddog|kubescape
+# Usage: scripts/tools.sh [--dry-run] install|checkov|guarddog|pip-audit|kubescape
 #        scripts/tools.sh [--dry-run] k8s-openapi
 #        scripts/tools.sh [--dry-run] only TOOL...  (mise and these of mise.toml, by the first name in MISE_TOOLS)
 #        scripts/tools.sh mise ARG...   (the pinned mise, with the settings below; pins-refresh.sh runs `mise lock`)
@@ -12,7 +12,7 @@
 #    then linked into .tools/bin.
 # 3. Python (tools/pins.tsv) through uv, and a venv with tools/requirements/dev.txt, installed with --require-hashes.
 # 4. The data file of tools/pins.tsv (k8s-openapi), checked against its sha256, into .tools/opt.
-# checkov, guarddog: that scanner, after install: a venv of its own from tools/requirements/<name>.txt (--require-hashes),
+# checkov, guarddog, pip-audit: that scanner, after install: a venv of its own from tools/requirements/<name>.txt (--require-hashes),
 #    linked into .tools/bin.
 # k8s-openapi: the data file alone, for a job that installs single tools with `only`.
 # kubescape: the framework files that scan-k8s.sh uses (tools/pins.tsv), checked against their sha256, into .tools/opt.
@@ -65,7 +65,7 @@ if [[ "${1:-}" == --dry-run ]]; then
   shift
 fi
 case "$#:${1:-}" in
-  1:install | 1:checkov | 1:guarddog | 1:kubescape | 1:k8s-openapi | *:mise) ;;
+  1:install | 1:checkov | 1:guarddog | 1:pip-audit | 1:kubescape | 1:k8s-openapi | *:mise) ;;
   [2-9]:only | [1-9][0-9]:only)
     rows=()
     for name in "${@:2}"; do
@@ -84,7 +84,7 @@ case "$#:${1:-}" in
     MISE_TOOLS=("${rows[@]}")
     ;;
   *)
-    echo "usage: tools.sh [--dry-run] install|checkov|guarddog|kubescape|k8s-openapi|only TOOL..." >&2
+    echo "usage: tools.sh [--dry-run] install|checkov|guarddog|pip-audit|kubescape|k8s-openapi|only TOOL..." >&2
     exit 2
     ;;
 esac

@@ -8,7 +8,7 @@
   "minimumReleaseAge": "7 days",
   "internalChecksFilter": "strict",
   "mise": { "enabled": true, "managerFilePatterns": ["/^mise\\.toml$/"] },
-  "pip_requirements": { "managerFilePatterns": ["/^tools/requirements/(dev|pyyaml|yamale|yamllint)\\.txt$/"] },
+  "pip_requirements": { "managerFilePatterns": ["/^tools/requirements/(dev|pip-audit|pyyaml|yamale|yamllint)\\.txt$/"] },
   "customManagers": [
     {
       "description": "tools/pins.tsv: mise itself (GitHub release)",
