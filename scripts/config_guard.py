@@ -3,9 +3,10 @@
 
 Usage: config_guard.py hadolint|shellcheck|ct, in the project's checkout, before that check.
   hadolint    .hadolint.yaml and .hadolint.yml: no `no-fail`, no `failure-threshold` none or ignore
-  shellcheck  every tracked .shellcheckrc and shellcheckrc: `disable` takes single codes, not all or a range
-  ct          .github/ct.yaml: only the keys below, with lint-conf and chart-yaml-schema; its yamllint
-              configuration ignores no file
+  shellcheck  every tracked .shellcheckrc and shellcheckrc: `disable` takes single codes,
+              not all or a range
+  ct          .github/ct.yaml: only the keys below, with lint-conf and chart-yaml-schema; its
+              yamllint configuration ignores no file
 What stays ignored or disabled is named, also in GITHUB_STEP_SUMMARY. Comments in the files that are
 checked are not looked at: they switch a rule off where a reader sees it.
 Exit codes: 0 fine, 1 refused, 2 misuse.
@@ -108,13 +109,14 @@ def shellcheck() -> list[str]:
         if os.path.islink(name):
             raise Refused(f"{shown(name)}: a link; write the file itself")
         for line in Path(name).read_text(encoding="utf-8", errors="replace").splitlines():
-            if line.lstrip().startswith("#"):
-                continue
-            # The rest of a line is not cut at a `#`: in `source-path=a#b disable=all` it is part of a value.
+            # Comments too: shellcheck ends a line and a value elsewhere than Python does,
+            # so what looks like a comment here may be none there.
             for found in re.finditer("disable=", line):
                 value = CODES.match(line, found.end())
                 if not value:
-                    raise Refused(f"{shown(name)}: disable takes single codes here, not all or a range")
+                    raise Refused(
+                        f"{shown(name)}: disable takes single codes here, not all or a range"
+                    )
                 said.append(f"{shown(name)}: disable={value[2]}")
     for name in ("scripts/ci/shell-lint-relaxed.txt", "scripts/ci/shell-lint-relaxed.local.txt"):
         if not os.path.isfile(name):

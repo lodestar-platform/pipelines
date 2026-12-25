@@ -16,7 +16,7 @@ def guard(tmp_path, kind, files, code):
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     for name, text in files.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_text(text)
+        (repo / name).write_text(text, encoding="utf-8", newline="")
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     summary = tmp_path / "summary"
     done = subprocess.run(
@@ -84,6 +84,9 @@ def test_without_a_file_nothing_is_said(tmp_path, kind):
         'source-path="x"disable=all\n',
         "disable=SC2086 # disable=all\n",
         "disable=\n",
+        "# disable=all\n",
+        "source-path=a\r# disable=all\n",
+        "source-path=a\x0b# disable=all\n",
     ],
 )
 def test_shellcheck_cannot_be_switched_off(tmp_path, name, text):
@@ -105,7 +108,7 @@ def test_a_link_as_shellcheckrc_is_refused(tmp_path):
 
 def test_what_shellcheck_disables_and_the_relaxed_folders_are_named(tmp_path):
     files = {
-        ".shellcheckrc": "# disable=all\ndisable=SC2086,SC2154\n",
+        ".shellcheckrc": "# why\ndisable=SC2086,SC2154 # as well\n",
         "scripts/ci/shell-lint-relaxed.txt": "# c\nscripts/old\n",
     }
     _, summary = guard(tmp_path, "shellcheck", files, 0)

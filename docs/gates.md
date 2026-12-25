@@ -276,7 +276,7 @@ A configuration file of the project may not switch a check off (`scripts/config_
 | Tool | Refused | Named in the summary |
 |---|---|---|
 | hadolint (`.hadolint.yaml`, `.hadolint.yml`) | `no-fail`, `failure-threshold` `none` or `ignore` | another `failure-threshold`, `ignored`, `override` |
-| shellcheck (every tracked `.shellcheckrc` and `shellcheckrc`) | a `disable` with anything but single codes (`all`, a range, a comment inside), a link | each `disable`; the folders of the relaxed list |
+| shellcheck (every tracked `.shellcheckrc` and `shellcheckrc`) | a `disable` with anything but single codes (`all`, a range), also in a comment; a link | each `disable`; the folders of the relaxed list |
 | `ct` (`.github/ct.yaml`) | every key that can run a command, pass arguments to helm or leave a chart out, and any key not known; a missing `lint-conf` or `chart-yaml-schema`, for which `ct` would look by itself | `chart-yaml-schema` (the project's schema); `validate-*` keys, which have no effect |
 | yamllint (`ct`'s `lint-conf` and what it extends) | `ignore`, `ignore-from-file` | disabled and warning-only rules, `extends` |
 
