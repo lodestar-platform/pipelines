@@ -47,6 +47,8 @@ FILTERS = ".github/changes.yml"
 WORKFLOWS = ".github/workflows"
 CALLER = re.compile(r"(^|/)\.github/workflows/reusable-ci\.yml(@|$)")
 DATABASE = "alembic.ini"
+# The events a run is planned for.
+EVENTS = ("pull_request", "push", "schedule", "workflow_dispatch")
 
 
 class Refused(Exception):
@@ -245,11 +247,19 @@ def listed(data: object, key: str) -> list[str]:
         raise Refused(f"{PROJECT}: {error}") from error
 
 
-def base_listed(commit: str, folder: Path) -> list[str]:
-    """The base's manifest_folders; a file that cannot be read lists nothing."""
+def base_project(commit: str, folder: Path) -> object:
+    """The base's project.yaml; {} when it is absent or cannot be read."""
     path = base_file(commit, PROJECT, folder, None, "- unreadable\n")
     try:
-        return listed(read_yaml(path), "manifest_folders") if path else []
+        return read_yaml(path) if path else {}
+    except Exception:  # the base's fault is not this change's
+        return {}
+
+
+def base_listed(commit: str, folder: Path) -> list[str]:
+    """The base's manifest_folders; a file that cannot be read lists nothing."""
+    try:
+        return listed(base_project(commit, folder), "manifest_folders")
     except Exception:  # nothing is allowed by a broken list
         return []
 
@@ -353,6 +363,8 @@ def part_states(
     dockerfiles = sorted({name for found in files for name in found if dockerfile(name)})
     paths["images"] = [project_parts.IMAGE_MANIFEST, *dockerfiles]
     there["images"] = [any(entry(c, name) for name in paths["images"]) for c in commits]
+    paths["kind"], there["kind"] = paths["chart"], there["chart"]
+    paths["live"], there["live"] = paths["images"], there["images"]
     paths["shell"] = sorted({n for found in files for n in found if n.endswith((".sh", ".bats"))})
     there["shell"] = [any(n.endswith((".sh", ".bats")) for n in found) for found in files]
     markdown = [any(name.endswith(".md") for name in found) for found in files]
@@ -361,16 +373,27 @@ def part_states(
     # A pull request may remove a part only while the project keeps another with code.
     keeps_code = any(there[part][0] for part in project_parts.CODE_PARTS)
 
+    project = read_yaml(Path(head_file(PROJECT)))
+    old = [base_project(base, folder) for base in bases]
+
+    def listed_suites(part: str, data: object = project) -> bool:
+        """Anything but no list or an empty one: a wrong list must not switch the gate off."""
+        found = data.get(f"{part}_suites", []) if isinstance(data, dict) else []
+        return part in ("kind", "live") and found != []
+
     def state(part: str) -> str:
         head, base = there[part][0], any(there[part][1:])
-        setting = "docs" if part == "site" else part
+        setting = {"site": "docs", "kind": "chart"}.get(part, part)
         if setting in changed or (part == "backend" and openapi[0] != openapi[1]):
             return "run"
         if not head and not base:
-            return "absent"
+            if listed_suites(part):
+                return "run"
+            # It ran on the base without its part, so its end is named.
+            return "removed" if any(listed_suites(part, one) for one in old) else "absent"
         gone = not head and all(nothing_at("HEAD", name) for name in paths[part])
         if gone and keeps_code and not declared & set(paths[part]):
-            return "removed"
+            return "run" if listed_suites(part) else "removed"
         if part in ("site", *project_parts.ALWAYS):
             return "run"
         if filters.get(project_parts.FILTERS[part]) is not False:
@@ -379,8 +402,9 @@ def part_states(
         look = backend if part == "backend" else list(paths[part])
         look += project_parts.DOCS_PATHS if part == "docs" else []
         look += project_parts.ALSO_UNCHANGED.get(part, [])
-        if part == "images":
-            look = [f":(literal){name}" for name in paths[part]]
+        if part in ("images", "kind", "live"):
+            look = [f":(literal){name}" for name in paths["images"]]
+            look += paths["kind"] if part == "kind" else []
             look += [*project_parts.ALSO_UNCHANGED[part], own["frontend"], own["frontend-astro"]]
             look += [one for c in commits for one in contexts(c)]
         return "unchanged" if untouched(bases[0], look) else "run"
@@ -431,7 +455,7 @@ def planned(folder: Path, base: str | None, off: dict[str, str]) -> dict:
 def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
     event = os.environ.get("EVENT_NAME", "")
     pull_request = event == "pull_request"
-    if not pull_request and event not in ("push", "schedule", "workflow_dispatch"):
+    if event not in EVENTS:
         raise Refused(f"no plan for the event {event!r}")
     default = os.environ.get("DEFAULT_BRANCH", "")
     # An event of a merged pull request checks out the base branch, but reports on the old head.
@@ -469,6 +493,10 @@ def main() -> int:
         planner = str(OWN / "scripts/gate_planner.py")
         summary = command(sys.executable, planner, "summary", stdin=plan)
         found = json.loads(plan)["parts"]
+        for part, state in found.items():
+            if state == "removed":
+                name = project_parts.NAMES[part]
+                print(f"::warning title=Checks removed::no more checks for: {name}")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
             out.writelines(
                 f"**This pull request removes the {project_parts.NAMES[part]}; "

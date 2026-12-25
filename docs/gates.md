@@ -94,7 +94,8 @@ profile: production
 ```
 
 Without the line, the profile is `standard`. The planner reads only `profile`. It accepts the keys `name`,
-`frontends`, `dockerfiles`, `docs_site` and `manifest_folders` and refuses any other key.
+`frontends`, `dockerfiles`, `docs_site`, `manifest_folders`, `kind_suites` and `live_suites` and refuses any other
+key.
 
 ## Write an override
 
@@ -195,6 +196,8 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 | `images` | a tracked Dockerfile or `.github/container-images.yml` is there | `container-hardening` |
 | `shell` | a tracked `.sh` or `.bats` file is there; never `unchanged` | `shell-policy-tests` |
 | `policies` | the policy folder is there; never `unchanged` | `shell-policy-tests` (its Kyverno tests) |
+| `kind` | the chart's folder is there | `kind` |
+| `live` | a tracked Dockerfile or `.github/container-images.yml` is there | `live-suite` |
 
 - `absent`: neither the pull request nor its base has it.
 - `unchanged`: only on a pull request to the default branch, when the base's filter file answers false for the part's
@@ -204,11 +207,14 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
   `images` the Dockerfiles, the manifest and its contexts, both frontends' folders, the backend's paths, `.github`,
   `scripts`, `tools`, the mise files, `.dockerignore`, `.hadolint.yaml`, `.hadolint.yml`, `README.md`, `LICENSE` and
   `VERSION`. A manifest context of `.` adds nothing: **a folder at the top that a Dockerfile copies must be in the
-  project's `images` filter**, else a change there leaves the images `unchanged`.
-- `removed`: the pull request deletes the whole part, and the run's summary says so in bold. Only when all of this
+  project's `images` filter**, else a change there leaves the images `unchanged`. For `kind` and `live` git looks at
+  what it looks at for `images`, and `project.yaml`, `Makefile`, `deploy` and `infra`; for `kind` the chart's folder too.
+- `removed`: the pull request deletes the whole part, the run's summary says so in bold, and the pull request
+  shows a warning. Only when all of this
   holds: the base has it; nothing is at its path any more, no file, link or submodule (for the backend all four marks);
   the folder setting of the callers is the same in base and pull request; `project.yaml` no longer declares it; another
   part with code stays. Else the part runs, and fails on what is missing. In such a pull request no part is `unchanged`.
+  Ending the `kind_suites` or `live_suites` of a project that has no chart or no image is a removal too.
 - Another `pyproject.toml` or `package.json` than the parts' own, or a submodule, stops the plan
   ([README.md](README.md)), and so does a folder that `frontends` or `docs_site` of `project.yaml` declares and that is
   nowhere. A part moved to another place is therefore found, not taken for removed, unless a listed folder holds it.
@@ -249,6 +255,20 @@ JSON object with each of its gates and the real result of that gate's jobs (`suc
 An advisory or off gate that reports `failure` or `cancelled` is a warning. Everything else fails. Exit 1 on a
 problem, 2 on a file that cannot be read.
 
+## The cluster tests and the live suite
+
+`kind` and `live-suite` run what the project lists ([README.md](README.md#the-cluster-tests-and-the-live-suite)). Their
+verdict is the exit status of the project's make targets, after the project's own code ran in the same job. So:
+
+- **A target is only as good as its recipe.** A recipe that does nothing, or a test run that skips every test, passes.
+  The shared job refuses a missing target and one with nothing to do, and does not count tests.
+- The list of the pull request runs, so it can shorten it. The summary names what it left out, and a warning on the
+  run's checks does too; review it.
+- A list that is not empty keeps its gate on: without its chart or Dockerfile the jobs run and fail, and the part is
+  neither `absent` nor `removed`.
+- Code of the deploy or of a suite can replace the tools or scripts of the later steps. The list itself is read in a
+  job of its own, before any of it, and the job's result comes from GitHub.
+
 ## Shared checks and the project's code
 
 A job's steps share the machine: the project's code (its make targets, scripts, tests, package installs) could replace
@@ -268,6 +288,8 @@ Where this cannot hold, the check is only as good as the project's code is hones
 - `setup-node` checks the pnpm version after the project's script installed it, and Playwright's system packages and
   browser come from the project's own Playwright.
 - The image checks run what the project's Dockerfile built, in containers.
+- `kind` and `live-suite`: every target after the first, the state of the cluster on failure and its deletion run
+  behind project code.
 
 ## Configuration files
 
@@ -290,4 +312,5 @@ reader of the change sees them.
 
 A called workflow has one boolean input for each gate, `required-<gate id>` (`required` when it has one gate). Its
 jobs set `continue-on-error: ${{ !inputs.required... }}`, and GitHub then calls the call a success although a job
-failed. So each job notes its own failure and the workflow's last job reports it.
+failed. So each job notes its own failure and the workflow's last job reports it. An advisory job whose runner dies
+cannot note it, and counts as a success: this holds for every advisory gate, each leg of `kind` and `live-suite` too.

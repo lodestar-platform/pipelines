@@ -48,6 +48,7 @@ MISE_TOOLS=(
   "aqua:helm/chart-testing ct"
   "github:helm-unittest/helm-unittest -" # a helm plugin: its folder is linked, by the tool's name
   "aqua:kyverno/kyverno kyverno"
+  "aqua:kubernetes-sigs/kind kind"
 )
 TMP=""
 

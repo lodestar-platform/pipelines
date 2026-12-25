@@ -324,7 +324,9 @@ lib_project_read() {
   local scalar="^(\"[^\"]*\"|${sq}[^${sq}]*${sq}|[^][:space:]\"${sq}#[][^[:space:]\"${sq}#]*)${after}"
   local list="^\\[([^][#]*)\\]${after}" entry='^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$'
   LIB_PROJECT_NAME=""
-  for key in name profile frontends dockerfiles docs_site; do
+  # The suite lists of the kind and live-suite gates are nested; scripts/suites.py reads them.
+  local suites=false
+  for key in name profile frontends dockerfiles docs_site kind_suites live_suites; do
     printf -v "LIB_PROJECT_${key}" '%s' ""
     printf -v "LIB_PROJECT_LINE_${key}" '%s' ""
   done
@@ -334,6 +336,14 @@ lib_project_read() {
     number=$((number + 1))
     line="${line%$'\r'}"
     [[ ! "${line}" =~ ${skip} ]] || continue
+    [[ "${suites}" != true || ! "${line}" =~ ^([[:space:]]|-[[:space:]]) ]] || continue
+    suites=false
+    if [[ "${line}" =~ ^(kind_suites|live_suites):([[:space:]]*(\[.*)?)$ ]]; then
+      seen="LIB_PROJECT_LINE_${BASH_REMATCH[1]}" suites=true
+      [[ -z "${!seen}" ]] || LIB_EXIT=2 die "${file}:${number}: ${BASH_REMATCH[1]} is there twice"
+      printf -v "${seen}" '%s' "${number}"
+      continue
+    fi
     [[ "${line}" =~ ^(name|profile|frontends|dockerfiles|docs_site):[[:space:]]+(.*)$ ]] ||
       LIB_EXIT=2 die "${file}:${number}: not understood; a line is name, profile, frontends, dockerfiles or docs_site, then a colon and the value"
     key="${BASH_REMATCH[1]}" value="${BASH_REMATCH[2]}"

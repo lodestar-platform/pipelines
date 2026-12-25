@@ -1,0 +1,191 @@
+# The kind gate for the project that calls it: a throwaway cluster of each listed node image, the project's deploy
+# (make ci-kind-deploy) and its suites (kind_suites of project.yaml). The cluster, its tools, the time limits and the
+# verdict are this repository's; what is deployed and tested is the project's. No secret, no registry login; a
+# read-only token. A called workflow takes the gate's mode as an input and reports the gate's result (docs/gates.md).
+name: Kind
+
+on:
+  workflow_call:
+    inputs:
+      required:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      kind-cluster:
+        description: The cluster's name; the project's scripts use it.
+        type: string
+        default: fst
+      kind-tools:
+        description: Tools for the project's scripts/tools.sh install, one space between.
+        type: string
+        default: helm4 kubectl kubectl-floor kind ct yq jq node pnpm uv crd-sources cosign kyverno-chart external-secrets-chart
+      frontend-directory:
+        description: The frontend's folder.
+        type: string
+        default: frontend-nextjs
+      astro-directory:
+        description: The static frontend's folder.
+        type: string
+        default: frontend-astro
+      python-version:
+        description: The Python of the project's environment.
+        type: string
+        default: "3.13"
+    outputs:
+      report:
+        description: One result for each gate, as JSON.
+        value: ${{ jobs.report.outputs.report }}
+
+permissions: {}
+
+jobs:
+  settings:
+    name: Settings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      kind-cluster: ${{ steps.settings.outputs.kind-cluster }}
+      kind-tools: ${{ steps.settings.outputs.kind-tools }}
+      frontend-directory: ${{ steps.settings.outputs.frontend-directory }}
+      astro-directory: ${{ steps.settings.outputs.astro-directory }}
+      python-version: ${{ steps.settings.outputs.python-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: settings
+        uses: $/.github/actions/check-part-settings
+        with:
+          kind-cluster: ${{ inputs.kind-cluster }}
+          kind-tools: ${{ inputs.kind-tools }}
+          frontend-directory: ${{ inputs.frontend-directory }}
+          astro-directory: ${{ inputs.astro-directory }}
+          python-version: ${{ inputs.python-version }}
+
+  # The list of jobs, read and checked before any code of the project runs.
+  suites:
+    name: Suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      matrix: ${{ steps.suites.outputs.matrix }}
+      base: ${{ steps.suites.outputs.base }}
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: suites
+        uses: $/.github/actions/plan-suites
+        with:
+          gate: kind
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  kind:
+    name: Kind (${{ matrix.name }})
+    needs: [settings, suites]
+    if: needs.suites.outputs.matrix != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.suites.outputs.matrix) }}
+    steps:
+      # The full history: the upgrade starts from the base, and a project may take its version from the tags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Create the cluster
+        timeout-minutes: 15
+        uses: $/.github/actions/create-kind-cluster
+        with:
+          cluster: ${{ needs.settings.outputs.kind-cluster }}
+          node: ${{ matrix.node }}
+      - name: Install the project's tools
+        env:
+          TOOLS: ${{ needs.settings.outputs.kind-tools }}
+        run: |
+          read -ra tools <<<"$TOOLS"
+          scripts/tools.sh install "${tools[@]}"
+      - name: Deploy (make ci-kind-deploy)
+        uses: $/.github/actions/run-suites
+        with:
+          targets: ci-kind-deploy
+          required: ${{ inputs.required }}
+          frontend: ${{ matrix.frontend }}
+          limit: 40m
+          cluster: ${{ needs.settings.outputs.kind-cluster }}
+          base: ${{ needs.suites.outputs.base }}
+          chart-tools: "true"
+      - name: Set up the project's Python environment
+        if: hashFiles('uv.lock') != ''
+        uses: $/.github/actions/setup-python
+        with:
+          python-version: ${{ needs.settings.outputs.python-version }}
+      - name: Set up the frontend
+        if: matrix.browser
+        uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ matrix.frontend == 'astro' && needs.settings.outputs.astro-directory || needs.settings.outputs.frontend-directory }}
+      - name: Install the Playwright system deps
+        if: matrix.browser
+        timeout-minutes: 22
+        uses: $/.github/actions/install-playwright-deps
+        with:
+          directory: ${{ matrix.frontend == 'astro' && needs.settings.outputs.astro-directory || needs.settings.outputs.frontend-directory }}
+      - name: Download the Playwright browser
+        if: matrix.browser
+        timeout-minutes: 5
+        uses: $/.github/actions/download-chromium
+        with:
+          directory: ${{ matrix.frontend == 'astro' && needs.settings.outputs.astro-directory || needs.settings.outputs.frontend-directory }}
+      - name: Run the suites
+        uses: $/.github/actions/run-suites
+        with:
+          targets: ${{ matrix.targets }}
+          required: ${{ inputs.required }}
+          frontend: ${{ matrix.frontend }}
+          limit: 25m
+          cluster: ${{ needs.settings.outputs.kind-cluster }}
+      - name: End the cluster
+        if: always()
+        uses: $/.github/actions/end-kind-cluster
+        with:
+          cluster: ${{ needs.settings.outputs.kind-cluster }}
+          failed: ${{ job.status != 'success' }}
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # One result for each gate: the caller's final check reads this, not the result of the call.
+  report:
+    name: Gate report
+    needs: [settings, suites, kind]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - id: report
+        uses: $/.github/actions/report-gates
+        with:
+          needs: ${{ toJSON(needs) }}
+          gates: '{"kind": ["settings", "suites", "kind"]}'

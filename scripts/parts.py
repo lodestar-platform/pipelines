@@ -20,6 +20,9 @@ FILTERS = {
     "images": "images",
     "shell": "shell",
     "policies": "policies",
+    # The cluster tests are there with the chart, the live suite with the images.
+    "kind": "kind",
+    "live": "live",
 }
 # Parts that no changed-file filter narrows: their tests read the whole project.
 ALWAYS = ("shell", "policies")
@@ -62,6 +65,14 @@ ALSO_UNCHANGED["images"] = (
     "mise.toml",
     "mise.lock",
 )
+# The cluster tests and the live suite read what the images are built from, and more.
+ALSO_UNCHANGED["kind"] = ALSO_UNCHANGED["live"] = (
+    *ALSO_UNCHANGED["images"],
+    "project.yaml",
+    "Makefile",
+    "deploy",
+    "infra",
+)
 # Such a file says that there is a part.
 MANIFESTS = ("pyproject.toml", "package.json")
 # The parts that hold `lint` and `unit-tests`.
@@ -77,6 +88,8 @@ NAMES = {
     "images": "images",
     "shell": "shell tests",
     "policies": "policy tests",
+    "kind": "cluster tests",
+    "live": "live suite",
 }
 # The parts whose folder a project may name: the variable of the planner, and the default.
 FOLDERS = {
@@ -110,6 +123,8 @@ CALLS = {
     "pr-title": {"pr-title": ()},
     "chart": {"chart": ("chart",)},
     "container-hardening": {"container-hardening": ("images",)},
+    "kind": {"kind": ("kind",)},
+    "live-suite": {"live-suite": ("live",)},
     # It always runs: secret templates and bats tests read the whole project.
     "shell-policy-tests": {"shell-policy-tests": ()},
 }
@@ -123,6 +138,8 @@ NO_PART = {
     "docs": "no-docs",
     "chart": "no-chart",
     "images": "no-images",
+    "kind": "no-chart",
+    "live": "no-images",
 }
 
 _NAME = r"[A-Za-z0-9_][A-Za-z0-9._-]*"

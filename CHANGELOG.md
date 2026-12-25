@@ -8,6 +8,9 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- The kind and live-suite gates in the shared CI: `reusable-kind.yml` and `reusable-live-suite.yml`. A project lists
+  its jobs in `project.yaml` (`kind_suites`, `live_suites`), has a make target `ci-kind-deploy` and may name `kind` and
+  `live` in `.github/changes.yml`. A missing or empty list, or a target with nothing to do, fails.
 - The chart, the images and the shell and policy tests in the shared CI: `reusable-chart.yml`,
   `reusable-container-hardening.yml` and `reusable-shell-policy-tests.yml`, and oasdiff in the backend's call. A project
   needs the make target `ci-chart-tests`. A `Chart.yaml`, a `.bats` file or a `kyverno-test.yaml` where no job looks

@@ -1,0 +1,27 @@
+name: End the kind cluster
+description: >-
+  Show the cluster's state when the job failed, and delete the cluster in every case. Run it with `if: always()`.
+inputs:
+  cluster:
+    description: The cluster's name.
+    required: true
+  failed:
+    description: '`true` shows the state first.'
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Show the cluster state
+      if: inputs.failed == 'true'
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CLUSTER: ${{ inputs.cluster }}
+      run: bash "$OWN/scripts/ci/kind-cluster.sh" state "$CLUSTER"
+    - name: Delete the cluster
+      if: always()
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CLUSTER: ${{ inputs.cluster }}
+      run: bash "$OWN/scripts/ci/kind-cluster.sh" delete "$CLUSTER"

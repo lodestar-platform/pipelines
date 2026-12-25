@@ -62,6 +62,8 @@ starts. The required check is `ci / CI OK`. `edited` covers a new title and a ne
 | `reusable-chart.yml` | `chart` | the chart (`charts/app`) with `ci/identity.yaml`, `ci/crds/sources.tsv`, a `values.<env>.yaml` and `tests/rules`; `.github/ct.yaml` with `lint-conf` and `chart-yaml-schema`; the make target `ci-chart-tests` |
 | `reusable-container-hardening.yml` | `container-hardening` | `.github/container-images.yml` when it has Dockerfiles; its `.hadolint.yaml` if any |
 | `reusable-shell-policy-tests.yml` | `shell-policy-tests` | what its tests need: `scripts/tools.sh` for the names of `bats-tools`; with policies, a `kyverno-test.yaml` below them |
+| `reusable-kind.yml` | `kind` | `kind_suites` in `project.yaml`, the make target `ci-kind-deploy` and the listed ones; `mise.toml`, `scripts/tools.sh`; a chart |
+| `reusable-live-suite.yml` | `live-suite` | `live_suites` in `project.yaml` and the listed make targets; `mise.toml`, `scripts/tools.sh` |
 
 `make ci-frontend-guards` and `make ci-docs-guards` run the project's own configuration tests; a missing target fails
 the gate. The guards of the frontends run with the frontends installed, and with the backend when there is one.
@@ -125,6 +127,9 @@ Settings, under `with:` of the `uses:` job. None switches a gate off; a wrong va
 | `policy-directory` | `deploy/policies` | the Kyverno policies and their tests |
 | `bats-directories` | `infra/security/local/tests tests/scripts` | the folders of bats files |
 | `bats-tools` | `shellcheck shfmt bats yq kyverno squawk oasdiff lychee helm4 promtool jq mise` | what the bats files need, installed by the project's `scripts/tools.sh` |
+| `kind-cluster` | `fst` | the kind cluster's name |
+| `kind-tools` | `helm4 kubectl kubectl-floor kind ct yq jq node pnpm uv crd-sources cosign kyverno-chart external-secrets-chart` | what the deploy and the cluster suites need, installed by the project's `scripts/tools.sh` |
+| `live-tools` | `jq` | the same for the live suite |
 
 A folder is a path inside the project, without `..` or a link. A folder other than the default must be in the project,
 in the pull request or its base. Write a folder setting as a plain value: the planner reads it from the base's caller too,
@@ -132,7 +137,7 @@ and a part whose setting differs between base and pull request runs. Node and pn
 
 A part is skipped only when it did not change, the project does not have it, or the pull request removes it
 ([gates.md](gates.md#parts)). So give a
-project that skips parts these names in `.github/changes.yml`: `backend`, `frontend`, `frontend_astro`, `docs`, `chart`, `images`.
+project that skips parts these names in `.github/changes.yml`: `backend`, `frontend`, `frontend_astro`, `docs`, `chart`, `images`, `kind`, `live`.
 
 Group the runs by the pull request's number, as above: after a merge `github.ref` of a pull request's event is the
 default branch, and an edited title would cancel the run of main.
@@ -145,6 +150,42 @@ The planning job takes the base commit of a pull request from GitHub and fetches
 It sets `paths-unchanged` only on a pull request to the default branch, from the base's `.github/changes.yml`; without
 that file or a part's name that part runs. It sets `no-database` when neither the pull request nor its base has
 `alembic.ini`. A gate that is `off` inside a workflow that runs all the same runs as advisory.
+
+### The cluster tests and the live suite
+
+The shared workflows own the cluster (this repository's kind, a node image by digest from
+[`tools/kind-nodes.tsv`](../tools/kind-nodes.tsv), creation, the state on failure, deletion), the time limits and the
+verdict. What is deployed and tested is the project's, listed in `project.yaml`. Each entry is one job; a `kind` job
+has a cluster of its own:
+
+```yaml
+kind_suites:
+  - node: floor            # or newest
+    targets: [kind-live, kind-smoke]
+  - node: newest
+    frontend: astro        # nextjs (default), astro or none
+    browser: true          # install that frontend's Playwright first
+    targets: [kind-e2e]
+live_suites:
+  - browser: true
+    targets: [ci-live]
+```
+
+- A list that is missing or empty fails. So does a target that make does not know, or one with nothing to do.
+- The checkout's list runs. A target that only the base's list holds is named in the summary.
+- `kind` first runs `make ci-kind-deploy`. It gets `KIND_BASE` (the pull request's base commit; empty on main: install
+  fresh), `KIND_FRONTEND`, `KIND_CLUSTER`, `KUBECONFIG` (`.local/kind/kubeconfig`, the only cluster there),
+  `SOURCE_URL`, `VCS_REF`, `VCS_BRANCH`, `PYTHON` (with PyYAML) and `yamllint` and `yamale` on `PATH`.
+- Then the project's Python environment (with a `uv.lock`), with `browser: true` the frontend's dependencies and
+  Playwright, and the entry's targets in order. The first failure stops the job.
+- A `live_suites` target starts the stack it needs, tests it, stops it and prints its logs when it fails. Reports in the
+  frontends' `test-results` and `playwright-report` folders are kept for 7 days when the job fails.
+- Time limits: 40 minutes for the deploy, 25 for each cluster target and 60 for its job; 30 for each live target and 40
+  for its job.
+- The ZAP baseline is not part of `kind`: it belongs to `dast`. Do not list it.
+- What the project's code gets: the runner, with its Docker daemon, `sudo` and the network, as any job on a
+  GitHub-hosted runner; the cluster's admin kubeconfig; a read-only checkout without stored credentials. No secret and
+  no registry login.
 
 ## The gate scripts
 
