@@ -29,3 +29,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: scripts/pins-refresh.sh --check
+      # Every hashed lock still resolves (nothing is installed): no other step would see a version that another
+      # row of its lock does not allow.
+      - name: Resolve every Python lock
+        run: |
+          scripts/tools.sh only uv
+          scripts/locks-check.sh

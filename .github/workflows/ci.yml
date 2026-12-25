@@ -92,6 +92,12 @@ jobs:
             args+=(--base "$BASE_SHA")
           fi
           scripts/pins-refresh.sh "${args[@]}"
+      # Every hashed lock still resolves (nothing is installed): no other step would see a version that another
+      # row of its lock does not allow.
+      - name: Resolve every Python lock
+        run: |
+          scripts/tools.sh only uv
+          scripts/locks-check.sh
 
   # The single required check: it fails unless every job above succeeded (a skipped or cancelled job fails it).
   ci-ok:
