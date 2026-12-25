@@ -1,16 +1,28 @@
 name: Plan the image checks
 description: >-
-  The image matrix of a pull request, from the project's .github/container-images.yml
-  (.github/scripts/container_matrix.py, which checks all of it first): linux/amd64 only. Each tracked Dockerfile
+  The image matrix, from the project's .github/container-images.yml
+  (.github/scripts/container_matrix.py, which checks all of it first): linux/amd64 only unless arm64 is set. Each tracked Dockerfile
   that no image builds is named.
 inputs:
   healthcheck-exempt-ids:
     description: Image ids that may declare no health check.
     default: ""
+  arm64:
+    description: true builds every platform an image lists, not linux/amd64 alone.
+    default: "false"
+  repository-prefix:
+    description: Every repository lies below it; empty is ghcr.io/<owner>/.
+    default: ""
 outputs:
   matrix:
     description: One entry for each image and platform.
     value: ${{ steps.matrix.outputs.platform_matrix }}
+  images:
+    description: One entry for each image.
+    value: ${{ steps.matrix.outputs.images }}
+  image-tag:
+    description: The immutable tag of the commit.
+    value: ${{ steps.matrix.outputs.image_tag }}
 runs:
   using: composite
   steps:
@@ -24,10 +36,12 @@ runs:
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
-        BUILD_ARM64: "false"
+        BUILD_ARM64: ${{ inputs.arm64 }}
+        ALLOWED_REPOSITORY_PREFIX: ${{ inputs.repository-prefix }}
         HEALTHCHECK_EXEMPT_IDS: ${{ inputs.healthcheck-exempt-ids }}
       run: |
-        "$RUNNER_TEMP/matrix-venv/bin/python" "$OWN/.github/scripts/container_matrix.py" --matrix >/dev/null
+        images="$("$RUNNER_TEMP/matrix-venv/bin/python" "$OWN/.github/scripts/container_matrix.py" --matrix)"
+        echo "images=$images" >>"$GITHUB_OUTPUT"
     - name: Name the Dockerfiles that no image builds
       shell: bash
       env:

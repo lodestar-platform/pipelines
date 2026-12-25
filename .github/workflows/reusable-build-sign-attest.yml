@@ -1,0 +1,493 @@
+# Build, check, sign and attest a project's images. A project calls it on a push to its default branch or of a v* tag
+# (docs/README.md, "Release the images"). It builds each image of .github/container-images.yml once for each platform,
+# runs the gates' checks on that digest, and signs and attests only what passed. The signer is this file at the tag the
+# caller names; scripts/verify-image.sh and admission expect exactly that. No input chooses a matrix, a tag, a
+# profile or a gate's mode.
+name: Build, sign and attest
+
+on:
+  workflow_call:
+    inputs:
+      arm64:
+        description: Also build linux/arm64, on its native runner.
+        type: boolean
+        default: false
+      healthcheck-exempt-ids:
+        description: Image ids that may declare no health check, one space between.
+        type: string
+        default: frontend-astro waf
+      unsigned-base-images:
+        description: A file of the project with the unsigned bases it accepts; empty is the shared list.
+        type: string
+        default: ""
+      frontend-directory:
+        description: The frontend's folder.
+        type: string
+        default: frontend-nextjs
+      astro-directory:
+        description: The static frontend's folder.
+        type: string
+        default: frontend-astro
+      docs-directory:
+        description: The docs site's folder.
+        type: string
+        default: docs-site
+      chart-directory:
+        description: The chart's folder.
+        type: string
+        default: charts/app
+      policy-directory:
+        description: The folder of the Kyverno policies.
+        type: string
+        default: deploy/policies
+      bats-directories:
+        description: Folders of bats files, one space between.
+        type: string
+        default: infra/security/local/tests tests/scripts
+      openapi-file:
+        description: The committed OpenAPI file.
+        type: string
+        default: frontend-nextjs/lib/api/openapi.json
+    outputs:
+      images:
+        description: '{"<id>": "repository@sha256:..."} of every image; empty unless all of them were verified.'
+        value: ${{ jobs.report.outputs.images }}
+      report:
+        description: One result for each gate, as JSON.
+        value: ${{ jobs.report.outputs.report }}
+
+permissions: {}
+
+jobs:
+  plan:
+    name: Release plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      identity: ${{ steps.release.outputs.identity }}
+      candidate: ${{ steps.release.outputs.candidate }}
+      publish: ${{ steps.release.outputs.publish }}
+      prefix: ${{ steps.release.outputs.prefix }}
+      images: ${{ steps.matrices.outputs.images }}
+      platforms: ${{ steps.matrices.outputs.platforms }}
+      profile: ${{ steps.matrices.outputs.profile }}
+      fail-level: ${{ steps.matrices.outputs.fail-level }}
+      modes: ${{ steps.matrices.outputs.modes }}
+      backend: ${{ steps.matrices.outputs.backend }}
+      vulnerability: ${{ steps.matrices.outputs.vulnerability }}
+      licences: ${{ steps.matrices.outputs.licences }}
+      dast: ${{ steps.matrices.outputs.dast }}
+      container-hardening: ${{ steps.matrices.outputs.container-hardening }}
+      image-tag: ${{ steps.images.outputs.image-tag }}
+    steps:
+      - id: release
+        uses: $/.github/actions/check-release
+        with:
+          workflow-ref: ${{ job.workflow_ref }}
+          attestations-enabled: ${{ vars.ATTESTATIONS_ENABLED }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: settings
+        uses: $/.github/actions/check-part-settings
+        with:
+          healthcheck-exempt-ids: ${{ inputs.healthcheck-exempt-ids }}
+          unsigned-base-images: ${{ inputs.unsigned-base-images }}
+      - id: gates
+        uses: $/.github/actions/plan-gates
+        with:
+          frontend-directory: ${{ inputs.frontend-directory }}
+          astro-directory: ${{ inputs.astro-directory }}
+          docs-directory: ${{ inputs.docs-directory }}
+          openapi-file: ${{ inputs.openapi-file }}
+          chart-directory: ${{ inputs.chart-directory }}
+          policy-directory: ${{ inputs.policy-directory }}
+          bats-directories: ${{ inputs.bats-directories }}
+      - id: images
+        uses: $/.github/actions/plan-images
+        with:
+          healthcheck-exempt-ids: ${{ steps.settings.outputs.healthcheck-exempt-ids }}
+          arm64: ${{ inputs.arm64 }}
+          repository-prefix: ${{ steps.release.outputs.prefix }}
+      - id: matrices
+        uses: $/.github/actions/plan-release
+        with:
+          plan: ${{ steps.gates.outputs.plan }}
+          images: ${{ steps.images.outputs.images }}
+          platforms: ${{ steps.images.outputs.matrix }}
+          prefix: ${{ steps.release.outputs.prefix }}
+
+  build:
+    name: Build (${{ matrix.id }}, ${{ matrix.platform }})
+    needs: [plan]
+    if: >-
+      github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write # push the image by digest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.platforms) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/build-release-image
+        with:
+          entry: ${{ toJSON(matrix) }}
+          unsigned-base-images: ${{ inputs.unsigned-base-images }}
+
+  index:
+    name: Index (${{ matrix.id }})
+    needs: [plan, build]
+    if: >-
+      github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write # the index and its immutable tag
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.images) }}
+    steps:
+      - uses: $/.github/actions/create-image-index
+        with:
+          id: ${{ matrix.id }}
+          repository: ${{ matrix.repository }}
+          tag: ${{ needs.plan.outputs.image-tag }}
+
+  # Made whatever the mode of the gate `sbom`: an image without its SBOM statement does not verify.
+  sbom:
+    name: SBOM (${{ matrix.id }}, ${{ matrix.platform }})
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.platforms) }}
+    steps:
+      - uses: $/.github/actions/make-image-sbom
+        with:
+          id: ${{ matrix.id }}
+          slug: ${{ matrix.slug }}
+          repository: ${{ matrix.repository }}
+
+  scan:
+    name: Vulnerabilities (${{ matrix.id }}, ${{ matrix.platform }})
+    needs: [plan, sbom]
+    if: needs.plan.outputs.vulnerability != 'off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      failed: ${{ steps.check.outputs.failed }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.platforms) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        uses: $/.github/actions/scan-release-image
+        with:
+          id: ${{ matrix.id }}
+          slug: ${{ matrix.slug }}
+          fail-level: ${{ needs.plan.outputs.fail-level }}
+          mode: ${{ needs.plan.outputs.vulnerability }}
+
+  image-checks:
+    name: Image checks (${{ matrix.id }}, ${{ matrix.platform }})
+    needs: [plan, build]
+    if: needs.plan.outputs.container-hardening != 'off'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      failed: ${{ steps.check.outputs.failed }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.platforms) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        uses: $/.github/actions/check-release-image
+        with:
+          id: ${{ matrix.id }}
+          slug: ${{ matrix.slug }}
+          repository: ${{ matrix.repository }}
+          healthcheck-exempt-ids: ${{ inputs.healthcheck-exempt-ids }}
+          mode: ${{ needs.plan.outputs.container-hardening }}
+
+  licences:
+    name: Licences (${{ matrix.id }})
+    needs: [plan, sbom]
+    if: needs.plan.outputs.licences != 'off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      failed: ${{ steps.check.outputs.failed }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.images) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        uses: $/.github/actions/check-image-licences
+        with:
+          id: ${{ matrix.id }}
+          mode: ${{ needs.plan.outputs.licences }}
+
+  dast:
+    name: DAST (backend)
+    needs: [plan, index]
+    if: needs.plan.outputs.dast != 'off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      failed: ${{ steps.check.outputs.failed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        uses: $/.github/actions/scan-release-dast
+        with:
+          repository: ${{ needs.plan.outputs.backend }}
+          mode: ${{ needs.plan.outputs.dast }}
+
+  # Waits for the CI of this commit: the two usually run beside each other.
+  tests:
+    name: Tests' result
+    needs: [plan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      actions: read # the runs and jobs of the commit
+    steps:
+      - uses: $/.github/actions/summarize-tests
+        with:
+          profile: ${{ needs.plan.outputs.profile }}
+          candidate: ${{ needs.plan.outputs.candidate }}
+          workflow-sha: ${{ job.workflow_sha }}
+
+  evidence:
+    name: Evidence (${{ matrix.id }})
+    needs: [plan, build, index, sbom, scan, image-checks, licences, dast, tests]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.build.result == 'success' &&
+      needs.index.result == 'success' &&
+      needs.sbom.result == 'success' &&
+      needs.tests.result == 'success' &&
+      (needs.scan.result == 'success' || (needs.scan.result == 'skipped' && needs.plan.outputs.vulnerability == 'off')) &&
+      (needs.image-checks.result == 'success' || (needs.image-checks.result == 'skipped' && needs.plan.outputs.container-hardening == 'off')) &&
+      (needs.licences.result == 'success' || (needs.licences.result == 'skipped' && needs.plan.outputs.licences == 'off')) &&
+      (needs.dast.result == 'success' || (needs.dast.result == 'skipped' && needs.plan.outputs.dast == 'off'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.images) }}
+    steps:
+      - uses: $/.github/actions/write-evidence
+        with:
+          id: ${{ matrix.id }}
+          profile: ${{ needs.plan.outputs.profile }}
+          modes: ${{ needs.plan.outputs.modes }}
+          fail-level: ${{ needs.plan.outputs.fail-level }}
+
+  # Nothing of the project is checked out or run here: only digests and documents, checked before use.
+  sign:
+    name: Sign and attest (${{ matrix.id }})
+    needs: [plan, build, index, sbom, scan, image-checks, licences, dast, tests, evidence]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')) &&
+      needs.plan.result == 'success' &&
+      needs.build.result == 'success' &&
+      needs.index.result == 'success' &&
+      needs.sbom.result == 'success' &&
+      needs.tests.result == 'success' &&
+      (needs.scan.result == 'success' || (needs.scan.result == 'skipped' && needs.plan.outputs.vulnerability == 'off')) &&
+      (needs.image-checks.result == 'success' || (needs.image-checks.result == 'skipped' && needs.plan.outputs.container-hardening == 'off')) &&
+      (needs.licences.result == 'success' || (needs.licences.result == 'skipped' && needs.plan.outputs.licences == 'off')) &&
+      (needs.dast.result == 'success' || (needs.dast.result == 'skipped' && needs.plan.outputs.dast == 'off')) &&
+      needs.evidence.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write # the signature and the statements beside the image
+      id-token: write # keyless signing
+      attestations: write # GitHub's record of each statement
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.images) }}
+    steps:
+      - id: checked
+        uses: $/.github/actions/sign-release-image
+        with:
+          id: ${{ matrix.id }}
+          repository: ${{ matrix.repository }}
+          prefix: ${{ needs.plan.outputs.prefix }}
+          platforms: ${{ needs.plan.outputs.platforms }}
+          modes: ${{ needs.plan.outputs.modes }}
+          profile: ${{ needs.plan.outputs.profile }}
+          candidate: ${{ needs.plan.outputs.candidate }}
+      - name: Attest the build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ matrix.repository }}
+          subject-digest: ${{ steps.checked.outputs.digest }}
+          push-to-registry: true
+      - name: Attest the SBOM of the index
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          sbom-path: ${{ steps.checked.outputs.sbom }}
+          subject-name: ${{ matrix.repository }}
+          subject-digest: ${{ steps.checked.outputs.digest }}
+          push-to-registry: true
+      - name: Attest the SBOM of linux/amd64
+        if: steps.checked.outputs.amd64-digest != ''
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          sbom-path: ${{ steps.checked.outputs.amd64-sbom }}
+          subject-name: ${{ matrix.repository }}
+          subject-digest: ${{ steps.checked.outputs.amd64-digest }}
+          push-to-registry: true
+      - name: Attest the SBOM of linux/arm64
+        if: steps.checked.outputs.arm64-digest != ''
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          sbom-path: ${{ steps.checked.outputs.arm64-sbom }}
+          subject-name: ${{ matrix.repository }}
+          subject-digest: ${{ steps.checked.outputs.arm64-digest }}
+          push-to-registry: true
+      - name: Attest the vulnerability-scan statement
+        if: steps.checked.outputs.vulnerability-scan != ''
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-name: ${{ matrix.repository }}
+          subject-digest: ${{ steps.checked.outputs.digest }}
+          predicate-type: https://lodestar-platform.github.io/attestations/vulnerability-scan/v1
+          predicate-path: ${{ steps.checked.outputs.vulnerability-scan }}
+          push-to-registry: true
+      - name: Attest the licences statement
+        if: steps.checked.outputs.licences != ''
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-name: ${{ matrix.repository }}
+          subject-digest: ${{ steps.checked.outputs.digest }}
+          predicate-type: https://lodestar-platform.github.io/attestations/licences/v1
+          predicate-path: ${{ steps.checked.outputs.licences }}
+          push-to-registry: true
+      - name: Attest the dast statement
+        if: steps.checked.outputs.dast != ''
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-name: ${{ matrix.repository }}
+          subject-digest: ${{ steps.checked.outputs.digest }}
+          predicate-type: https://lodestar-platform.github.io/attestations/dast/v1
+          predicate-path: ${{ steps.checked.outputs.dast }}
+          push-to-registry: true
+      - name: Attest the test-summary statement
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-name: ${{ matrix.repository }}
+          subject-digest: ${{ steps.checked.outputs.digest }}
+          predicate-type: https://lodestar-platform.github.io/attestations/test-summary/v1
+          predicate-path: ${{ steps.checked.outputs.test-summary }}
+          push-to-registry: true
+
+  verify:
+    name: Verify (${{ matrix.id }})
+    needs: [plan, index, sign]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.index.result == 'success' &&
+      needs.sign.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.images) }}
+    steps:
+      - uses: $/.github/actions/verify-release-image
+        with:
+          id: ${{ matrix.id }}
+          repository: ${{ matrix.repository }}
+          profile: ${{ needs.plan.outputs.profile }}
+          modes: ${{ needs.plan.outputs.modes }}
+          identity: ${{ needs.plan.outputs.identity }}
+          candidate: ${{ needs.plan.outputs.candidate }}
+
+  publish:
+    name: Move latest (${{ matrix.id }})
+    needs: [plan, verify]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')) &&
+      needs.plan.outputs.publish == 'true' &&
+      needs.verify.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write # the tag latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.images) }}
+    steps:
+      - uses: $/.github/actions/publish-latest
+        with:
+          id: ${{ matrix.id }}
+          repository: ${{ matrix.repository }}
+
+  report:
+    name: Gate report
+    needs: [plan, build, index, sbom, scan, image-checks, licences, dast, tests, evidence, sign, verify, publish]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+      images: ${{ steps.images.outputs.images }}
+    steps:
+      - id: report
+        uses: $/.github/actions/report-gates
+        with:
+          needs: ${{ toJSON(needs) }}
+          gates: >-
+            {"signed-images": ["plan", "build", "index", "tests", "evidence", "sign", "verify"], "sbom": ["sbom"],
+            "vulnerability": ["scan"], "licences": ["licences"], "dast": ["dast"],
+            "container-hardening": ["image-checks"]}
+      - id: images
+        if: needs.verify.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+        uses: $/.github/actions/list-release-images
+        with:
+          images: ${{ needs.plan.outputs.images }}

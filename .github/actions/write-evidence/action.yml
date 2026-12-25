@@ -1,0 +1,54 @@
+name: The evidence of one image
+description: >-
+  evidence.py for each check whose gate is not off. A required check that failed or left no report fails here; an
+  advisory one that failed says so in its document.
+inputs:
+  id:
+    description: The image's id.
+    required: true
+  profile:
+    description: The plan's profile.
+    required: true
+  modes:
+    description: The modes of the gates, from plan-release.
+    required: true
+  fail-level:
+    description: The plan's level.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: fromJSON(inputs.modes).vulnerability != 'off'
+      with:
+        pattern: release-vulnerability-${{ inputs.id }}.*
+        merge-multiple: true
+        path: ${{ runner.temp }}/in/vulnerability-scan
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: fromJSON(inputs.modes).licences != 'off'
+      with:
+        name: release-licences-${{ inputs.id }}
+        path: ${{ runner.temp }}/in/licences
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: fromJSON(inputs.modes).dast != 'off' && inputs.id == 'backend'
+      with:
+        name: release-dast
+        path: ${{ runner.temp }}/in/dast
+    - name: Write the documents
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        ID: ${{ inputs.id }}
+        PROFILE: ${{ inputs.profile }}
+        MODES: ${{ inputs.modes }}
+        FAIL_LEVEL: ${{ inputs.fail-level }}
+        COMMIT: ${{ github.sha }}
+        IN_DIR: ${{ runner.temp }}/in
+        OUT_DIR: ${{ runner.temp }}/evidence
+      run: |
+        python3 "$OWN/scripts/image_release.py" evidence
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: release-evidence-${{ inputs.id }}
+        path: ${{ runner.temp }}/evidence/
+        retention-days: 90

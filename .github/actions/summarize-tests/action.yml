@@ -1,0 +1,52 @@
+name: The tests' result of the commit
+description: >-
+  Wait for the CI runs of the commit (ci-runs.sh) and write the test summary (evidence.py test-summary). Every CI OK
+  must have passed.
+inputs:
+  profile:
+    description: The plan's profile.
+    required: true
+  candidate:
+    description: true when this workflow is called at a commit.
+    required: true
+  workflow-sha:
+    description: job.workflow_sha of the calling job.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned jq
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only jq
+    - name: Wait for the CI results
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        GH_TOKEN: ${{ github.token }}
+        REPOSITORY: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+      run: |
+        export PATH="$OWN/.tools/bin:$PATH"
+        bash "$OWN/scripts/ci-runs.sh" "$REPOSITORY" "$SHA" "$RUNNER_TEMP/runs"
+    - name: Write the test summary
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        SHA: ${{ github.sha }}
+        PROFILE: ${{ inputs.profile }}
+        CANDIDATE: ${{ inputs.candidate }}
+        TOOL_VERSION: ${{ inputs.workflow-sha }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/tests"
+        args=()
+        if [[ "$CANDIDATE" == true ]]; then args+=(--allow-commit-ref); fi
+        python3 "$OWN/scripts/evidence.py" test-summary --commit "$SHA" --profile "$PROFILE" --mode required \
+          --tool-version "$TOOL_VERSION" --out "$RUNNER_TEMP/tests/test-summary.json" "${args[@]}" "$RUNNER_TEMP/runs"/*.json
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: release-tests
+        path: ${{ runner.temp }}/tests/
+        retention-days: 90

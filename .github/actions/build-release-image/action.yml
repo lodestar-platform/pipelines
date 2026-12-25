@@ -1,0 +1,79 @@
+name: Build and push one platform by digest
+description: >-
+  Verify the base images' signatures, build one image of the matrix for one platform and push it by digest without a
+  tag, then read the digest back. No build cache.
+inputs:
+  entry:
+    description: toJSON of one entry of the platform matrix.
+    required: true
+  unsigned-base-images:
+    description: A file of the project with the unsigned bases it accepts.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned cosign, jq and yq
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only cosign jq yq
+    - name: Verify the base images' signatures
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        BASE_IMAGES_UNSIGNED: ${{ inputs.unsigned-base-images }}
+      run: |
+        export PATH="$OWN/.tools/bin:$PATH"
+        bash "$OWN/infra/security/local/verify-base-images.sh"
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        cache-binary: false # the default (true) would restore the buildx binary from the Actions cache
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: Read the build arguments
+      id: args
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        ENTRY: ${{ inputs.entry }}
+        SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+        OWNER: ${{ github.repository_owner }}
+        REF_NAME: ${{ github.ref_name }}
+        SHA: ${{ github.sha }}
+      run: |
+        # The created label is the commit's committer time, so a rebuild of the commit carries the same label.
+        created="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$SHA")"
+        CREATED="$created" python3 "$OWN/scripts/image_release.py" build-args
+    - name: Build and push by digest
+      id: build
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: ${{ fromJSON(inputs.entry).context }}
+        file: ${{ fromJSON(inputs.entry).dockerfile }}
+        build-args: ${{ steps.args.outputs.build-args }}
+        platforms: ${{ fromJSON(inputs.entry).platform }}
+        outputs: type=image,name=${{ fromJSON(inputs.entry).repository }},push-by-digest=true,name-canonical=true,push=true
+        provenance: false
+        sbom: false
+    - name: Read the pushed digest back
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        DIGEST: ${{ steps.build.outputs.digest }}
+        REPOSITORY: ${{ fromJSON(inputs.entry).repository }}
+        ID: ${{ fromJSON(inputs.entry).id }}
+        SLUG: ${{ fromJSON(inputs.entry).slug }}
+      run: |
+        bash "$OWN/scripts/ci/release-image.sh" pushed "$REPOSITORY" "$DIGEST"
+        mkdir -p "$RUNNER_TEMP/platform"
+        printf '%s\n' "$DIGEST" >"$RUNNER_TEMP/platform/$ID.$SLUG"
+        printf -- '- `%s` %s pushed by digest `%s`\n' "$REPOSITORY" "$SLUG" "$DIGEST" >>"$GITHUB_STEP_SUMMARY"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: release-platform-${{ fromJSON(inputs.entry).id }}.${{ fromJSON(inputs.entry).slug }}
+        path: ${{ runner.temp }}/platform/
+        retention-days: 90

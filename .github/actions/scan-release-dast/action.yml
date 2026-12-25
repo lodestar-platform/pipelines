@@ -1,0 +1,65 @@
+name: DAST of the backend image
+description: >-
+  The OWASP ZAP baseline (scan-dast.sh) against the backend image, pulled by the index digest. Findings are only
+  reported; a scan that did not finish fails.
+inputs:
+  repository:
+    description: The backend image's name; empty when no image has the id backend.
+    required: true
+  mode:
+    description: The gate's mode, required or advisory.
+    required: true
+outputs:
+  failed:
+    description: true when the check failed.
+    value: ${{ steps.check.outputs.failed }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: inputs.repository != ''
+      with:
+        name: release-index-backend
+        path: ${{ runner.temp }}/index
+    - name: Install the pinned jq and yq
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only jq yq
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: ZAP baseline
+      id: check
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        REPOSITORY: ${{ inputs.repository }}
+        MODE: ${{ inputs.mode }}
+      run: |
+        export PATH="$OWN/.tools/bin:$PATH"
+        if [[ -z "$REPOSITORY" ]]; then
+          bash "$OWN/scripts/ci/gate-run.sh" "$MODE" bash -c 'echo "::error::the gate dast is on and no image has the id backend"; exit 1'
+          exit
+        fi
+        digest="$(DIGEST_FILE="$RUNNER_TEMP/index/backend" python3 "$OWN/scripts/image_release.py" digest)"
+        docker pull "$REPOSITORY@$digest"
+        unset SCAN_ADVISORY DAST_ZAP_IMAGE DAST_TARGET_RUNNING DAST_SARIF_LOCATION
+        code=0
+        PROJECT_ROOT="$GITHUB_WORKSPACE" DAST_TARGET_IMAGE="$REPOSITORY@$digest" \
+          bash "$OWN/infra/security/run.sh" scan-dast.sh "$RUNNER_TEMP/scan" || code=$?
+        mkdir -p "$RUNNER_TEMP/dast"
+        for name in report.json zap.json; do
+          [[ ! -s "$RUNNER_TEMP/scan/dast/$name" ]] || cp "$RUNNER_TEMP/scan/dast/$name" "$RUNNER_TEMP/dast/$name"
+        done
+        bash "$OWN/scripts/ci/gate-run.sh" "$MODE" \
+          python3 "$OWN/scripts/scan_guard.py" verdict dast "$RUNNER_TEMP/scan/dast/report.json" "$code"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: always()
+      with:
+        name: release-dast
+        path: ${{ runner.temp }}/dast/
+        retention-days: 90

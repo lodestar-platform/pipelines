@@ -1,0 +1,41 @@
+name: May this run release?
+description: >-
+  Refuses every event but a push of the default branch or of a v* tag, and every call of this workflow but at a
+  final release tag or a full commit id. It names the identity that signs (scripts/image_release.py trigger).
+inputs:
+  workflow-ref:
+    description: job.workflow_ref of the calling job.
+    required: true
+  attestations-enabled:
+    description: The variable ATTESTATIONS_ENABLED.
+    default: ""
+outputs:
+  identity:
+    description: See scripts/image_release.py.
+    value: ${{ steps.check.outputs.identity }}
+  candidate:
+    description: See scripts/image_release.py.
+    value: ${{ steps.check.outputs.candidate }}
+  publish:
+    description: See scripts/image_release.py.
+    value: ${{ steps.check.outputs.publish }}
+  prefix:
+    description: See scripts/image_release.py.
+    value: ${{ steps.check.outputs.prefix }}
+runs:
+  using: composite
+  steps:
+    - name: Check the event and the identity
+      id: check
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        EVENT_NAME: ${{ github.event_name }}
+        REF: ${{ github.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        VISIBILITY: ${{ github.event.repository.visibility }}
+        REPOSITORY: ${{ github.repository }}
+        WORKFLOW_REF: ${{ inputs.workflow-ref }}
+        ATTESTATIONS_ENABLED: ${{ inputs.attestations-enabled }}
+      run: |
+        python3 "$OWN/scripts/image_release.py" trigger

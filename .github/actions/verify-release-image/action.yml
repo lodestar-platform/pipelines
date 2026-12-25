@@ -1,0 +1,64 @@
+name: Verify a signed image
+description: >-
+  verify-image.sh with the statements that the plan requires.
+inputs:
+  id:
+    description: The image's id.
+    required: true
+  repository:
+    description: The image's name.
+    required: true
+  profile:
+    description: The plan's profile.
+    required: true
+  modes:
+    description: The modes of the gates.
+    required: true
+  identity:
+    description: Who must have signed.
+    required: true
+  candidate:
+    description: true when this workflow is called at a commit.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: release-index-${{ inputs.id }}
+        path: ${{ runner.temp }}/index
+    - name: Install the pinned cosign and jq
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only cosign jq
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: Verify the image
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        ID: ${{ inputs.id }}
+        REPOSITORY: ${{ inputs.repository }}
+        PROFILE: ${{ inputs.profile }}
+        MODES: ${{ inputs.modes }}
+        IDENTITY: ${{ inputs.identity }}
+        CANDIDATE: ${{ inputs.candidate }}
+        GH_TOKEN: ${{ github.token }}
+        PROJECT: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+      run: |
+        export PATH="$OWN/.tools/bin:$PATH"
+        digest="$(DIGEST_FILE="$RUNNER_TEMP/index/$ID" python3 "$OWN/scripts/image_release.py" digest)"
+        kinds="$(jq -r --arg id "$ID" '[(select(.vulnerability == "required") | "vulnerability-scan"),
+          (select(.licences == "required") | "licences"), (select(.dast == "required" and $id == "backend") | "dast"),
+          "test-summary"] | join(",")' <<<"$MODES")"
+        args=()
+        if [[ "$CANDIDATE" == true ]]; then args+=(--candidate "$IDENTITY"); fi
+        # The registry may not list a signature it just took: look again. A wrong identity still fails, some seconds later.
+        bash "$OWN/scripts/ci/retry.sh" 5 10 300 bash "$OWN/scripts/verify-image.sh" "$REPOSITORY@$digest" \
+          --repository "$PROJECT" --commit "$SHA" --profile "$PROFILE" --required "$kinds" "${args[@]}"
