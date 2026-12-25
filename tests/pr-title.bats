@@ -17,7 +17,7 @@ check() { PR_TITLE="$1" PR_BREAKING="${2:-false}" run bash "${script}"; }
 
 @test "another title fails" {
   for title in "" "Add a thing" "feat:add" "feat: " "feature: x" "Feat: x" "feat(): x" "feat(A): x" \
-    "feat (x): y" " feat: x" $'feat: x\ny' $'feat: x\ty' $'x\nfeat: y'; do
+    "feat (x): y" " feat: x" "docs,build: x" "release: 1.2.3" $'feat: x\ny' $'feat: x\ty' $'x\nfeat: y'; do
     check "${title}"
     [ "${status}" -eq 1 ] || { echo "${title@Q}: ${status} ${output}"; false; }
   done
@@ -60,4 +60,14 @@ check() { PR_TITLE="$1" PR_BREAKING="${2:-false}" run bash "${script}"; }
   grep -q 'title ok' "${GITHUB_STEP_SUMMARY}"
   check "nope"
   grep -q 'title refused' "${GITHUB_STEP_SUMMARY}"
+}
+
+@test "the titles of Renovate, Dependabot and release-please pass" {
+  for title in "chore(deps): update dependency ruff to v0.15.0" "fix(deps): update all non-major dependencies" \
+    "chore(deps): lock file maintenance" "build(deps): bump actions/checkout from 6.0.0 to 7.0.1" \
+    "build(deps-dev): bump the dev group across 1 directory with 3 updates" "chore(main): release 1.2.3" \
+    "chore: release main"; do
+    check "${title}"
+    [ "${status}" -eq 0 ] || { echo "${title}: ${output}"; false; }
+  done
 }

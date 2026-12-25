@@ -147,11 +147,13 @@ jobs:
         uses: $/.github/actions/setup-python
         with:
           python-version: ${{ needs.settings.outputs.python-version }}
+          cache: "false"
       - name: Set up the frontend
         if: matrix.browser
         uses: $/.github/actions/setup-node
         with:
           directory: ${{ matrix.frontend == 'astro' && needs.settings.outputs.astro-directory || needs.settings.outputs.frontend-directory }}
+          cache: "false"
       - name: Install the Playwright system deps
         if: matrix.browser
         timeout-minutes: 22

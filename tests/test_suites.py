@@ -354,9 +354,11 @@ def cluster(tmp_path):
     project.mkdir()
     (tmp_path / "log").write_text("")
 
-    def call(*args, fail="", clusters=""):
+    def call(*args, fail="", clusters="", temp=""):
         env = {"PATH": f"{other}:{own}/.tools/bin:/usr/bin:/bin", "FAIL": fail}
         env["CLUSTERS"] = clusters
+        if temp:
+            env["RUNNER_TEMP"] = temp
         done = subprocess.run(
             ["bash", str(own / "scripts/ci/kind-cluster.sh"), *args],
             cwd=project,
@@ -517,3 +519,14 @@ def test_the_suite_lists_do_not_break_the_shared_reader(tmp_path, lists):
 )
 def test_the_shared_reader_still_refuses_what_it_does_not_know(tmp_path, text):
     assert release_name(tmp_path, text).returncode == 2
+
+
+def test_the_state_of_a_failed_cluster_shows_the_port_forwards_logs(cluster, tmp_path):
+    logs = tmp_path / "runner" / "kind-forward"
+    logs.mkdir(parents=True)
+    (logs / "backend-12.log").write_text("error: lost connection to pod\n")
+    code, _, out = cluster("state", "fst", temp=str(logs.parent))
+    assert code == 0
+    assert "== backend-12.log\nerror: lost connection to pod\n" in out
+    code, _, out = cluster("state", "fst")
+    assert code == 0 and "==" not in out

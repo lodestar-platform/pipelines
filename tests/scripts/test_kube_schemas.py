@@ -490,3 +490,36 @@ def test_a_redirect_to_plain_http_is_refused(
     err = capsys.readouterr().err.strip().splitlines()
     assert len(err) == 1
     assert "non-https" in err[0]
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (lambda row: row + row.replace("example", "other"), "listed more than once"),
+        (lambda row: row.replace("https://", "http://"), "only https sources"),
+        (lambda row: re.sub(r"\t[0-9a-f]{64}\t", "\tabc\t", row), "not a sha256"),
+    ],
+)
+def test_each_crd_is_listed_once_by_https_and_sha256(
+    tmp_path: Path, change: object, said: str
+) -> None:
+    env = _crd_sandbox(tmp_path)
+    sources = Path(env["CRD_SOURCES"])
+    row = sources.read_text().split("\n", 1)[1]
+    sources.write_text(change(row))
+    result = _run("crds", "check", env=env)
+    assert result.returncode == 1
+    assert said in result.stderr
+
+
+def test_without_the_cache_the_check_fails_and_names_the_fetch(tmp_path: Path) -> None:
+    env = _crd_sandbox(tmp_path)
+    env["CRD_CACHE"] = str(tmp_path / "empty")
+    result = _run("crds", "check", env=env)
+    assert result.returncode == 1
+    assert "run `kube_schemas.py crds fetch` first" in result.stderr
+
+
+def test_the_kubeconform_script_fetches_nothing_itself() -> None:
+    code = "\n".join(line for line in TEXT.splitlines() if not line.lstrip().startswith("#"))
+    assert not re.search(r"\b(curl|wget)\b|crds fetch", code)

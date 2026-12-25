@@ -104,3 +104,22 @@ def test_every_use_is_a_commit():
         for step in action(name)["runs"]["steps"]:
             if "uses" in step:
                 assert re.fullmatch(r"actions/[\w/-]+@[0-9a-f]{40}", step["uses"])
+
+
+def test_setup_python_installs_the_pinned_uv_and_the_locked_set_and_nothing_floating():
+    steps = action("setup-python")["runs"]["steps"]
+    text = "\n".join(step.get("run", "") for step in steps)
+    assert "scripts/tools.sh install uv" in text
+    assert 'uv sync --locked --python "$python_bin"' in text
+    assert not re.search(r"pip3? +install|--upgrade|latest|uv +(pip|add|tool)\b", text)
+    assert not any("setup-uv" in step.get("uses", "") for step in steps)
+
+
+def test_the_uv_cache_is_keyed_on_the_lock_and_python_and_pruned_before_it_is_saved():
+    steps = action("setup-python")["runs"]["steps"]
+    (restore,) = [s for s in steps if "cache/restore@" in s.get("uses", "")]
+    key = restore["with"]["key"]
+    assert "${{ inputs.python-version }}" in key and "uv.lock" in key
+    (save,) = [s for s in steps if "cache/save@" in s.get("uses", "")]
+    (prune,) = [s for s in steps if "cache prune --ci" in s.get("run", "")]
+    assert steps.index(prune) < steps.index(save) and prune["if"] == save["if"]

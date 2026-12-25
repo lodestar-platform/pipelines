@@ -935,3 +935,40 @@ def test_an_incomplete_pip_audit_leaves_no_findings_file_also_not_an_old_one(rep
     done = run(repo, repo.pull_request(base), "pip_audit.py", work(repo), PATH=path)
     assert done.returncode == 3, done.said
     assert not (Path(work(repo)) / "pip-audit.sarif").exists()
+
+
+@pytest.mark.parametrize("name", ["pip-audit", "osv-scanner", "guarddog", "kubescape"])
+@pytest.mark.parametrize(
+    ("status", "code"), [("INCOMPLETE", 0), ("INCOMPLETE", 3), ("ERROR", 2), ("GREEN", 127)]
+)
+def test_a_tool_error_or_part_of_a_scan_fails_every_advisory_scanner(
+    repo, tmp_path, name, status, code
+):
+    repo.commit()
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"status": status}))
+    done = guard(repo, repo.main(), "verdict", name, str(path), str(code))
+    assert done.returncode == (code or 3), done.said
+
+
+@pytest.mark.parametrize(
+    ("report", "code", "count"),
+    [
+        ({"status": "INCOMPLETE", "unscanned": [{}, {}]}, 3, 2),
+        ({"status": "INCOMPLETE", "unscanned": [{}], "unscanned_count": 73}, 3, 73),
+        ({"status": "RED", "unscanned": [{}]}, 1, 1),
+        ({"status": "GREEN", "unscanned": []}, 0, 0),
+    ],
+)
+def test_what_a_scan_did_not_read_is_warned_about_with_its_number(
+    repo, tmp_path, report, code, count
+):
+    repo.commit()
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    done = guard(repo, repo.main(), "verdict", "guarddog", str(path), str(code))
+    assert done.returncode == code, done.said
+    line = f"{count} item(s) not scanned"
+    assert (line in done.summary) is bool(count)
+    assert (f"::warning title=guarddog::{line}" in done.stdout) is bool(count)
+    assert ("item(s)" in done.said) is bool(count)
