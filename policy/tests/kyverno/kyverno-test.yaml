@@ -57,6 +57,7 @@ results:
   - policy: deny-image-aliases-acme-shop-d21b2cdf
     resources:
       - port-0443
+      - trailing-dot
     kind: Pod
     result: fail
   - policy: deny-image-aliases-acme-shop-d21b2cdf

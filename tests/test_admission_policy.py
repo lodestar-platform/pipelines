@@ -239,7 +239,7 @@ def alias(repository="Acme/Shop"):
 def test_the_path_is_matched_with_the_project_s_name_escaped_and_written_once():
     found = alias("Acme/a.b")["spec"]
     text = json.dumps([found["variables"], found["validations"]])
-    pattern = r"r'^(ghcr\.io|docker\.pkg\.github\.com)(:[0-9]+)?/acme/a\.b/'"
+    pattern = r"r'^(ghcr\.io|docker\.pkg\.github\.com)\.?(:[0-9]+)?/acme/a\.b/'"
     assert text.count(json.dumps(pattern)[1:-1]) == 1, text
     assert len({v["message"] for v in found["validations"]}) == 2
     assert "volumes" in json.dumps(found["variables"])
@@ -249,8 +249,8 @@ def test_the_kind_alias_policy_differs_only_in_the_registry():
     real = alias()
     test = kind_variant.alias(real["metadata"]["name"], "reg:5000", "p")
     text = json.dumps(real).replace("ghcr.io/acme/shop/", "reg:5000/p/")
-    old = r"(ghcr\.io|docker\.pkg\.github\.com)(:[0-9]+)?/acme/shop/"
-    new = r"(reg)(:[0-9]+)?/p/"
+    old = r"(ghcr\.io|docker\.pkg\.github\.com)\.?(:[0-9]+)?/acme/shop/"
+    new = r"(reg)\.?(:[0-9]+)?/p/"
     assert text.replace(json.dumps(old)[1:-1], json.dumps(new)[1:-1]) == json.dumps(test)
 
 
@@ -300,4 +300,4 @@ def test_kyverno_judges_the_alias_policy():
         timeout=120,
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "15 tests passed and 0 tests failed" in done.stdout
+    assert "16 tests passed and 0 tests failed" in done.stdout

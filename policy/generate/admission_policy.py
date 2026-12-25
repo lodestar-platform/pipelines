@@ -193,7 +193,7 @@ def alias_policy(name: str, canonical: str, hosts: list[str], path: str) -> dict
     """
     escaped = "|".join(host.replace(".", r"\.") for host in hosts)
     name_of = path.replace(".", r"\.")
-    pattern = rf"^({escaped})(:[0-9]+)?/{name_of}/"
+    pattern = rf"^({escaped})\.?(:[0-9]+)?/{name_of}/"
     variables = [
         (
             "images",

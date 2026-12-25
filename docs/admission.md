@@ -51,7 +51,7 @@ refused. Containers, init containers and ephemeral containers are judged.
 
 The second policy refuses what the first one does not see:
 
-- other spellings of the path, which it would not match: any port, capital letters, and the old address
+- other spellings of the path, which it would not match: any port, a trailing dot, capital letters, and the old address
   `docker.pkg.github.com/owner/repo/`;
 - an image of the project mounted as a volume (`spec.volumes[].image`), in any spelling: it is not verified there.
   Images of other places may be mounted.

@@ -25,7 +25,7 @@ spec:
   - name: volumes
     expression: object.spec.?volumes.orValue([]).filter(v, v.?image.?reference.orValue('') != '').map(v, v.image.reference)
   - name: ours
-    expression: (variables.images + variables.volumes).filter(i, i.lowerAscii().matches(r'^(ghcr\.io|docker\.pkg\.github\.com)(:[0-9]+)?/acme/shop/'))
+    expression: (variables.images + variables.volumes).filter(i, i.lowerAscii().matches(r'^(ghcr\.io|docker\.pkg\.github\.com)\.?(:[0-9]+)?/acme/shop/'))
   validations:
   - expression: '!variables.volumes.exists(i, i in variables.ours)'
     message: an image below ghcr.io/acme/shop/ is mounted as a volume, where it is not verified (docs/admission.md)
