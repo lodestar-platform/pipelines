@@ -849,3 +849,77 @@ LOG
   [ "${status}" -eq 1 ]
   [ "$(jq -r .status "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = ERROR ]
 }
+
+# The charts are rendered before the scan, with the pinned Helm, as scan-iac.sh does.
+
+# _chart — a repo whose chart needs a value that only its ci/scan-iac.yaml has.
+_chart() {
+  local root="${BATS_TEST_TMPDIR}/repo"
+  mkdir -p "${root}/charts/app/templates" "${root}/charts/app/ci" "${root}/deploy" "${BATS_TEST_TMPDIR}/out"
+  printf '%s\n' "apiVersion: v2" "name: app" "version: 0.1.0" >"${root}/charts/app/Chart.yaml"
+  printf 'host: ""\n' >"${root}/charts/app/values.yaml"
+  printf '%s\n' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: {{ required "host" .Values.host }}' >"${root}/charts/app/templates/cm.yaml"
+  printf 'host: from-scan-values\n' >"${root}/charts/app/ci/scan-iac.yaml"
+  printf '%s\n' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: plain' >"${root}/deploy/plain.yaml"
+  printf '%s' "${root}"
+}
+
+# _spy — the stub also keeps a copy of the folder it was given.
+_spy() {
+  _stub_kubescape 0
+  mv "${BATS_TEST_TMPDIR}/bin/kubescape" "${BATS_TEST_TMPDIR}/bin/kubescape.real"
+  printf '%s\n' '#!/usr/bin/env bash' 'cp -R "$4" "${KUBESCAPE_SEEN}"' 'exec "$0.real" "$@"' >"${BATS_TEST_TMPDIR}/bin/kubescape"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/kubescape"
+  export KUBESCAPE_SEEN="${BATS_TEST_TMPDIR}/seen"
+}
+
+@test "a chart is scanned as it renders with its ci/scan-iac.yaml, at the paths of its templates" {
+  _spy
+  root="$(_chart)"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"charts/app is rendered with its ci/scan-iac.yaml, which sets: host"* ]]
+  grep -qxF '  name: from-scan-values' "${KUBESCAPE_SEEN}/charts/app/templates/cm.yaml"
+  [ ! -e "${KUBESCAPE_SEEN}/charts/app/Chart.yaml" ]
+  cmp "${root}/deploy/plain.yaml" "${KUBESCAPE_SEEN}/deploy/plain.yaml"
+  grep -qF '{{ required' "${root}/charts/app/templates/cm.yaml" # the project is not written to
+}
+
+@test "a chart that does not render is an incomplete scan, and its raw templates are not scanned" {
+  _spy
+  root="$(_chart)"
+  rm "${root}/charts/app/ci/scan-iac.yaml"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -r '.status' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = "INCOMPLETE" ]
+  [ "$(jq -r '.unscanned[0].path' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = "charts/app" ]
+  [ ! -e "${KUBESCAPE_SEEN}/charts/app/templates" ]
+  jq -e '.runs == []' "${BATS_TEST_TMPDIR}/out/k8s/k8s.sarif"
+}
+
+@test "without Helm a chart is not scanned" {
+  _spy
+  root="$(_chart)"
+  mkdir -p "${BATS_TEST_TMPDIR}/nohelm"
+  for t in bash env jq yq python3 find grep cp mkdir mktemp rm mv cat sed awk tr cut head sort tee dirname basename realpath readlink sha256sum wc chmod git xargs ls; do
+    at="$(command -v "${t}")"
+    ln -s "${at}" "${BATS_TEST_TMPDIR}/nohelm/${t}"
+  done
+  PATH="${BATS_TEST_TMPDIR}/bin:${BATS_TEST_TMPDIR}/nohelm" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 3 ]
+  [[ "${output}" == *"charts/app"*"no helm"* ]]
+}
+
+@test "findings of a rendered file name the template, at line 1, once for each control; a file the project lacks is dropped" {
+  _stub_kubescape 0
+  root="$(_chart)"
+  loc() { printf '{"ruleId":"%s","message":{"text":"m"},"fixes":[{}],"locations":[{"physicalLocation":{"artifactLocation":{"uri":"%s"},"region":{"startLine":9}}}]}' "$1" "$2"; }
+  printf '{"version":"2.1.0","runs":[{"results":[%s,%s,%s,%s]}]}' "$(loc C-1 charts/app/templates/cm.yaml)" \
+    "$(loc C-1 charts/app/templates/cm.yaml)" "$(loc C-1 charts/app/charts/dep/templates/x.yaml)" "$(loc C-2 deploy/plain.yaml)" >"${BATS_TEST_TMPDIR}/in.sarif"
+  KUBESCAPE_SARIF_FIXTURE="${BATS_TEST_TMPDIR}/in.sarif" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"dropped 1 result(s) in files the project does not have"* ]]
+  got="$(jq -r '.runs[0].results[] | [.ruleId, .locations[0].physicalLocation.artifactLocation.uri, .locations[0].physicalLocation.region.startLine, has("fixes")] | @csv' "${BATS_TEST_TMPDIR}/out/k8s/k8s.sarif" | sort)"
+  [ "${got}" = '"C-1","charts/app/templates/cm.yaml",1,false
+"C-2","deploy/plain.yaml",9,true' ]
+}

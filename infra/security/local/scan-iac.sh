@@ -436,21 +436,7 @@ if [ -n "${helm_bin}" ]; then
     _c="${charts[${_i}]}"
     refuse_chart_links "${REPO_ROOT}/${_c%/}"
     mkdir -p "${tmp}/render/${_i}"
-    # The chart's own scan values (ci/scan-iac.yaml), when it has them: a deploy renders by
-    # digest and the default values have none. A symbolic link is never followed.
-    _vals=()
-    _sv="${REPO_ROOT}/${_c%/}/ci/scan-iac.yaml"
-    if [[ -L "${_sv}" || -L "${_sv%/*}" ]]; then
-      warn "checkov: $(_cl "${_sv#"${REPO_ROOT}"/} is a symbolic link: not used to render ${_c%/}")"
-    elif [[ -f "${_sv}" ]]; then
-      _vals=(-f "${_sv}")
-      # The file can switch a template off for this scan only: the log names what it sets.
-      _set="$("${YQ_BIN}" -o=json 'explode(.)' "${_sv}" 2>/dev/null | jq -r '[paths((type | IN("object", "array") | not) or length == 0)
-        | map(select(type == "string")) | join(".")] | unique | join(", ")')" || _set=""
-      warn "checkov: $(_cl "${_c%/} is rendered with its ci/scan-iac.yaml, which sets: ${_set:-(its keys cannot be read)}")"
-    fi
-    # Nothing of the caller's environment (a token) is there for a chart to reach.
-    if env -i PATH="${PATH}" HOME="${tmp}/home" TMPDIR="${TMPDIR:-/tmp}" "${helm_bin}" template "${REPO_ROOT}/${_c%/}" --output-dir "${tmp}/render/${_i}" ${_vals[@]+"${_vals[@]}"} 2>&1 >/dev/null | clean_log >&2; then
+    if chart::render checkov "${REPO_ROOT}" "${_c}" "${tmp}/render/${_i}" "${tmp}/home"; then
       tpl_skips+=(--skip-path "${tpl_res[${_i}]}")
     else
       helm_state="render-failed"
