@@ -51,7 +51,7 @@ runs:
         # The scanner lists no npm package from a lockfile by default; a static frontend carries its pruned lockfile.
         PROJECT_ROOT="$work" SYFT_SELECT_CATALOGERS=+javascript-lock-cataloger \
           bash "$OWN/infra/security/run.sh" sbom-generate.sh -q -O "$RUNNER_TEMP/sbom-out"
-        out="$RUNNER_TEMP/sbom/$ID.image.sbom.cdx.json"
+        out="$RUNNER_TEMP/sbom/$ID.$SLUG.image.sbom.cdx.json"
         mv "$RUNNER_TEMP/sbom-out/sbom/img.image.sbom.cdx.json" "$out"
         # If syft stops reading that lockfile it only warns, and the SBOM would hold the Go modules alone: fail instead.
         if [[ "$ID" == frontend-astro ]]; then

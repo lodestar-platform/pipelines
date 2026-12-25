@@ -19,6 +19,7 @@ runs:
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         pattern: release-sbom-${{ inputs.id }}.*
+        merge-multiple: true
         path: ${{ runner.temp }}/sboms
     - name: Install the pinned scanner
       shell: bash
@@ -44,10 +45,11 @@ runs:
         mkdir -p "$RUNNER_TEMP/licences"
         cd "$RUNNER_TEMP" # grant reads a configuration of the folder it runs in
         code=0
-        for dir in "$RUNNER_TEMP/sboms/release-sbom-$ID".*; do
-          slug="${dir##*.}"
+        for sbom in "$RUNNER_TEMP/sboms/$ID".*.image.sbom.cdx.json; do
+          slug="${sbom##*/"$ID".}"
+          slug="${slug%.image.sbom.cdx.json}"
           bash "$OWN/scripts/ci/gate-run.sh" "$MODE" \
-            grant check "$dir/$ID.image.sbom.cdx.json" -c "$RUNNER_TEMP/grant.yaml" -o json >"$RUNNER_TEMP/licences/$slug.json" || code=$?
+            grant check "$sbom" -c "$RUNNER_TEMP/grant.yaml" -o json >"$RUNNER_TEMP/licences/$slug.json" || code=$?
         done
         exit "$code"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

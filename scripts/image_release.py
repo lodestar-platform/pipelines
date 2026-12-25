@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """What the image workflow decides and checks itself (reusable-build-sign-attest.yml).
 
-Usage: image_release.py COMMAND; every value comes from the environment, the answer goes to GITHUB_OUTPUT.
-  trigger      may this run release, and which identity signs? EVENT_NAME, REF, DEFAULT_BRANCH, WORKFLOW_REF
-               (job.workflow_ref), VISIBILITY, ATTESTATIONS_ENABLED, REPOSITORY
+Usage: image_release.py COMMAND; values come from the environment, answers go to GITHUB_OUTPUT.
+  trigger      may this run release, and which identity signs? EVENT_NAME, REF, DEFAULT_BRANCH,
+               WORKFLOW_REF (job.workflow_ref), VISIBILITY, ATTESTATIONS_ENABLED, REPOSITORY
   plan         the matrices and the gates' modes. PLAN (gate_planner.py), IMAGES and PLATFORMS
                (container_matrix.py), PREFIX
-  build-args   the build arguments of one matrix entry. ENTRY, SOURCE_URL, OWNER, REF_NAME, SHA, CREATED
+  build-args   the build arguments of one matrix entry. ENTRY, SOURCE_URL, OWNER, REF_NAME, SHA,
+               CREATED
   digest       print the one digest of the file DIGEST_FILE
-  evidence     the signed documents of one image, from its reports below IN_DIR. ID, COMMIT, PROFILE, MODES,
-               OUT_DIR
-  sign-inputs  check every digest and document before anything is signed. ID, REPOSITORY, PREFIX, COMMIT,
-               PROFILE, MODES, PLATFORMS, CANDIDATE, IN_DIR, OUT_DIR
+  evidence     the documents to sign of one image, from its reports below IN_DIR. ID, COMMIT,
+               PROFILE, MODES, FAIL_LEVEL, OUT_DIR
+  sign-inputs  check every digest and document before anything is signed. ID, REPOSITORY, PREFIX,
+               COMMIT, PROFILE, MODES, PLATFORMS, CANDIDATE, IN_DIR, OUT_DIR
   images       {"<id>": "<repository>@<digest>"} of all images. IMAGES, IN_DIR
 
 Exit codes: 0 done, 1 refused (one line says why), 2 misuse.
@@ -106,7 +107,9 @@ def image_prefix(repository: str) -> str:
 
 
 def check_repository(repository: object, prefix: str) -> str:
-    need(isinstance(repository, str) and repository.startswith(prefix), "an image outside " + prefix)
+    need(
+        isinstance(repository, str) and repository.startswith(prefix), "an image outside " + prefix
+    )
     fits(rf"{NAME}(/{NAME})*", repository.removeprefix(prefix), "an image name")
     return repository
 
@@ -304,7 +307,7 @@ def sign_inputs() -> None:
         arch = platform["platform"].split("/")[1]
         slug = f"linux-{arch}"
         outputs[f"{arch}_digest"] = digest_of(source / "platform" / f"{image}.{slug}")
-        path = source / "sbom" / f"{image}.{slug}" / f"{image}.image.sbom.cdx.json"
+        path = source / "sbom" / f"{image}.{slug}.image.sbom.cdx.json"
         document = read_file(path)
         need(document.get("bomFormat") == "CycloneDX", f"{path.name}: not a CycloneDX SBOM")
         documents.append(document)

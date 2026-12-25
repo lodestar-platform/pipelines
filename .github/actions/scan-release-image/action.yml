@@ -48,7 +48,7 @@ runs:
         code=0
         PROJECT_ROOT="$GITHUB_WORKSPACE" bash "$OWN/scripts/ci/gate-run.sh" "$MODE" \
           bash "$OWN/infra/security/run.sh" scan-vulnerabilities.sh -q -l "$FAIL_LEVEL" -s "$RUNNER_TEMP/sbom" -O "$RUNNER_TEMP/scan" || code=$?
-        report="$RUNNER_TEMP/scan/grype/$ID.image.vuln.grype.json"
+        report="$RUNNER_TEMP/scan/grype/$ID.$SLUG.image.vuln.grype.json"
         mkdir -p "$RUNNER_TEMP/vulnerability"
         [[ ! -s "$report" ]] || cp "$report" "$RUNNER_TEMP/vulnerability/$SLUG.json"
         exit "$code"

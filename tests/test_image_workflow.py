@@ -1,6 +1,7 @@
-"""reusable-build-sign-attest.yml: who may write, what signing waits for, and what its own steps decide.
+"""reusable-build-sign-attest.yml: who may write, what signing waits for, what its steps decide.
 
-`simulate` runs the workflow's jobs as GitHub would order and skip them, from the `needs` and `if` of the file.
+`simulate` runs the workflow's jobs as GitHub would order and skip them, from the file's `needs`
+and `if`.
 """
 
 import json
@@ -124,6 +125,24 @@ def test_the_permissions_of_every_job_are_exactly_these():
     assert WORKFLOW["permissions"] == {}
 
 
+def test_every_job_that_may_write_names_the_push_and_the_ref_itself():
+    for job in (j for j in JOBS if writes(j)):
+        condition = JOBS[job]["if"]
+        assert "github.event_name == 'push' && (github.ref == " in condition, job
+        assert "startsWith(github.ref, 'refs/tags/v'))" in condition, job
+
+
+def test_a_download_that_may_find_nothing_takes_a_pattern():
+    """A check that is off, or left no report, uploads no artifact; a download by name would fail."""
+    optional = ("release-evidence-", "release-vulnerability-", "release-licences-", "release-dast")
+    for name in used_actions():
+        for step in yaml.safe_load((ACTIONS / name / "action.yml").read_text())["runs"]["steps"]:
+            given = step.get("with", {})
+            found = given.get("name", "")
+            if "download-artifact@" in step.get("uses", ""):
+                assert not found.startswith(optional), (name, found)
+
+
 def test_the_only_secret_is_the_job_s_own_token():
     text = TEXT + "".join(p.read_text() for p in ACTIONS.glob("*/action.yml"))
     assert "secrets." not in TEXT
@@ -193,7 +212,7 @@ def test_latest_moves_only_after_verify_and_only_when_the_plan_says_publish():
     moving = [
         name
         for name in used_actions()
-        if "release-image.sh\" latest" in (ACTIONS / name / "action.yml").read_text()
+        if 'release-image.sh" latest' in (ACTIONS / name / "action.yml").read_text()
     ]
     assert moving == ["publish-latest"]
     assert [j for j in JOBS if "publish-latest" in str(JOBS[j])] == ["publish"]
@@ -330,7 +349,9 @@ def test_a_release_at_a_final_tag(tmp_path):
     }
 
 
-@pytest.mark.parametrize("ref", [MAIN, "refs/tags/v1.2.3-rc.1", "refs/tags/v1.2", "refs/tags/v01.2.3"])
+@pytest.mark.parametrize(
+    "ref", [MAIN, "refs/tags/v1.2.3-rc.1", "refs/tags/v1.2", "refs/tags/v01.2.3"]
+)
 def test_latest_is_not_for_main_or_a_pre_release(tmp_path, ref):
     done, out = trigger(tmp_path, REF=ref)
     assert done.returncode == 0 and out["publish"] == "false"
@@ -433,8 +454,7 @@ def tree(tmp_path: Path, image="backend", arches=("amd64",)) -> Path:
     (source / "platform").mkdir()
     for arch in arches:
         (source / "platform" / f"{image}.linux-{arch}").write_text(OTHER + "\n")
-        folder = source / "sbom" / f"{image}.linux-{arch}"
-        folder.mkdir(parents=True)
+        (source / "sbom").mkdir(exist_ok=True)
         sbom = {
             "bomFormat": "CycloneDX",
             "metadata": {"component": {"version": OTHER}},
@@ -443,7 +463,7 @@ def tree(tmp_path: Path, image="backend", arches=("amd64",)) -> Path:
                 {"type": "library", "name": arch, "version": "1"},
             ],
         }
-        (folder / f"{image}.image.sbom.cdx.json").write_text(json.dumps(sbom))
+        (source / "sbom" / f"{image}.linux-{arch}.image.sbom.cdx.json").write_text(json.dumps(sbom))
     for folder, kind in [
         ("evidence", "vulnerability-scan"),
         ("evidence", "licences"),
@@ -498,7 +518,7 @@ def test_the_sbom_of_two_platforms_names_each_component_once(tmp_path):
         ("index/backend", "sha256:12\n"),
         ("index/backend", DIGEST + "\n" + DIGEST + "\n"),
         ("platform/backend.linux-amd64", "latest\n"),
-        ("sbom/backend.linux-amd64/backend.image.sbom.cdx.json", '{"bomFormat": "SPDX"}'),
+        ("sbom/backend.linux-amd64.image.sbom.cdx.json", '{"bomFormat": "SPDX"}'),
         ("evidence/licences.json", "{"),
         ("evidence/licences.json", document("licences", result="failed")),
         ("evidence/licences.json", document("licences", commit="f" * 40)),
@@ -676,7 +696,7 @@ def run_step(tmp_path, action: str, title: str, stubs: dict, **env: str):
 
 @pytest.mark.parametrize(("mode", "status"), [("required", 1), ("advisory", 0)])
 def test_the_scan_keeps_its_json_and_blocks_by_the_mode(tmp_path, mode, status):
-    scan = 'mkdir -p "${@: -1}/grype"; echo "{}" >"${@: -1}/grype/backend.image.vuln.grype.json"'
+    scan = 'mkdir -p "${@: -1}/grype"; echo "{}" >"${@: -1}/grype/backend.linux-amd64.image.vuln.grype.json"'
     done, output, log = run_step(
         tmp_path,
         "scan-release-image",
@@ -695,7 +715,8 @@ def test_the_scan_keeps_its_json_and_blocks_by_the_mode(tmp_path, mode, status):
 
 @pytest.mark.parametrize(("mode", "status"), [("required", 1), ("advisory", 0)])
 def test_the_licences_keep_grant_s_json_and_block_by_the_mode(tmp_path, mode, status):
-    (tmp_path / "sboms/release-sbom-backend.linux-amd64").mkdir(parents=True)
+    (tmp_path / "sboms").mkdir()
+    (tmp_path / "sboms/backend.linux-amd64.image.sbom.cdx.json").write_text("{}")
     done, output, log = run_step(
         tmp_path,
         "check-image-licences",
@@ -734,7 +755,13 @@ def test_verify_asks_for_the_required_statements(tmp_path, modes, image, kinds):
         "SHA": SHA,
     }
     done = subprocess.run(
-        ["bash", "-eo", "pipefail", "-c", step_of("verify-release-image", "Verify the image")["run"]],
+        [
+            "bash",
+            "-eo",
+            "pipefail",
+            "-c",
+            step_of("verify-release-image", "Verify the image")["run"],
+        ],
         env={
             "PATH": os.environ["PATH"],
             "OWN": str(tmp_path / "own"),
