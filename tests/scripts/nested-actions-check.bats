@@ -764,3 +764,19 @@ step() {
   [ "${status}" -eq 1 ]
   [[ "${output}" == *"uses: ./../out: outside the project"* ]]
 }
+
+# `$/PATH` in another repository's file is that repository at the same commit: the shared workflows write their own
+# actions so.
+@test "a \$/ action of another repository is read there, and has to be on the allow-list" {
+  uses acme/wrap
+  fixture acme/wrap $'runs:\n  using: composite\n  steps:\n    - uses: $/.github/actions/own'
+  fixture acme/wrap/.github/actions/own $'runs:\n  using: composite\n  steps:\n    - uses: evil/inner@'"${SHA_B}"
+  fixture evil/inner 'runs: {using: node24, main: index.js}'
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"calls acme/wrap/.github/actions/own, which is not in the Actions allow-list"* ]]
+  [[ "${output}" == *"calls evil/inner"* ]]
+  printf '%s@*\n' acme/wrap/.github/actions/own evil/inner >>"${ALLOWED_ACTIONS_FILE}"
+  run "${SCRIPT}"
+  [ "${status}" -eq 0 ]
+}

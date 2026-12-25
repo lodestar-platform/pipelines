@@ -19,6 +19,7 @@
 # step-level `uses: ./path` there means the caller's checkout and is skipped. In the project's own files every
 # step-level `uses: ./PATH` is read and followed, wherever the folder is; one without an action.yml or action.yaml,
 # behind a link or outside the project is an error.
+# In another repository's file `$/PATH` is that repository at the same commit: read and judged like any other call.
 # docker:// is skipped; any other value
 # that is not OWNER/REPO[/PATH]@REF, or not a string, is an error naming the file. A file that yq cannot read, or
 # that holds several YAML documents, a link or a control character in a name under .github, or a fetch that fails after
@@ -355,6 +356,11 @@ for ((i = 0; i < ${#QUEUE[@]}; i++)); do
   fi
   while IFS= read -r value; do
     [[ -n "${value}" ]] || continue
+    # `$/PATH` there is that repository at the same commit.
+    if [[ "${value}" =~ ^\"\$/([^\"\\]+)\"$ ]]; then
+      IFS=/ read -r owner repo _ <<<"${cur_path}"
+      value="\"${owner}/${repo}/${BASH_REMATCH[1]}@${current##*@}\""
+    fi
     spec_of "${value}" "${chain}" || exit 1
     nested="${SPEC}"
     [[ -n "${nested}" ]] || continue
