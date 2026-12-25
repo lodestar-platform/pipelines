@@ -27,6 +27,11 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
       run: bash "$OWN/scripts/tools.sh" only shellcheck shfmt bats kyverno
+    - name: The shell lint's configuration switches nothing off
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: python3 "$OWN/scripts/config_guard.py" shellcheck
     - name: Shellcheck and shfmt
       shell: bash
       env:
@@ -37,6 +42,20 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
       run: bash "$OWN/scripts/ci/check-secrets.sh"
+    # Before any step that runs the project's code: that code could replace this repository's tools.
+    - name: Admission policy tests
+      if: inputs.policies == 'true'
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        POLICY_DIRECTORY: ${{ inputs.policy-directory }}
+      run: |
+        "$OWN/.tools/bin/kyverno" test "$POLICY_DIRECTORY" --require-tests | tee "$RUNNER_TEMP/kyverno.txt"
+        # --require-tests is met by a test file without a result.
+        if grep -q 'Test Summary: 0 tests passed and 0 tests failed' "$RUNNER_TEMP/kyverno.txt"; then
+          echo "::error::the policy tests of $POLICY_DIRECTORY hold no result: nothing was tested"
+          exit 1
+        fi
     # Restored everywhere, saved only from a push to main.
     - id: tools-cache
       name: Restore the project's tools
@@ -71,10 +90,3 @@ runs:
       run: |
         read -ra folders <<<"$BATS_DIRECTORIES"
         PATH="$OWN/.tools/bin:$PWD/.tools/bin:$PATH" bash "$OWN/scripts/ci/project-bats.sh" "${folders[@]}"
-    - name: Admission policy tests
-      if: inputs.policies == 'true'
-      shell: bash
-      env:
-        OWN: ${{ github.action_path }}/../../..
-        POLICY_DIRECTORY: ${{ inputs.policy-directory }}
-      run: '"$OWN/.tools/bin/kyverno" test "$POLICY_DIRECTORY" --require-tests'

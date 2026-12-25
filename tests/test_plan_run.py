@@ -10,6 +10,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "plan_run.py"
+sys.path.insert(0, str(ROOT / "scripts"))
+import parts  # noqa: E402
+
 FILTERS = "backend:\n  patterns: ['^src/']\ndocs:\n  patterns: ['^docs/']\n"
 BACKEND = ("lint", "unit-tests", "migration-lint", "integration-tests")
 OVERRIDE = """\
@@ -685,8 +688,8 @@ def test_a_backend_alone_keeps_api_compatibility(project, tmp_path):
 
 def test_the_base_s_openapi_file_is_the_one_of_the_base_s_caller(project, tmp_path):
     files = {**BACKEND_ONLY, CALLER: caller(**{"openapi-file": "openapi.json"})}
-    head = {CALLER: caller(**{"openapi-file": "new.json"}), "new.json": "1\n"}
-    plan, _ = pr(project, tmp_path, files, head, OPENAPI_FILE="new.json")
+    head = {CALLER: caller(**{"openapi-file": "new.json"})}
+    plan, _ = pr(project, tmp_path, {**files, "new.json": "1\n"}, head, OPENAPI_FILE="new.json")
     assert plan["openapi_base"] == "openapi.json" and plan["parts"]["backend"] == "run"
 
 
@@ -753,6 +756,7 @@ def test_without_a_name_in_the_filter_file_the_chart_is_checked(project, tmp_pat
         ("Makefile", "run"),
         ("scripts/x.sh", "run"),
         ("deploy/cloudflared/a.yaml", "run"),
+        ("infra/k8s/bootstrap/values.yaml", "run"),
     ],
 )
 def test_an_unchanged_chart_needs_filter_and_git(project, tmp_path, changed, state):
@@ -934,3 +938,66 @@ def test_a_bats_folder_outside_the_project_is_refused(project, tmp_path, value):
     commit(project, ALL)
     done = run(project, tmp_path, event="push", code=2, BATS_DIRECTORIES=value)
     assert "BATS_DIRECTORIES" in done.stderr
+
+
+def test_a_chart_setting_that_differs_from_the_base_s_runs_the_chart(project, tmp_path):
+    """git sees no change of the chart's paths here: only the setting says so."""
+    files = {**CHARTED, ".github/changes.yml": FOUR + "chart:\n  patterns: ['^none/']\n"}
+    files[CALLER] = caller()
+    files["other/Chart.yaml"] = "1\n"
+    files["project.yaml"] = "name: x\nmanifest_folders: [charts/app, other]\n"
+    plan, _ = pr(project, tmp_path, files, {"README": "x\n"}, CHART_DIRECTORY="other")
+    assert plan["parts"]["chart"] == "run"
+
+
+BACKEND_LOOK = ("src", "pyproject.toml", "uv.lock", "alembic.ini", "alembic", "tests")
+# Written out: a row taken from the table would go when the table's entry goes.
+ALSO = {
+    "chart": (
+        "project.yaml",
+        "Makefile",
+        "scripts",
+        "deploy",
+        "infra",
+        ".github",
+        "tools",
+        "mise.toml",
+        "mise.lock",
+    ),
+    "images": (
+        *BACKEND_LOOK,
+        "README.md",
+        "LICENSE",
+        "VERSION",
+        ".dockerignore",
+        ".hadolint.yaml",
+        ".hadolint.yml",
+        ".github",
+        "scripts",
+        "tools",
+        "mise.toml",
+        "mise.lock",
+    ),
+}
+FOLDERS_OF_ALSO = ("src", "alembic", "tests", "scripts", "deploy", "infra", ".github", "tools")
+
+
+def test_the_table_of_what_unchanged_also_needs():
+    assert parts.ALSO_UNCHANGED == ALSO
+
+
+@pytest.mark.parametrize(("part", "name"), [(p, n) for p, names in ALSO.items() for n in names])
+def test_each_of_these_paths_runs_its_part(project, tmp_path, part, name):
+    narrow = FOUR + f"{part}:\n  patterns: ['^none/']\n"
+    files = {**(CHARTED if part == "chart" else IMAGED), ".github/changes.yml": narrow}
+    changed = f"{name}/zz" if name in FOLDERS_OF_ALSO else name
+    text = "name: y\n" if name == "project.yaml" else "2\n"
+    plan, _ = pr(project, tmp_path, files, {changed: text})
+    assert plan["parts"][part] == "run"
+
+
+@pytest.mark.parametrize("manifest", ["images: [\n", "images: 1\n", "- a\n"])
+def test_an_unreadable_manifest_leaves_no_image_unchanged(project, tmp_path, manifest):
+    files = {**IMAGED, MANIFEST: manifest, ".github/changes.yml": NARROW_IMAGES}
+    plan, _ = pr(project, tmp_path, files, {"README": "x\n"})
+    assert plan["parts"]["images"] == "run"

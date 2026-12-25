@@ -18,7 +18,7 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `.github/actions/` | `setup-python` and `setup-node`, the setup steps of a project (below) |
 | `policy/` | the gates, the three profiles and the schema of the override file |
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
-| `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/part_settings.py`, `scripts/unbuilt_dockerfiles.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
+| `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/part_settings.py`, `scripts/config_guard.py`, `scripts/unbuilt_dockerfiles.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
 | `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
 | `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell` | their steps, so that scripts and pins come from the called commit |

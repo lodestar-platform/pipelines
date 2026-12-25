@@ -93,7 +93,7 @@ jobs:
   images:
     name: Image checks (${{ matrix.id }})
     needs: [settings, plan]
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && needs.plan.outputs.matrix != ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     continue-on-error: ${{ !inputs.required }}

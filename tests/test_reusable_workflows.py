@@ -660,13 +660,14 @@ def test_the_chart_gate_runs_today_s_checks_in_today_s_order():
         'scripts/tools.sh" only helm kubeconform promtool yq ct helm-unittest',
         'scripts/tools.sh" k8s-openapi',
         "scripts/ci/release-name.sh",
-        "ct lint --config .github/ct.yaml --charts",
-        "make ci-chart-tests",
+        'scripts/config_guard.py" ct',
         "scripts/ci/chart-values.sh",
         'scripts/ci/kube_schemas.py" crds fetch',
         'scripts/ci/kube_schemas.py" crds check',
-        "scripts/ci/kubeconform.sh",
         "scripts/ci/rules-test.sh",
+        "ct lint --config .github/ct.yaml --charts",
+        "scripts/ci/kubeconform.sh",
+        "make ci-chart-tests",
     ]
     places = [text.index(command) for command in wanted]
     assert places == sorted(places)
@@ -696,7 +697,11 @@ CONTAINERS = "reusable-container-hardening.yml"
 def test_every_dockerfile_is_linted_and_images_are_built_on_pull_requests_only():
     jobs = load(CONTAINERS)["jobs"]
     assert "if" not in jobs["hadolint"]
-    assert jobs["plan"]["if"] == jobs["images"]["if"] == "github.event_name == 'pull_request'"
+    assert jobs["plan"]["if"] == "github.event_name == 'pull_request'"
+    # A plan that failed while advisory leaves no matrix: fromJSON of it would fail the run.
+    assert jobs["images"]["if"] == (
+        "github.event_name == 'pull_request' && needs.plan.outputs.matrix != ''"
+    )
     assert jobs["images"]["needs"] == ["settings", "plan"]
     assert jobs["images"]["strategy"] == {
         "fail-fast": False,
@@ -746,9 +751,9 @@ def test_the_shell_gate_runs_today_s_checks_in_today_s_order():
         'scripts/tools.sh" only shellcheck shfmt bats kyverno',
         "scripts/ci/shell-lint.sh",
         "scripts/ci/check-secrets.sh",
+        'kyverno" test',
         "scripts/tools.sh install",
         "scripts/ci/project-bats.sh",
-        'kyverno" test',
     ]
     places = [text.index(command) for command in wanted]
     assert places == sorted(places)
@@ -770,3 +775,92 @@ def test_the_project_s_tools_cache_is_saved_only_from_a_push_to_main():
 @pytest.mark.parametrize("name", ["check-shell"])
 def test_the_shell_action_runs_the_scripts_of_its_own_commit(name):
     test_an_action_runs_the_script_of_its_own_commit(name, "scripts/ci/shell-lint.sh")
+
+
+PROJECT_CODE = re.compile(
+    r"\bmake [a-z]|\bpnpm (install|run|exec|test|build)\b|\buv (sync|run)\b"
+    r"|(^|\s)(bash )?scripts/tools\.sh|project-bats\.sh|kubeconform\.sh",
+    re.M,
+)
+# What may follow project code, each with the reason in docs/gates.md.
+AFTER_PROJECT_CODE = {
+    ("setup-node", "Check the pnpm version"),  # it judges what the project's script installed
+    ("check-shell", "The project's bats files"),  # the project's own tests
+}
+
+
+def runs_project_code(step: dict) -> bool:
+    uses = step.get("uses", "")
+    if uses.startswith("$/.github/actions/"):
+        return any(runs_project_code(s) for s in action(uses.rsplit("/", 1)[1]))
+    return bool(PROJECT_CODE.search(step.get("run", "")))
+
+
+def shared_check(step: dict) -> bool:
+    """A step that runs a script or a tool of this repository to judge or set up something."""
+    run = re.sub(r'\b(PATH|HELM_PLUGINS)="[^"]*"', "", step.get("run", ""))
+    return "$OWN" in run or "$CHECK" in run or "ct lint" in run
+
+
+@pytest.mark.parametrize("name", sorted(p.name for p in ACTIONS.iterdir()))
+def test_no_shared_script_follows_project_code(name):
+    ran = False
+    for step in action(name):
+        if ran and shared_check(step):
+            assert (name, step.get("name")) in AFTER_PROJECT_CODE, step.get("name")
+        ran = ran or runs_project_code(step)
+
+
+def test_the_rule_about_project_code_sees_it():
+    assert runs_project_code({"uses": "$/.github/actions/setup-python"})
+    assert runs_project_code({"run": 'PATH="$OWN/.tools/bin" make ci-chart-tests'})
+    assert shared_check({"run": 'bash "$OWN/scripts/ci/x.sh"'})
+    assert not shared_check({"run": 'PATH="$OWN/.tools/bin:$PATH" make x'})
+
+
+def step_of(name: str, title: str) -> str:
+    (step,) = [s for s in action(name) if s.get("name") == title]
+    return step["run"]
+
+
+@pytest.mark.parametrize(("passed", "code"), [(0, 1), (2, 0)])
+def test_policy_tests_that_test_nothing_fail(tmp_path, passed, code):
+    fake = tmp_path / ".tools" / "bin" / "kyverno"
+    fake.parent.mkdir(parents=True)
+    fake.write_text(f"#!/bin/sh\necho 'Test Summary: {passed} tests passed and 0 tests failed'\n")
+    fake.chmod(0o755)
+    done = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step_of("check-shell", "Admission policy tests")],
+        env={
+            "OWN": str(tmp_path),
+            "POLICY_DIRECTORY": "p",
+            "RUNNER_TEMP": str(tmp_path),
+            "PATH": "/usr/bin:/bin",
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == code, done.stdout + done.stderr
+
+
+def test_ct_is_told_to_validate_on_the_command_line():
+    run = "\n".join(commands("check-chart"))
+    for flag in (
+        "--validate-chart-schema=true",
+        "--validate-yaml=true",
+        "--exclude-deprecated=false",
+    ):
+        assert flag in run
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "check"),
+    [
+        ("lint-dockerfiles", "hadolint", "scripts/ci/hadolint.sh"),
+        ("check-shell", "shellcheck", "scripts/ci/shell-lint.sh"),
+        ("check-chart", "ct", "ct lint"),
+    ],
+)
+def test_a_configuration_is_looked_at_before_its_check(name, kind, check):
+    text = "\n".join(commands(name))
+    assert text.index(f'config_guard.py" {kind}') < text.index(check)
