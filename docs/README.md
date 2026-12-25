@@ -192,7 +192,8 @@ jobs:
 ```
 
 Name a final release tag: it is part of the identity that signs, and admission accepts only final tags. A full commit id
-is for a trial: its images are candidates, and `latest` does not move. Anything else is refused before a push.
+is for a trial: its images are candidates, which get neither the release tag nor `latest`, only the tag of their run.
+Anything else is refused before a push.
 
 The project needs:
 

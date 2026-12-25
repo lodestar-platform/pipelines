@@ -64,7 +64,9 @@ def holds(expression: str, values: dict) -> bool:
     return eval(text, {"MAIN": MAIN, "REF": values["ref"]})  # noqa: S307 (the file's own text)
 
 
-def simulate(event="push", ref=MAIN, fail=(), cancel=(), modes=None, publish="true") -> dict:
+def simulate(
+    event="push", ref=MAIN, fail=(), cancel=(), modes=None, publish="true", candidate="false"
+):
     modes = {**ON_MODES, **(modes or {})}
     results: dict[str, str] = {}
     while len(results) < len(JOBS):
@@ -72,6 +74,7 @@ def simulate(event="push", ref=MAIN, fail=(), cancel=(), modes=None, publish="tr
             if job in results or not set(needs_of(job)) <= set(results):
                 continue
             values = {"ref": ref, "github.event_name": event, "needs.plan.outputs.publish": publish}
+            values["needs.plan.outputs.candidate"] = candidate
             values |= {f"needs.plan.outputs.{gate}": mode for gate, mode in modes.items()}
             values |= {f"needs.{n}.result": results[n] for n in needs_of(job)}
             expression = str(JOBS[job].get("if", "True"))
@@ -257,6 +260,34 @@ def test_a_job_that_always_has_to_run_may_never_be_skipped(job):
 
 def test_the_sbom_is_made_whatever_the_gate_says():
     assert "if" not in JOBS["sbom"]
+
+
+def test_a_candidate_is_signed_and_verified_and_gets_no_release_tag():
+    results = simulate(publish="false", candidate="true")
+    assert results.pop("publish") == "skipped"
+    assert set(results.values()) == {"success"}
+
+
+@pytest.mark.parametrize(
+    ("verify", "publish", "candidate", "listed"),
+    [
+        ("success", "success", "false", True),
+        ("success", "skipped", "true", True),
+        ("success", "skipped", "false", False),
+        ("success", "failure", "false", False),
+        ("success", "failure", "true", False),
+        ("failure", "skipped", "true", False),
+    ],
+)
+def test_the_images_are_listed_only_when_verified_and_tagged(verify, publish, candidate, listed):
+    step = next(s for s in JOBS["report"]["steps"] if s.get("id") == "images")
+    values = {
+        "ref": MAIN,
+        "needs.verify.result": verify,
+        "needs.publish.result": publish,
+        "needs.plan.outputs.candidate": candidate,
+    }
+    assert holds(step["if"], values) is listed
 
 
 def test_tags_are_set_only_after_verify():
