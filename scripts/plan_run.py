@@ -353,6 +353,8 @@ def part_states(
     dockerfiles = sorted({name for found in files for name in found if dockerfile(name)})
     paths["images"] = [project_parts.IMAGE_MANIFEST, *dockerfiles]
     there["images"] = [any(entry(c, name) for name in paths["images"]) for c in commits]
+    paths["kind"], there["kind"] = paths["chart"], there["chart"]
+    paths["live"], there["live"] = paths["images"], there["images"]
     paths["shell"] = sorted({n for found in files for n in found if n.endswith((".sh", ".bats"))})
     there["shell"] = [any(n.endswith((".sh", ".bats")) for n in found) for found in files]
     markdown = [any(name.endswith(".md") for name in found) for found in files]
@@ -363,7 +365,7 @@ def part_states(
 
     def state(part: str) -> str:
         head, base = there[part][0], any(there[part][1:])
-        setting = "docs" if part == "site" else part
+        setting = {"site": "docs", "kind": "chart"}.get(part, part)
         if setting in changed or (part == "backend" and openapi[0] != openapi[1]):
             return "run"
         if not head and not base:
@@ -379,8 +381,9 @@ def part_states(
         look = backend if part == "backend" else list(paths[part])
         look += project_parts.DOCS_PATHS if part == "docs" else []
         look += project_parts.ALSO_UNCHANGED.get(part, [])
-        if part == "images":
-            look = [f":(literal){name}" for name in paths[part]]
+        if part in ("images", "kind", "live"):
+            look = [f":(literal){name}" for name in paths["images"]]
+            look += paths["kind"] if part == "kind" else []
             look += [*project_parts.ALSO_UNCHANGED[part], own["frontend"], own["frontend-astro"]]
             look += [one for c in commits for one in contexts(c)]
         return "unchanged" if untouched(bases[0], look) else "run"

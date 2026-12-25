@@ -56,6 +56,10 @@ BASE = {
 }
 
 
+# The kind gate is there only with a chart.
+WITH_CHART = {**BASE, "charts/app/Chart.yaml": "1\n"}
+
+
 @pytest.fixture
 def project(tmp_path):
     repo = tmp_path / "repo"
@@ -174,7 +178,7 @@ def test_no_database_needs_no_alembic_on_both_sides(project, tmp_path, base, hea
 
 
 def test_a_pull_request_cannot_lower_its_profile(project, tmp_path):
-    files = {**BASE, "project.yaml": "profile: production\n"}
+    files = {**WITH_CHART, "project.yaml": "profile: production\n"}
     plan, _ = pr(project, tmp_path, files, {"project.yaml": "profile: lite\n"})
     assert plan["profile"] == "production"
     assert plan["gates"]["kind"]["mode"] == "required"
@@ -243,7 +247,7 @@ def test_a_missing_base_commit_is_fetched_by_sha(project, tmp_path):
 
 @pytest.mark.parametrize("weak", ["profile: lite\n", None])
 def test_a_pull_request_to_another_branch_meets_the_default_branchs_bar(project, tmp_path, weak):
-    origin_main(project, commit(project, {**BASE, "project.yaml": "profile: production\n"}))
+    origin_main(project, commit(project, {**WITH_CHART, "project.yaml": "profile: production\n"}))
     base = commit(project, {"project.yaml": weak})
     commit(project, {"project.yaml": "profile: lite\n", "src/a.py": "2\n"})
     plan, _ = run(project, tmp_path, base=base, ref="release")
@@ -253,7 +257,7 @@ def test_a_pull_request_to_another_branch_meets_the_default_branchs_bar(project,
 
 
 def test_a_pull_request_to_a_stricter_branch_meets_that_bar_too(project, tmp_path):
-    origin_main(project, commit(project, {**BASE, "project.yaml": "profile: lite\n"}))
+    origin_main(project, commit(project, {**WITH_CHART, "project.yaml": "profile: lite\n"}))
     base = commit(project, {"project.yaml": "profile: production\n"})
     commit(project, {"project.yaml": "profile: lite\n"})
     plan, _ = run(project, tmp_path, base=base, ref="release")
@@ -308,7 +312,7 @@ ALL = {
 }
 PARTS = ("backend", "frontend", "frontend-astro", "docs")
 # The parts that ALL does not have.
-NONE = {"chart": "absent", "images": "absent", "shell": "absent", "policies": "absent"}
+NONE = dict.fromkeys(("chart", "kind", "images", "live", "shell", "policies"), "absent")
 
 
 def reasons(plan, *gates):
@@ -982,6 +986,11 @@ ALSO = {
 FOLDERS_OF_ALSO = ("src", "alembic", "tests", "scripts", "deploy", "infra", ".github", "tools")
 
 
+# The cluster tests and the live suite read what the images are built from, and more.
+RUN_LOOK = (*ALSO["images"], "project.yaml", "Makefile", "deploy", "infra")
+ALSO["kind"] = ALSO["live"] = RUN_LOOK
+
+
 def test_the_table_of_what_unchanged_also_needs():
     assert parts.ALSO_UNCHANGED == ALSO
 
@@ -989,7 +998,10 @@ def test_the_table_of_what_unchanged_also_needs():
 @pytest.mark.parametrize(("part", "name"), [(p, n) for p, names in ALSO.items() for n in names])
 def test_each_of_these_paths_runs_its_part(project, tmp_path, part, name):
     narrow = FOUR + f"{part}:\n  patterns: ['^none/']\n"
-    files = {**(CHARTED if part == "chart" else IMAGED), ".github/changes.yml": narrow}
+    files = {
+        **(CHARTED if part == "chart" else {**IMAGED, **CHARTED}),
+        ".github/changes.yml": narrow,
+    }
     changed = f"{name}/zz" if name in FOLDERS_OF_ALSO else name
     text = "name: y\n" if name == "project.yaml" else "2\n"
     plan, _ = pr(project, tmp_path, files, {changed: text})
@@ -1001,3 +1013,67 @@ def test_an_unreadable_manifest_leaves_no_image_unchanged(project, tmp_path, man
     files = {**IMAGED, MANIFEST: manifest, ".github/changes.yml": NARROW_IMAGES}
     plan, _ = pr(project, tmp_path, files, {"README": "x\n"})
     assert plan["parts"]["images"] == "run"
+
+
+RUN_PARTS = FOUR + "chart:\n  patterns: ['^charts/']\nkind:\n  patterns: ['^charts/']\n"
+RUN_PARTS += "live:\n  patterns: ['^nothing/']\n"
+CLUSTERED = {**CHARTED, **IMAGED, ".github/changes.yml": RUN_PARTS}
+
+
+def test_the_cluster_tests_and_the_live_suite_are_parts(project, tmp_path):
+    commit(project, CLUSTERED)
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["kind"] == plan["parts"]["live"] == "run"
+
+
+def test_without_a_chart_or_images_they_do_not_apply(project, tmp_path):
+    commit(project, ALL)
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["kind"] == plan["parts"]["live"] == "absent"
+    assert reasons(plan, "kind", "live-suite") == {"kind": "no-chart", "live-suite": "no-images"}
+
+
+@pytest.mark.parametrize(
+    ("changed", "kind", "live"),
+    [
+        ("notes.txt", "unchanged", "unchanged"),
+        # What the images are built from reaches the cluster, whatever the filter says of the chart.
+        ("src/a.py", "run", "run"),
+        ("frontend-nextjs/a", "run", "run"),
+        ("svc/x", "run", "run"),
+        ("charts/app/values.yaml", "run", "unchanged"),
+    ],
+)
+def test_they_are_unchanged_only_when_git_shows_nothing_they_read(
+    project, tmp_path, changed, kind, live
+):
+    plan, _ = pr(project, tmp_path, CLUSTERED, {changed: "2\n"})
+    assert (plan["parts"]["kind"], plan["parts"]["live"]) == (kind, live)
+    off = "paths-unchanged" if kind == "unchanged" else ""
+    assert reasons(plan, "kind") == {"kind": off}
+
+
+def test_a_filter_without_their_names_keeps_them_running(project, tmp_path):
+    files = {**CLUSTERED, ".github/changes.yml": FOUR}
+    plan, _ = pr(project, tmp_path, files, {"notes.txt": "2\n"})
+    assert plan["parts"]["kind"] == plan["parts"]["live"] == "run"
+
+
+def test_another_chart_setting_runs_the_cluster_tests(project, tmp_path):
+    files = {**CLUSTERED, "other/Chart.yaml": "1\n", "project.yaml": "name: y\n"}
+    files["project.yaml"] = "name: y\nmanifest_folders: [charts]\n"
+    plan, _ = pr(project, tmp_path, files, {"notes.txt": "2\n"}, CHART_DIRECTORY="other")
+    assert plan["parts"]["kind"] == "run"
+
+
+def test_a_removed_chart_takes_the_cluster_tests_with_it(project, tmp_path):
+    gone = {"charts/app/Chart.yaml": None, "charts/app/values.yaml": None}
+    plan, _ = pr(project, tmp_path, CLUSTERED, gone)
+    assert plan["parts"]["kind"] == "removed"
+    assert reasons(plan, "kind") == {"kind": "no-chart"}
+
+
+def test_the_project_file_may_list_the_suites(project, tmp_path):
+    files = {**BASE, "project.yaml": "name: x\nkind_suites: []\nlive_suites: []\n"}
+    commit(project, files)
+    run(project, tmp_path, event="push")
