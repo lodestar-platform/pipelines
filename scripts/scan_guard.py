@@ -11,7 +11,8 @@ Usage: scan_guard.py KIND [ARG...], in the project's checkout with its whole his
   iac OUT           the same, the values of the IaC render (ci/scan-iac.yaml), and on a pull
                     request the base's tree in OUT/base, for a second scan
   skips HEAD BASE   refuse a check that Checkov skipped in HEAD's records and not in BASE's
-  verdict NAME REPORT CODE   end with a scanner script's verdict: green needs exit 0 and GREEN
+  verdict NAME REPORT CODE   end with a scanner script's verdict: green needs exit 0 and GREEN; for
+                    a scan of REPORTED also findings of a scan that finished
 
 On a pull request every setting is read from the base: from the base commit towards the default
 branch, else from the default branch. A comment that skips a check is refused when the base does
@@ -48,6 +49,10 @@ IAC_FILES = [f":(glob,icase)**/*.{end}" for end in "tf tofu yaml yml json templa
 CALLED = re.compile(r"\./\.github/workflows/[^/]+\.ya?ml")
 LOCKS = ("uv.lock", "poetry.lock", "pyproject.toml", "package.json", "pnpm-lock.yaml")
 LOCKS += ("package-lock.json", "yarn.lock", "go.mod", "Cargo.lock")
+
+
+# Scans whose findings are only reported: ZAP says nothing about what is new.
+REPORTED = ("dast",)
 
 
 class Refused(Exception):
@@ -370,6 +375,11 @@ def verdict(args: list[str]) -> int:
         status = str(json.loads(report.read_text(encoding="utf-8"))["status"])
     except (OSError, ValueError, KeyError, TypeError):
         status = "no report"
+    if name in REPORTED and status == "RED" and code in (0, 1):
+        line = "findings, which are only reported; the artifact holds them"
+        print(f"::warning title={shown(name)}::{line}")
+        summary(f"{shown(name)}: `RED`: {line}")
+        return 0
     if code == 0 and status != "GREEN":
         code = 3
     meaning = {0: "scanned, nothing found", 1: "findings or a tool error", 127: "no scanner"}

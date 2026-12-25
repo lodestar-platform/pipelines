@@ -180,6 +180,7 @@ reasons for each gate (`not_applicable`); any other pair is refused. `paths-unch
 | `no-images` | `signed-images`, `container-hardening`, `live-suite`, `sbom`, `vulnerability`, `licences`, `dast` |
 | `no-docs` | `docs` |
 | `no-iac` | `iac-scan` |
+| `tag` | `scorecard` |
 | `paths-unchanged` | `lint`, `unit-tests`, `container-hardening`, `shell-policy-tests`, `migration-lint`, `api-compatibility`, `accessibility`, `lighthouse`, `integration-tests`, `chart`, `kind`, `live-suite`, `iac-scan`, `dast`, `docs` |
 
 `gate_planner.py summary` turns the plan on stdin into Markdown for the run's summary. Text from the project is
@@ -288,13 +289,15 @@ first entry) runs it after its own targets; no setting of the project chooses th
 `make ci-kind-dast`, which makes the app reachable and runs this repository's scan
 ([README.md](README.md#the-cluster-tests-and-the-live-suite)). ZAP and its image are this repository's.
 
+- **Findings are only reported, in every profile and whatever their risk**, as in the template today, which has no alert
+  that blocks and no list of accepted ones. `required` means that the scan must finish.
 - The step never fails the cluster job. Its report goes to the job "ZAP verdict", on a machine that ran nothing of the
-  project. Green needs status `GREEN` and exit 0. Findings, a target that is missing, fails or never starts the scan, an
-  app that does not answer, and no report at all (also because the suites before it failed) are red.
+  project. Status `GREEN` with exit 0 is green, and `RED`, a finished scan with findings, is green with a warning. A tool
+  error, a target that is missing or never starts the scan, an app that does not answer, and no report at all (also because
+  the suites before it failed) are red.
 - **The scan is only as honest as the project's code:** it runs behind the deploy and the suites, which hold the machine
   and could replace the scanner or its report, and the target names the address. An address that is not this machine's is
   refused, and the report names the one that was scanned.
-- Every ZAP alert counts, whatever its risk: there is no list of accepted alerts. Only an override relaxes the gate.
 - Without a chart there is no cluster and so no scan (`no-chart`).
 - Its findings are an artifact (`dast`), not in code scanning.
 
@@ -378,7 +381,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `infra/security/config.yaml` (exceptions of Checkov and OSV) | the base's, printed |
 | `infra/security/grant.yaml`, `.github/dependency-review-exceptions.txt` | the base's, printed |
 | `osv-scanner.toml` | refused |
-| `.github/codeql/` | not read, and named: the queries and paths are this repository's |
+| `.github/codeql/` and every `codeql-database.yml` | removed from the checkout before CodeQL starts, on every event, and named: the queries, models and paths are this repository's |
 | comments that suppress a CodeQL alert (`codeql[...]`, `lgtm`) | no effect on the verdict: a result marked as suppressed counts like any other |
 | pip and uv configuration (`pip.conf`, `uv.toml`, `UV_*`, `PIP_*`) | not used: every uv call of ours has `--no-config`, `tools.sh` and `locks-check.sh` run uv outside the project and drop the variables; pip-audit reads uv's export alone |
 | environment markers in `uv.lock` | taken off before pip-audit: every `name==version` of the export must be in a report |
@@ -420,7 +423,7 @@ What these scans do not see:
   dismissed ones, not the fixed ones.
 - A finding is old when that analysis holds the same rule with the same fingerprint (`primaryLocationLineHash`, made of
   the text of the lines). So a finding that moved, or whose file was renamed, is old. Each one is counted: a second copy
-  of a known finding is new.
+  of a known finding is new. A known finding that is now in another file is a warning that names both.
 - A finding without a fingerprint is new.
 - **When there is nothing to compare with** (no analysis yet, no right, GitHub does not answer) every high or critical
   finding is new, and the summary says so with the reason. Without such a finding the run is green.
@@ -438,30 +441,43 @@ What that means:
 alert on the pull request changes nothing: accepted findings come from the default branch.
 
 **A scan that did not finish is red** in every profile: no result file or two, one that is not CodeQL's, that names no
-rule, that does not say the scan ended well or that holds an error of the scan (a file that could not be read), and a
+rule or no file that it read, that does not say the scan ended well or that holds an error of the whole scan, and a
 project without a file of either language. A language whose last file the pull request removes is named with a warning.
 Files of the other languages that CodeQL knows are named as not scanned.
+
+**Every tracked file of the language must have been read.** The result lists the files that CodeQL read, and its warnings
+and errors about single files. A file that is not on the list (also because a `tsconfig.json` names its folder as output),
+or that has such a note (it does not parse), is **red when the pull request changes it**, compared with its base as in
+[Parts](#parts). Otherwise, and on the default branch, it is a warning that names it. Left out are only the files that
+CodeQL leaves out in every project, for JavaScript and TypeScript: `node_modules/`, `*.min.js` and `*-min.js`. The summary
+names them.
 
 The upload runs after a red verdict too. When it fails, the gate fails. A pull request from a fork uploads nothing (it has
 no right to write), and the summary says so; the verdict is the same. A private repository needs GitHub's paid code
 security: without it the scan or the upload fails, and so does the gate. No variable switches it off.
 
-What it does not see: what CodeQL leaves out by itself (such as `node_modules` and minified files), and languages other
-than the two.
+Limits:
+
+- The files that CodeQL always leaves out, and languages other than the two, are not scanned.
+- Whoever may push a branch to the repository can upload a forged analysis for the default branch, just as they can
+  replace the workflow that calls this one. The gate is for changes that are reviewed, not against those who may write.
+- A private repository may need `actions: read` for the upload. The jobs do not ask for it.
 
 ### Scorecard
 
-It runs on the default branch only (pushes, the schedule and manual runs), **never on a pull request**: several checks
+It runs on the default branch only (pushes, the schedule and manual runs), **never on a pull request or a tag**: several checks
 read the default branch and its settings, and a pull request would be judged by what is already merged. So it cannot stop a merge: it turns the
 default branch's run red afterwards. A new advisory for a dependency (`Vulnerabilities`) can do that without any change.
 
 `scripts/scorecard.py` reads the JSON result. In `production` the total must be at least 6.0 and each of the four checks
 exactly 10. Such a check without a result (Scorecard writes -1) or that is missing is not a 10 and fails. Another check without
 a result does not block, but Scorecard leaves it out of the total, so the summary names it. No result, or one that
-cannot be read, is red in every profile. In the other profiles the numbers are only reported.
+cannot be read, is red in every profile. So is an `osv-scanner.toml` in the project: it could leave ids out of
+`Vulnerabilities`. In the other profiles the numbers are only reported.
 
 The result is an artifact. It is not published to the Scorecard API and not uploaded to code scanning, so the job needs
-no right to write. On a tag the action may refuse to run; the gate is then red.
+no right to write. On a tag the plan has the gate off, with the reason
+`tag`: it judges the default branch, not the tag's commit.
 
 ## Modes inside a called workflow
 

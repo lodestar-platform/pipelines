@@ -4,18 +4,23 @@
 Usage:
   sast.py languages    in the project's checkout with its whole history; writes `languages`, a JSON
                        list, to GITHUB_OUTPUT. A project with none of LANGUAGES is refused
+  sast.py clear        in the checkout, before CodeQL starts: removes the project's CodeQL settings
   sast.py judge LANGUAGE FOLDER LEVEL OUT
-                       the verdict on the one SARIF file in FOLDER, which is copied to OUT when it
-                       is that of a finished scan. LEVEL is `high` (a new finding from high on
-                       blocks) or `none` (every finding is only reported)
+                       in the checkout with its whole history: the verdict on the one SARIF
+                       file in FOLDER, copied to OUT when it is that of a finished scan.
+                       LEVEL is `high` (a new finding from high on blocks) or `none` (every
+                       finding is only reported)
 
 A finding is new when the newest CodeQL analysis of the default branch for this language, made for
 another commit than this one, does not hold the same rule and fingerprint as many times. That
 analysis holds every open and every dismissed alert, and no fixed one. When it cannot be read,
 every finding counts as new. A comment in the code (`suppressions`) changes nothing.
 
-Environment: `languages`: as scan_guard.py. `judge`: GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_SHA,
-GITHUB_TOKEN (security-events: read), DEFAULT_BRANCH. Both: GITHUB_STEP_SUMMARY.
+A file of the language that CodeQL did not read, or not in full, is red when the pull request
+changes it, else a warning. A result that does not list the files it read is red.
+
+Environment: `languages` and `judge`: as scan_guard.py. `judge` also: GITHUB_API_URL,
+GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_TOKEN (security-events: read). All: GITHUB_STEP_SUMMARY.
 Exit codes: 0 done; 1 a new finding that blocks; 2 misuse, or a scan that did not finish.
 """
 
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -32,7 +38,7 @@ import urllib.request
 from collections import Counter
 from pathlib import Path
 
-from scan_guard import Refused, files, output, removed, shown, summary, trusted
+from scan_guard import Refused, files, git, output, pull_request, removed, shown, summary, trusted
 
 LANGUAGES = {
     "python": (".py",),
@@ -40,7 +46,13 @@ LANGUAGES = {
 }
 # Languages that CodeQL knows and this gate does not scan: they are named.
 OTHERS = tuple(".c .cc .cpp .cs .go .java .kt .rb .rs .swift".split())
-CONFIG_FOLDER = ".github/codeql/"
+CONFIG_FOLDER = ".github/codeql"
+CONFIG_NAME = "codeql-database.yml"
+# How the ids of CodeQL's notes about single files end.
+READ = "/successfully-extracted-files"
+UNREAD = ("/extraction-warnings", "/extraction-errors")
+# What CodeQL leaves out in every project; also in docs/gates.md.
+LEFT_OUT = {"javascript-typescript": re.compile(r"(^|/)node_modules/|[.-]min\.js$")}
 LEVELS = ("high", "none")
 HIGH = 7.0
 LISTED = 50
@@ -58,12 +70,23 @@ def languages() -> None:
     for end in OTHERS:
         if any(name.lower().endswith(end) for name in head):
             summary(f"CodeQL: `{end}` files are not scanned by this gate")
-    for name in head:
-        if name.startswith(CONFIG_FOLDER):
-            summary(f"`{shown(name)}` is not read: CodeQL runs with the shared settings")
     if not found:
         raise Refused(f"no file of {' or '.join(LANGUAGES)}: nothing to scan")
     output(languages=json.dumps(found))
+
+
+def clear() -> None:
+    """A link is removed, not what it points at."""
+    names = [name for name in files("HEAD") if name.rpartition("/")[2] == CONFIG_NAME]
+    for name in [CONFIG_FOLDER, *names]:
+        path = Path(name)
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        elif os.path.lexists(path):
+            path.unlink()
+        else:
+            continue
+        summary(f"`{shown(name)}` is removed before the scan: CodeQL runs with the shared settings")
 
 
 def finished(folder: Path) -> tuple[Path, dict]:
@@ -83,9 +106,48 @@ def finished(folder: Path) -> tuple[Path, dict]:
         if one["executionSuccessful"] is not True:
             raise Refused("CodeQL says that the scan failed")
         for note in one.get("toolExecutionNotifications", []):
-            if note.get("level") == "error":
+            if note.get("level") == "error" and not (kind(note).endswith(UNREAD) and about(note)):
                 raise Refused(f"CodeQL could not read everything: {note['message'].get('text')}")
     return found[0], run
+
+
+def kind(note: dict) -> str:
+    return note.get("descriptor", {}).get("id", "")
+
+
+def about(note: dict) -> list[str]:
+    """The files that a note names; SARIF writes them as addresses."""
+    places = [one["physicalLocation"]["artifactLocation"] for one in note.get("locations", [])]
+    return [urllib.parse.unquote(one["uri"], errors="surrogateescape") for one in places]
+
+
+def unread(language: str, run: dict) -> bool:
+    """Name the language's files that CodeQL did not read in full; whether one of them blocks."""
+    notes = [n for one in run["invocations"] for n in one.get("toolExecutionNotifications", [])]
+    read = {name for note in notes if kind(note).endswith(READ) for name in about(note)}
+    read -= {name for note in notes if kind(note).endswith(UNREAD) for name in about(note)}
+    ours = [name for name in files("HEAD") if name.lower().endswith(LANGUAGES[language])]
+    pattern = LEFT_OUT.get(language)
+    left = [name for name in ours if pattern and pattern.search(name)]
+    for name in left[:LISTED]:
+        summary(f"`{shown(name)}`: CodeQL reads no file of this kind")
+    ours = [name for name in ours if name not in left]
+    if ours and not any(kind(note).endswith(READ) and about(note) for note in notes):
+        raise Refused("the result names no file that CodeQL read")
+    changed: set[str] = set()
+    if pull_request():
+        argv = ("diff-tree", "-r", "-z", "--no-renames", "--name-only", trusted(), "HEAD")
+        changed = set(git(*argv).decode("utf-8", "surrogateescape").split("\0"))
+    missing = sorted((name for name in ours if name not in read), key=lambda n: n not in changed)
+    for name in missing[:LISTED]:
+        mine = name in changed
+        line = f"`{shown(name)}` was not read (in full) by CodeQL"
+        line += ", and this pull request changes it" if mine else ""
+        print(f"::{'error' if mine else 'warning'} title=File not scanned::{line}")
+        summary(line)
+    if len(missing) > LISTED:
+        summary(f"and {len(missing) - LISTED} more files that were not read")
+    return any(name in changed for name in missing)
 
 
 def rules_of(run: dict) -> dict[str, dict]:
@@ -143,8 +205,8 @@ def fetch(path: str, accept: str) -> object:
     raise AssertionError
 
 
-def known(language: str) -> Counter:
-    """How often the default branch holds each (rule, fingerprint)."""
+def known(language: str) -> list[dict]:
+    """The findings that the default branch holds."""
     query = {
         "ref": f"refs/heads/{os.environ['DEFAULT_BRANCH']}",
         "tool_name": "CodeQL",
@@ -156,8 +218,15 @@ def known(language: str) -> Counter:
         if ours and one["commit_sha"] != os.environ["GITHUB_SHA"]:
             data = fetch(f"/{int(one['id'])}", "application/sarif+json")
             summary(f"compared with the default branch at `{shown(one['commit_sha'])[:12]}`")
-            return Counter(key(result) for run in data["runs"] for result in run["results"])
+            found = [result for run in data["runs"] for result in run["results"]]
+            for result in found:
+                key(result)  # an answer of another shape is no comparison
+            return found
     raise Refused("the default branch has no earlier analysis of this language")
+
+
+def file_of(result: dict) -> str:
+    return place(result).rpartition(":")[0]
 
 
 def place(result: dict) -> str:
@@ -171,38 +240,51 @@ def place(result: dict) -> str:
 def judge(language: str, folder: str, level: str, out: str) -> int:
     if level not in LEVELS:
         raise Refused(f"the level is one of {', '.join(LEVELS)}")
+    if language not in LANGUAGES:
+        raise Refused(f"the language is one of {', '.join(LANGUAGES)}")
     file, run = finished(Path(folder))
+    blind = unread(language, run)
     rules = rules_of(run)
     high = [result for result in run["results"] if serious(result, rules)]
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(file, out)
-    old: Counter = Counter()
+    before: list[dict] = []
     if high:
         try:
-            old = known(language)
+            before = known(language)
         except Exception as error:  # nothing to compare with never makes a finding old
             summary(f"**every finding counts as new:** no comparison ({shown(error)})")
-    new = []
+    old, new = Counter(key(result) for result in before), []
     for one, found in Counter(key(result) for result in high).items():
         more = found if one is None else found - old[one]
         if more > 0:
             places = [result for result in high if key(result) == one]
             new.append((more, places))
+            continue
+        there = {file_of(result) for result in before if key(result) == one}
+        for result in high:
+            if key(result) == one and file_of(result) not in there:
+                line = f"known `{shown(rule_id(result))}` is now in `{shown(place(result))}`"
+                line += f", on the default branch in `{shown(', '.join(sorted(there)))}`"
+                print(f"::warning title=Known CodeQL finding in another file::{line}")
+                summary(line)
     count = sum(more for more, _ in new)
     summary(
         f"CodeQL {language}: {len(run['results'])} findings, {len(high)} high or critical, "
         f"{count} new of these"
     )
-    kind = "error" if level == "high" else "warning"
+    mark = "error" if level == "high" else "warning"
     for more, places in new[:LISTED]:
         where = ", ".join(place(result) for result in places[:5])
         line = f"{more} new `{shown(rule_id(places[0]))}` in `{shown(where)}`"
-        print(f"::{kind} title=New CodeQL finding::{line}")
+        print(f"::{mark} title=New CodeQL finding::{line}")
         summary(line)
     if len(new) > LISTED:
         summary(f"and {len(new) - LISTED} more; the artifact holds all")
     if new and level == "none":
         summary("this profile only reports findings")
+    if blind:
+        raise Refused("a file that this pull request changes was not scanned")
     return 1 if new and level == "high" else 0
 
 
@@ -210,6 +292,9 @@ def main(argv: list[str]) -> int:
     try:
         if argv == ["languages"]:
             languages()
+            return 0
+        if argv == ["clear"]:
+            clear()
             return 0
         if len(argv) == 5 and argv[0] == "judge":
             return judge(*argv[1:])

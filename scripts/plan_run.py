@@ -508,6 +508,8 @@ def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
             states["iac"] = "removed"  # named in the summary, like a removed part
     if not os.path.lexists(DATABASE) and not any(b and entry(b, DATABASE) for b in bases):
         off["migration-lint"] = "no-database"
+    if not pull_request and os.environ.get("REF", "").startswith("refs/tags/"):
+        off["scorecard"] = "tag"  # it judges the default branch, whose own run did that
     plan = planned(folder, bases[0], off)
     if len(bases) > 1:
         plan = both(plan, planned(folder, bases[1], off))

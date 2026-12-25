@@ -9,6 +9,16 @@ inputs:
 runs:
   using: composite
   steps:
+    # Scorecard's Vulnerabilities check asks OSV-Scanner, which can read this file and leave ids out.
+    - name: Refuse the project's OSV-Scanner settings
+      shell: bash
+      run: |
+        found="$(git ls-files -- ':(glob)**/osv-scanner.toml')"
+        if [ -n "$found" ]; then
+          echo "::error::the project has an osv-scanner.toml, which could silence the Vulnerabilities check"
+          printf '%s\n' "$found" | sed 's/^/- /'
+          exit 1
+        fi
     - name: No result yet
       shell: bash
       run: rm -f -- scorecard-results.json

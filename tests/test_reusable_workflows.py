@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scan_repo import Repo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -972,7 +973,6 @@ def test_the_cluster_is_ours_and_is_always_deleted():
     end = steps(job)[place(job, "end-kind-cluster")]
     assert end["if"] == "always()"
     assert end["with"]["failed"] == "${{ job.status != 'success' }}"
-    assert job["timeout-minutes"] == 60
     show, delete = action("end-kind-cluster")
     assert show["if"] == "inputs.failed == 'true'" and 'kind-cluster.sh" state' in show["run"]
     assert 'kind-cluster.sh" delete' in delete["run"] and delete["if"] == "always()"
@@ -1146,8 +1146,12 @@ def test_the_zap_step_keeps_the_result_and_never_fails_the_cluster_job(tmp_path,
     [
         ("GREEN", "0", 0),
         ("GREEN", "1", 1),
-        ("RED", "1", 1),
-        ("RED", "0", 3),
+        # Findings are reported, as the template does it; only an unfinished scan is red.
+        ("RED", "1", 0),
+        ("RED", "0", 0),
+        ("RED", "2", 2),
+        ("ERROR", "1", 1),
+        ("ERROR", "0", 3),
         ("SKIPPED", "0", 3),
         (None, "0", 3),
         ("GREEN", None, 1),
@@ -1165,6 +1169,13 @@ def test_the_zap_verdict_is_green_only_for_a_finished_scan(tmp_path, status, exi
     argv = ["bash", "-eo", "pipefail", "-c", step_of("check-dast", "The verdict")]
     done = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True)
     assert done.returncode == code, done.stdout + done.stderr
+    assert ("::warning" in done.stdout) is (status == "RED" and code == 0)
+
+
+def test_only_the_job_that_runs_zap_gets_more_time():
+    # Deploy 40, suites 25 and ZAP 15 minutes, and 15 for the cluster and its tools.
+    limit = load("reusable-kind.yml")["jobs"]["kind"]["timeout-minutes"]
+    assert limit == "${{ matrix.dast && inputs.run-dast && 95 || 60 }}"
 
 
 def test_the_report_of_zap_goes_from_one_job_to_the_other():
@@ -1497,7 +1508,13 @@ def test_codeql_scans_each_language_whole_and_judges_its_own_result():
     assert job["strategy"] == {"fail-fast": False, "matrix": matrix}
     # On a pull request CodeQL would else leave out what is not in the changed lines.
     assert job["env"] == {"CODEQL_ACTION_DIFF_INFORMED_QUERIES": "false"}
-    _, init, analyze, check, _ = steps(job)
+    # The project's own settings are gone before CodeQL starts, on every event.
+    checkout, clear, init, analyze, check, _ = steps(job)
+    assert clear == {"uses": "$/.github/actions/clear-codeql-settings"}
+    (cleared,) = action("clear-codeql-settings")
+    assert cleared["run"].strip() == 'python3 "$OWN/scripts/sast.py" clear' and "if" not in cleared
+    # The verdict compares with the base commit.
+    assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
     assert init["with"] == {
         "languages": "${{ matrix.language }}",
         "build-mode": "none",
@@ -1541,7 +1558,7 @@ def test_the_languages_and_the_verdict_come_from_our_script():
     assert plan["env"].items() >= EVENT.items()
     (check,) = [s for s in action("check-codeql") if "sast.py" in s.get("run", "")]
     assert check["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
-    assert check["env"]["DEFAULT_BRANCH"] == EVENT["DEFAULT_BRANCH"]
+    assert check["env"].items() >= EVENT.items()
     for name in ("plan-codeql", "check-codeql", "scan-scorecard"):
         assert not any("${{" in step.get("run", "") for step in action(name))
 
@@ -1552,7 +1569,8 @@ def test_scorecard_runs_only_when_planned_and_publishes_nothing():
     given = CI["jobs"]["security"]["with"]["run-scorecard"]
     assert given == "${{ fromJSON(needs.plan.outputs.plan).gates.scorecard.mode != 'off' }}"
     assert scan_job("scorecard")["if"] == "inputs.run-scorecard"
-    clear, scan, judge_, keep = action("scan-scorecard")
+    refuse, clear, scan, judge_, keep = action("scan-scorecard")
+    assert "osv-scanner.toml" in refuse["run"] and "if" not in refuse
     assert scan["uses"].startswith("ossf/scorecard-action@")
     file = scan["with"]["results_file"]
     assert scan["with"] == {
@@ -1564,6 +1582,21 @@ def test_scorecard_runs_only_when_planned_and_publishes_nothing():
     assert f"rm -f -- {file}" in clear["run"]
     assert f'scorecard.py" {file} "$LIMIT"' in judge_["run"] and "if" not in judge_
     assert keep["if"] == "always()" and keep["with"]["path"] == file
+
+
+@pytest.mark.parametrize(
+    ("name", "code"), [("osv-scanner.toml", 1), ("a b/osv-scanner.toml", 1), ("x.toml", 0)]
+)
+def test_scorecard_refuses_a_project_that_could_silence_its_osv_scan(tmp_path, name, code):
+    repo = Repo(tmp_path)
+    repo.commit({name: "x\n"})
+    run = step_of("scan-scorecard", "Refuse the project's OSV-Scanner settings")
+    argv = ["bash", "-eo", "pipefail", "-c", run]
+    done = subprocess.run(argv, env=repo.env, cwd=repo.path, capture_output=True, text=True)
+    assert done.returncode == code and (name in done.stdout) is (code == 1)
+    # Where git cannot tell, nothing is taken for clean.
+    done = subprocess.run(argv, env=repo.env, cwd=tmp_path / "home", capture_output=True)
+    assert done.returncode != 0
 
 
 def test_the_limits_come_from_the_plan_and_are_never_empty():
@@ -1586,7 +1619,9 @@ def test_the_override_report_reads_only_and_opens_nothing():
     ((_, job),) = load(REPORT)["jobs"].items()
     assert job["permissions"] == {"contents": "read"}
     assert load(REPORT)["on"] == {"workflow_call": None}
-    assert steps(job)[0]["with"] == {"persist-credentials": False}
+    # A manual run can start on any branch; the list is the default branch's.
+    default = EVENT["DEFAULT_BRANCH"]
+    assert steps(job)[0]["with"] == {"persist-credentials": False, "ref": default}
     text = json.dumps(job) + json.dumps(action("report-overrides"))
     assert "github.token" not in text and "secrets." not in text and "gh " not in text
 

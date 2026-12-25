@@ -33,8 +33,9 @@ PROFILES = ("lite", "standard", "production")  # the weakest first
 FAIL_LEVELS = ("high", "medium")  # the weakest first
 SAST_LEVELS = ("none", "high")  # the weakest first
 RUNS_ON = {"main": "runs on main", "pull_request": "runs on pull requests"}
-NOT_APPLICABLE = (
-    "no-backend no-database no-frontend no-chart no-images no-docs no-iac paths-unchanged".split()
+NOT_APPLICABLE = tuple(
+    "no-backend no-database no-frontend no-chart no-images no-docs no-iac tag".split()
+    + ["paths-unchanged"]
 )
 PROJECT_KEYS = set(
     "profile name frontends dockerfiles docs_site manifest_folders kind_suites live_suites".split()

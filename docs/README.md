@@ -22,7 +22,7 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
 | `scripts/scan_guard.py`, `scripts/secret_scan.py`, `scripts/pip_audit.py`, `scripts/sast.py`, `scripts/scorecard.py` | what the security scans read of a project, two of the scans, and the verdicts on CodeQL and Scorecard ([gates.md](gates.md#the-security-scans)) |
 | `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
-| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `plan-codeql`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides` | their steps, so that scripts and pins come from the called commit |
+| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `plan-codeql`, `clear-codeql-settings`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides` | their steps, so that scripts and pins come from the called commit |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
 
@@ -204,7 +204,7 @@ live_suites:
 
 ### The weekly override report
 
-A second workflow of the project lists every entry of `.github/gate-overrides.yaml` with its reason and end date, and
+A second workflow of the project lists every entry of the default branch's `.github/gate-overrides.yaml` with its reason and end date, and
 those that ended or that the planner refuses. The list is in the run's summary and in the artifact `gate-overrides`; ended or
 refused entries also give a warning. It opens no issue and blocks nothing; a file that cannot be read makes it red.
 

@@ -293,6 +293,16 @@ def test_a_tag_is_planned_only_when_its_commit_is_on_the_default_branch(project,
     run(project, tmp_path, event="workflow_dispatch", at="refs/tags/x", code=2)
 
 
+def test_scorecard_does_not_run_on_a_tag_and_the_plan_says_why(project, tmp_path):
+    origin_main(project, commit(project, BASE))
+    for event in ("push", "workflow_dispatch"):
+        plan, _ = run(project, tmp_path, event=event, at="refs/tags/v1.0.0")
+        assert plan["gates"]["scorecard"] == {"mode": "off", "reason": "tag"}
+        assert plan["gates"]["sast"]["mode"] == "required"
+        plan, _ = run(project, tmp_path, event=event)
+        assert plan["gates"]["scorecard"]["mode"] != "off"
+
+
 def test_a_base_file_that_is_no_text_counts_as_broken(project, tmp_path):
     commit(project, BASE)
     (project / "project.yaml").write_bytes(b"name: \xff\n")

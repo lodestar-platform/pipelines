@@ -104,7 +104,8 @@ jobs:
     needs: [settings, suites]
     if: needs.suites.outputs.matrix != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Deploy 40, suites 25; the job that runs ZAP has 15 more for it, and time for the cluster itself.
+    timeout-minutes: ${{ matrix.dast && inputs.run-dast && 95 || 60 }}
     continue-on-error: ${{ !inputs.required-kind }}
     outputs:
       failed: ${{ steps.result.outputs.failed }}

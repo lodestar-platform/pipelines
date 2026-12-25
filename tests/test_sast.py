@@ -40,11 +40,32 @@ def finding(rule="py/high", mark="aaa:1", path="src/a.py", line=3, **more):
     return found
 
 
+def note(kind, *names, level="none"):
+    """A diagnostic of CodeQL about each file, as its extractors report them."""
+    return [
+        {
+            "descriptor": {"id": f"py/diagnostics/{kind}"},
+            "level": level,
+            "message": {"text": "m"},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": name}}}],
+        }
+        for name in names
+    ]
+
+
+def ran(*notes):
+    return [{"executionSuccessful": True, "toolExecutionNotifications": list(notes)}]
+
+
+FILES = ("src/a.py", "src/b.py")
+READ = note("successfully-extracted-files", *FILES)
+
+
 def sarif(*results, rules=RULES, tool="CodeQL", **run):
     listed = [{"id": name, "properties": found} for name, found in rules.items()]
     # CodeQL lists its rules by query pack, beside the driver.
     driver = {"driver": {"name": tool}, "extensions": [{"name": "pack", "rules": listed}]}
-    run = {"invocations": [{"executionSuccessful": True}], **run}
+    run = {"invocations": ran(*READ), **run}
     return {"version": "2.1.0", "runs": [{"tool": driver, "results": list(results), **run}]}
 
 
@@ -93,7 +114,13 @@ def api():
 
 
 @pytest.fixture
-def judge(tmp_path, api):
+def project(repo):
+    repo.commit(dict.fromkeys(FILES, "x\n"))
+    return repo
+
+
+@pytest.fixture
+def judge(tmp_path, api, project):
     def run(data, level="high", language="python", files=1, **env):
         folder, out = tmp_path / "sarif", tmp_path / "kept" / "codeql.sarif"
         folder.mkdir(exist_ok=True)
@@ -103,17 +130,17 @@ def judge(tmp_path, api):
         summary = tmp_path / "summary"
         summary.write_text("")
         env = {
-            "PATH": "/usr/bin:/bin",
+            **project.env,
+            **project.main(),
             "GITHUB_API_URL": api.url,
             "GITHUB_REPOSITORY": "o/r",
             "GITHUB_SHA": HEAD,
             "GITHUB_TOKEN": "t0ken",
-            "DEFAULT_BRANCH": "main",
             "GITHUB_STEP_SUMMARY": str(summary),
             **env,
         }
         argv = [sys.executable, str(SCRIPT), "judge", language, str(folder), level, str(out)]
-        done = subprocess.run(argv, env=env, capture_output=True, text=True, cwd=tmp_path)
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, cwd=project.path)
         done.summary, done.said = summary.read_text(), done.stdout + done.stderr
         done.kept = out.is_file()
         assert "Traceback" not in done.said and "t0ken" not in done.said + done.summary
@@ -277,13 +304,17 @@ def test_a_scan_without_a_finding_is_green(judge, api):
         sarif(rules={}),
         sarif(invocations=[]),
         sarif(invocations=[{"executionSuccessful": False}]),
+        sarif(invocations=ran(*READ, {"level": "error", "message": {"text": "no"}})),
+        # An error about no file at all is one of the whole scan.
         sarif(
-            invocations=[
+            invocations=ran(
+                *READ,
                 {
-                    "executionSuccessful": True,
-                    "toolExecutionNotifications": [{"level": "error", "message": {"text": "no"}}],
-                }
-            ]
+                    "descriptor": {"id": "py/diagnostics/extraction-errors"},
+                    "level": "error",
+                    "message": {"text": "no"},
+                },
+            )
         ),
         sarif(results=None),
         {"runs": sarif()["runs"] * 2},
@@ -350,9 +381,155 @@ def test_a_language_that_the_pull_request_removes_is_named(repo):
     assert "javascript-typescript" in done.summary and "::warning" in done.stdout
 
 
-def test_a_configuration_of_the_project_is_named_and_not_read(repo):
-    repo.commit({"a.py": "x\n", ".github/codeql/codeql-config.yml": "paths-ignore: [a.py]\n"})
-    assert "codeql-config.yml` is not read" in languages(repo, repo.main()).summary
+# what the project could tell CodeQL
+
+
+def clear(repo):
+    summary = repo.path.parent / "summary"
+    summary.write_text("")
+    done = subprocess.run(
+        [sys.executable, str(SCRIPT), "clear"],
+        cwd=repo.path,
+        env={**repo.env, "GITHUB_STEP_SUMMARY": str(summary)},
+        capture_output=True,
+        text=True,
+    )
+    done.summary = summary.read_text()
+    return done
+
+
+def test_codeql_s_settings_of_the_project_are_removed_before_the_scan(repo):
+    model = ".github/codeql/extensions/x/models/a.yml"
+    switches = ["codeql-database.yml", "src/deep/codeql-database.yml"]
+    kept = ["src/a.py", "src/codeql-database.yml.txt", ".github/codeql.yml"]
+    repo.commit(dict.fromkeys([model, *switches, *kept], "x\n"))
+    done = clear(repo)
+    assert done.returncode == 0, done.stderr
+    assert not (repo.path / ".github/codeql").exists()
+    assert not any((repo.path / name).exists() for name in switches)
+    assert all((repo.path / name).is_file() for name in kept)
+    assert all(f"`{name}` is removed" in done.summary for name in [".github/codeql", *switches])
+
+
+@pytest.mark.parametrize("name", [".github/codeql", "src/codeql-database.yml"])
+@pytest.mark.parametrize("folder", [True, False])
+def test_a_link_is_removed_and_its_target_is_not_touched(repo, name, folder):
+    repo.commit({"kept/a.yml": "x\n", "src/a.py": "x\n", ".github/x": "x\n"})
+    outside = repo.path.parent / "outside"
+    outside.mkdir()
+    (outside / "a.yml").write_text("x\n")
+    targets = [repo.path / "kept", outside]
+    for target in targets:
+        link = repo.path / name
+        link.symlink_to(target if folder else target / "a.yml")
+        repo.commit()
+        assert clear(repo).returncode == 0
+        assert not link.is_symlink() and (target / "a.yml").read_text() == "x\n"
+
+
+def test_a_link_inside_the_folder_is_not_followed(repo):
+    repo.commit({"kept/a.yml": "x\n", ".github/codeql/x": "x\n"})
+    (repo.path / ".github/codeql/link").symlink_to(repo.path / "kept")
+    repo.commit()
+    assert clear(repo).returncode == 0
+    assert not (repo.path / ".github/codeql").exists()
+    assert (repo.path / "kept/a.yml").is_file()
+
+
+def test_nothing_to_remove_is_no_error(repo):
+    repo.commit({"src/a.py": "x\n"})
+    done = clear(repo)
+    assert done.returncode == 0 and done.summary == ""
+
+
+# what CodeQL did not read
+
+
+def test_a_result_without_the_list_of_read_files_is_red(judge, api):
+    for notes in ([], note("extraction-warnings", "src/a.py"), note("other", *FILES)):
+        done = judge(sarif(invocations=ran(*notes)), level="none")
+        assert done.returncode == 2 and "names no file that CodeQL read" in done.summary
+
+
+UNREAD = {
+    "missing": READ[1:],
+    "warning": [*READ, *note("extraction-warnings", "src/a.py", level="warning")],
+    "error": [*READ, *note("extraction-errors", "src/a.py", level="error")],
+}
+
+
+@pytest.mark.parametrize("kind", UNREAD)
+def test_a_file_that_codeql_did_not_read_is_red_when_the_pull_request_changes_it(
+    judge, api, project, kind
+):
+    base = project.git("rev-parse", "HEAD")
+    project.commit({"src/a.py": "y\n"})
+    data = sarif(invocations=ran(*UNREAD[kind]))
+    for level in ("high", "none"):
+        done = judge(data, level=level, **project.pull_request(base))
+        assert done.returncode == 2 and "`src/a.py`" in done.summary, done.said
+        assert "src/b.py" not in done.summary and "::error" in done.stdout
+        # The findings are still uploaded.
+        assert done.kept
+
+
+@pytest.mark.parametrize("kind", UNREAD)
+def test_an_unread_file_that_is_not_changed_is_a_warning(judge, api, project, kind):
+    base = project.git("rev-parse", "HEAD")
+    project.commit({"src/b.py": "y\n"})
+    data = sarif(invocations=ran(*UNREAD[kind]))
+    for event in (project.pull_request(base), project.main()):
+        done = judge(data, **event)
+        assert done.returncode == 0, done.said
+        assert "`src/a.py`" in done.summary and "::warning" in done.stdout
+
+
+def test_a_new_file_that_is_not_read_is_red(judge, api, project):
+    base = project.git("rev-parse", "HEAD")
+    project.commit({"src/c d.py": "y\n"})
+    done = judge(sarif(), **project.pull_request(base))
+    assert done.returncode == 2 and "`src/c d.py`" in done.summary
+    # The list holds addresses, so a space is written as %20.
+    read = [*READ, *note("successfully-extracted-files", "src/c%20d.py")]
+    assert judge(sarif(invocations=ran(*read)), **project.pull_request(base)).returncode == 0
+
+
+def test_towards_another_branch_changed_means_against_the_default_branch(judge, api, project):
+    project.git("update-ref", "refs/remotes/origin/main", project.git("rev-parse", "HEAD"))
+    base = project.commit({"src/a.py": "y\n"})
+    project.commit({"src/b.py": "y\n"})
+    event = {**project.pull_request(base), "BASE_REF": "other"}
+    assert judge(sarif(invocations=ran(*READ[1:])), **event).returncode == 2
+
+
+def test_a_link_with_the_name_of_a_source_file_counts_too(judge, api, project):
+    """Python runs what it points at, whatever that file is called."""
+    base = project.git("rev-parse", "HEAD")
+    (project.path / "src/c.py").symlink_to("text.txt")
+    project.commit({"src/text.txt": "y\n"})
+    assert judge(sarif(), **project.pull_request(base)).returncode == 2
+
+
+def test_only_what_codeql_always_leaves_out_may_be_missing(judge, api, project):
+    base = project.git("rev-parse", "HEAD")
+    out = ["node_modules/x/a.js", "web/node_modules/a.ts", "web/a.min.js", "web/a-min.js"]
+    project.commit(dict.fromkeys(["web/a.js", *out], "y\n"))
+    event, language = project.pull_request(base), "javascript-typescript"
+    read = sarif(invocations=ran(*note("successfully-extracted-files", "web/a.js")))
+    done = judge(read, language=language, **event)
+    assert done.returncode == 0 and all(f"`{name}`" in done.summary for name in out)
+    project.commit(dict.fromkeys(["dist/a.js", "web/amin.js"], "y\n"))
+    done = judge(read, language=language, **event)
+    assert done.returncode == 2 and "`dist/a.js`" in done.summary
+    assert "`web/amin.js`" in done.summary
+
+
+def test_a_known_finding_that_changed_its_file_is_named(judge, api):
+    api.add(1, finding())
+    done = judge(sarif(finding(path="src/b.py")))
+    assert done.returncode == 0 and "::warning" in done.stdout
+    assert "src/b.py:3" in done.summary and "src/a.py" in done.summary
+    assert "::warning" not in judge(sarif(finding(line=9))).stdout
 
 
 def test_wrong_arguments_are_misuse():
