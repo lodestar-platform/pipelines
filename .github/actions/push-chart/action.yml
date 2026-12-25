@@ -1,0 +1,88 @@
+name: Push the chart
+description: >-
+  The package by its upload's id, checked against the plan; then only where the version names nothing yet, because
+  `helm push` overwrites (scripts/release/push-chart.sh). The digest is helm's answer, read back from the registry.
+inputs:
+  package-outputs:
+    description: toJSON of the outputs of the package job.
+    required: true
+  name:
+    description: The chart's name.
+    required: true
+  version:
+    description: The chart's version.
+    required: true
+  registry:
+    description: The repository that helm pushes into.
+    required: true
+outputs:
+  digest:
+    description: The pushed manifest.
+    value: ${{ steps.push.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - name: Take the package's artifact id
+      id: package
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.package-outputs }}
+        NAME: artifact
+        KIND: artifact
+        AS: ids
+      run: |
+        python3 "$OWN/scripts/image_release.py" slot
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: steps.package.outputs.ids != ''
+      with:
+        artifact-ids: ${{ steps.package.outputs.ids }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/in/chart
+    - name: Install the pinned helm and yq
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only helm yq
+    - name: Check the package against the plan
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        NAME: ${{ inputs.name }}
+        VERSION: ${{ inputs.version }}
+        SHA256: ${{ fromJSON(inputs.package-outputs).sha256 }}
+      run: |
+        export PATH="$OWN/.tools/bin:$PATH"
+        bash "$OWN/scripts/ci/chart-release.sh" check "$RUNNER_TEMP/in/chart/$NAME-$VERSION.tgz" "$NAME" "$VERSION" "$SHA256"
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        cache-binary: false # the default (true) would restore the buildx binary from the Actions cache
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: The version names nothing yet
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        NAME: ${{ inputs.name }}
+        VERSION: ${{ inputs.version }}
+        REGISTRY: ${{ inputs.registry }}
+      run: |
+        bash "$OWN/scripts/ci/release-image.sh" unused "$REGISTRY/$NAME" "$VERSION"
+    - name: Push the chart
+      id: push
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        NAME: ${{ inputs.name }}
+        VERSION: ${{ inputs.version }}
+        REGISTRY: ${{ inputs.registry }}
+        PUSH_CHART_GUIDE: docs/README.md of pipelines, "Release the chart"
+      run: |
+        export HELM_REGISTRY_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+        digest="$(bash "$OWN/scripts/release/push-chart.sh" "$RUNNER_TEMP/in/chart/$NAME-$VERSION.tgz" "oci://$REGISTRY")"
+        bash "$OWN/scripts/ci/release-image.sh" pushed "$REGISTRY/$NAME" "$digest"
+        echo "digest=$digest" >>"$GITHUB_OUTPUT"

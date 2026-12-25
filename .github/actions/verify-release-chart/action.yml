@@ -1,0 +1,52 @@
+name: Verify a signed chart
+description: >-
+  verify-image.sh --chart: the signature, the provenance and the test summary.
+inputs:
+  chart:
+    description: The chart's repository.
+    required: true
+  digest:
+    description: The digest of the push.
+    required: true
+  profile:
+    description: The plan's profile.
+    required: true
+  identity:
+    description: Who must have signed.
+    required: true
+  candidate:
+    description: true when this workflow is called at a commit.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned cosign and jq
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only cosign jq
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: Verify the chart
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART: ${{ inputs.chart }}
+        DIGEST: ${{ inputs.digest }}
+        PROFILE: ${{ inputs.profile }}
+        IDENTITY: ${{ inputs.identity }}
+        CANDIDATE: ${{ inputs.candidate }}
+        GH_TOKEN: ${{ github.token }}
+        PROJECT: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+      run: |
+        export PATH="$OWN/.tools/bin:$PATH"
+        args=()
+        if [[ "$CANDIDATE" == true ]]; then args+=(--candidate "$IDENTITY"); fi
+        # The registry may not list a signature it just took: look again. A wrong identity still fails, some seconds later.
+        bash "$OWN/scripts/ci/retry.sh" 5 10 300 bash "$OWN/scripts/verify-image.sh" "$CHART@$DIGEST" \
+          --chart --repository "$PROJECT" --commit "$SHA" --profile "$PROFILE" "${args[@]}"

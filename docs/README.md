@@ -21,6 +21,7 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
 | `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/part_settings.py`, `scripts/config_guard.py`, `scripts/unbuilt_dockerfiles.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
 | `scripts/evidence.py`, `policy/predicates/` | the documents that are signed for an image ([evidence.md](evidence.md)) |
+| `scripts/chart_release.py`, `scripts/ci/chart-release.sh` | the chart release's plan, checks and package ([Release the chart](#release-the-chart)) |
 | `scripts/image_release.py`, `scripts/ci/release-image.sh`, `scripts/ci/gate-run.sh` | the image workflow's plan, checks, documents and registry steps ([Release the images](#release-the-images)) |
 | `scripts/ci-runs.sh`, `scripts/verify-image.sh` | the test results of a commit, and the check of a signed image ([evidence.md](evidence.md#verifying-an-image)) |
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
@@ -229,6 +230,52 @@ outputs are `images`, `{"<id>": "repository@sha256:…"}` once every image verif
 The inputs are `arm64` (default `false`), `healthcheck-exempt-ids`, `unsigned-base-images` and the folders of the
 parts, as `reusable-ci.yml` takes them; give both the same values.
 
+### Release the chart
+
+`reusable-chart-release.yml` packages the chart, pushes it to `ghcr.io/OWNER/REPO/charts/NAME`, signs and attests it
+and verifies it. `NAME` is the name in `Chart.yaml`. Call it after the images, in the same file:
+
+```yaml
+name: Release
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+permissions: {}
+jobs:
+  images:
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-build-sign-attest.yml@vX.Y.Z
+  chart:
+    needs: images
+    permissions:
+      actions: read # the CI results of the commit
+      contents: read
+      packages: write # the chart, its signature and the statements
+      id-token: write # keyless signing
+      attestations: write # GitHub's record of each statement
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-chart-release.yml@vX.Y.Z
+```
+
+The events, the identity and what the project needs are those of the images. The input is `chart-directory` (default
+`charts/app`). The outputs are `chart`, `version` and `digest`, empty unless the chart verified.
+
+- **Versions.** A tag `vX.Y.Z` or `vX.Y.Z-PRE` (semver) gives the chart that version and appVersion; the ones written in
+  `Chart.yaml` are ignored. Any other `v*` tag fails, `+` included, which an OCI tag cannot hold. A push to the default
+  branch publishes no chart and succeeds. A call by commit is a candidate: `VERSION-candidate.RUN.ATTEMPT`, with
+  `0.0.0` as `VERSION` on the default branch.
+- **Dependencies** are only those of the committed `Chart.lock` and `charts/`. Nothing is downloaded: run
+  `helm dependency build` and commit both.
+- **A version is pushed once.** The run asks the registry first: a version that exists fails the run, and so does a
+  registry that does not answer. Release a new version, or delete that version of the package and run the failed jobs
+  again.
+- What is signed is what was packaged: the manifest must be a helm chart whose one layer is this run's package.
+
 ### The cluster tests and the live suite
 
 The shared workflows own the cluster (this repository's kind, a node image by digest from
@@ -433,6 +480,7 @@ repository first on `PATH`; docker and git are the machine's.
 | `scripts/ci/build-image.sh` | builds one matrix entry into the local daemon: no push, login or cache | `<entry-json> <tag>` | `PROJECT_ROOT`; `SOURCE_URL`, `VCS_REF`, `VCS_BRANCH` (required); `PLATFORM` (the daemon's) | 0 built; 1 unset variable or unusable entry; 2 misuse or refused entry; 127 missing tool; else docker's | docker, git, jq, python3 |
 | `scripts/ci/image-checks.sh` | a built image runs as a non-root number, has no shell if distroless, becomes healthy and has the OCI labels | `[--strict] <image-id> <image-ref>` | `PROJECT_ROOT`, `IMAGE_CHECKS_MANIFEST` (the project's manifest), `IMAGE_CHECKS_POLL` (`1`), `HEALTHCHECK_EXEMPT_IDS` (none) | 0 passed; 1 a failed check or a refused manifest; 2 misuse; 127 missing tool; 130, 143 on a signal | docker, yq, tar, python3 |
 | `scripts/ci/grype-findings.sh` | prints a Grype report's counts and blocking findings. No gate: it never fails on findings | `REPORT CONFIG TITLE` | `PROJECT_ROOT` | 0 printed, also with no report file; 1 unreadable input or no `matches` array; 2 misuse; 127 missing tool | jq, yq |
+| `scripts/ci/chart-release.sh` | packages the release chart with vendored dependencies alone, and checks the package before its push | `package DIR NAME VERSION OUT`, `check FILE NAME VERSION SHA256` | `YQ_BIN` (`yq`) | 0 done; 1 refused; 2 misuse | helm, yq, tar |
 | `scripts/release/push-chart.sh` | pushes a packaged chart, up to 4 attempts; prints the digest | `PACKAGE oci://HOST/PATH` | `PROJECT_ROOT`, `HELM_REGISTRY_CONFIG` (the credentials), `PUSH_CHART_WAIT_SECONDS` (`10 30 60`), `PUSH_CHART_GUIDE` (`wiki/releasing.md, The chart`) | 0 pushed; 1 refused or no digest; 2 misuse; 127 no helm | helm |
 
 ### The image manifest

@@ -387,7 +387,7 @@ def test_advisory_never_goes_by_continue_on_error():
 
 def test_the_example_caller_grants_what_the_jobs_ask_for():
     blocks = re.findall(r"```yaml\n(.*?)```", (ROOT / "docs/README.md").read_text(), re.S)
-    (block,) = [b for b in blocks if NAME + "@v" in b]
+    (block,) = [b for b in blocks if NAME + "@v" in b and "chart-release" not in b]
     caller = yaml.safe_load(block)
     assert caller[True] == {"push": {"branches": ["main"], "tags": ["v*"]}}
     assert caller["concurrency"]["cancel-in-progress"] is False

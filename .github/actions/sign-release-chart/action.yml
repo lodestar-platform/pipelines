@@ -1,0 +1,94 @@
+name: Check what will be signed, and sign the chart
+description: >-
+  The manifest in the registry must be a helm chart whose one layer is the package of this run
+  (scripts/chart_release.py sign-inputs); then cosign signs its digest. No file of the project is read.
+inputs:
+  chart:
+    description: The chart's repository.
+    required: true
+  digest:
+    description: The digest of the push.
+    required: true
+  package-sha256:
+    description: The package's sha256.
+    required: true
+  tests-outputs:
+    description: toJSON of the outputs of the tests job.
+    required: true
+  profile:
+    description: The plan's profile.
+    required: true
+  candidate:
+    description: true when this workflow is called at a commit.
+    required: true
+outputs:
+  digest:
+    description: See scripts/chart_release.py.
+    value: ${{ steps.inputs.outputs.digest }}
+  test-summary:
+    description: See scripts/chart_release.py.
+    value: ${{ steps.inputs.outputs.test-summary }}
+runs:
+  using: composite
+  steps:
+    - name: Take the test summary's artifact id
+      id: tests
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.tests-outputs }}
+        NAME: summary
+        KIND: artifact
+        AS: ids
+      run: |
+        python3 "$OWN/scripts/image_release.py" slot
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: steps.tests.outputs.ids != ''
+      with:
+        artifact-ids: ${{ steps.tests.outputs.ids }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/in/tests
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        cache-binary: false # the default (true) would restore the buildx binary from the Actions cache
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: Read the manifest by its digest
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART: ${{ inputs.chart }}
+        DIGEST: ${{ inputs.digest }}
+      run: |
+        bash "$OWN/scripts/ci/retry.sh" 5 5 60 docker buildx imagetools inspect --raw "$CHART@$DIGEST" >"$RUNNER_TEMP/manifest.json"
+    - name: Check the chart and the test summary
+      id: inputs
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        MANIFEST: ${{ runner.temp }}/manifest.json
+        DIGEST: ${{ inputs.digest }}
+        PACKAGE_SHA256: ${{ inputs.package-sha256 }}
+        TESTS_DIR: ${{ runner.temp }}/in/tests
+        COMMIT: ${{ github.sha }}
+        PROFILE: ${{ inputs.profile }}
+        CANDIDATE: ${{ inputs.candidate }}
+      run: |
+        python3 "$OWN/scripts/chart_release.py" sign-inputs
+    - name: Install the pinned cosign
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only cosign
+    - name: Sign the chart digest (keyless)
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART: ${{ inputs.chart }}
+        DIGEST: ${{ steps.inputs.outputs.digest }}
+      run: |
+        "$OWN/.tools/bin/cosign" sign --yes "$CHART@$DIGEST"

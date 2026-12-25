@@ -5,6 +5,7 @@
 #        release-image.sh index REPOSITORY TAG DIGEST...     make the index of the platforms; prints its digest
 #        release-image.sh release REPOSITORY TAG DIGEST      put the release tag on DIGEST; never moves it
 #        release-image.sh latest REPOSITORY DIGEST           move `latest` to DIGEST and read it back
+#        release-image.sh unused REPOSITORY TAG              TAG names nothing yet (before a push that overwrites)
 # Needs docker with buildx, and python3 for `index`. Exit codes: 0 done, 1 refused or failed, 2 misuse.
 set -Eeuo pipefail
 
@@ -101,6 +102,16 @@ before. That image stays. Release a new commit, or delete that version of the pa
       fail "cannot set ${reference}"
     found="$(digest_of "${reference}")" || fail "cannot read ${reference}"
     [[ "${found}" == "$2" ]] || fail "${reference} is ${found}, not $2"
+    ;;
+  unused)
+    (($# == 1)) || misuse "one tag"
+    is_tag "$1" || misuse "not a version tag"
+    reference="${repository}:$1"
+    errors="$(mktemp)"
+    trap 'rm -f "${errors:?}"' EXIT
+    found="$(named "${reference}")" || fail "the registry did not say what ${reference} names: nothing was pushed"
+    [[ -z "${found}" ]] || fail "${reference} already exists (${found}): a version is pushed once. Release a new \
+version, or delete that version of the package and run the failed jobs again"
     ;;
   latest)
     (($# == 1)) || misuse "one digest"

@@ -179,3 +179,40 @@ PY
   run ! stub_called "cosign "
   run ! stub_called "gh "
 }
+
+CHART_WORKFLOW=https://github.com/lodestar-platform/pipelines/.github/workflows/reusable-chart-release.yml
+
+chart() {
+  run --separate-stderr bash "${SCRIPT}" "${IMAGE}" --chart --repository acme/shop --commit "${SHA}" \
+    --profile production "$@"
+}
+
+@test "a chart passes with its signature, provenance and test summary, without an SBOM" {
+  STUB_SIGNER="${CHART_WORKFLOW}@refs/tags/v1.2.3" chart
+  [ "${status}" -eq 0 ]
+  [ "$(grep -c '^ok ' <<<"${output}")" -eq 3 ]
+  run ! stub_called "${SBOM}"
+  edit 'del(.[$att + "/test-summary/v1"])'
+  STUB_SIGNER="${CHART_WORKFLOW}@refs/tags/v1.2.3" chart
+  [ "${status}" -eq 1 ]
+}
+
+@test "an image's signature does not pass as a chart's, nor a chart's as an image's" {
+  chart
+  [ "${status}" -eq 1 ]
+  [ "$(refused)" -eq 3 ]
+  STUB_SIGNER="${CHART_WORKFLOW}@refs/tags/v1.2.3" verify
+  [ "${status}" -eq 1 ]
+  [ "$(refused)" -eq 5 ]
+}
+
+@test "a chart's candidate is of the chart workflow, and no image statement is asked of a chart" {
+  STUB_SIGNER="${CHART_WORKFLOW}@${OTHER}" chart --candidate "${CHART_WORKFLOW}@${OTHER}"
+  [ "${status}" -eq 0 ]
+  chart --candidate "${WORKFLOW}@${OTHER}"
+  [ "${status}" -eq 2 ]
+  chart --required vulnerability-scan
+  [ "${status}" -eq 2 ]
+  chart --required test-summary
+  [ "${status}" -ne 2 ]
+}
