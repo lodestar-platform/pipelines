@@ -38,3 +38,52 @@ After 1 and 2 there is no file at `--out`, also when an earlier run left one the
   A run counts when its `head_sha` is the commit, its event is `push` and it calls this repository's `reusable-ci.yml`
   at a final tag (`refs/tags/vX.Y.Z`). `--allow-commit-ref` also takes a call by commit, for a canary; the document
   then has `"candidate": true`. Each run that counts needs a job `CI OK`. The script calls nothing.
+
+## The tests' result
+
+`scripts/ci-runs.sh` fetches the answers that `test-summary` reads, and waits for them.
+
+```text
+ci-runs.sh OWNER/REPO SHA OUTDIR
+```
+
+It writes `runs-N.json`, the commit's workflow runs, and `jobs-RUNID-N.json`, the latest attempt's jobs of each run of
+a push that calls this repository's `reusable-ci.yml`, every page of both. It asks every 30 seconds until each of these
+runs has a job `CI OK` with a conclusion. It judges nothing: a red run is written as it is, and `evidence.py` decides.
+Files of an earlier call in `OUTDIR` are removed. It needs `gh` with a token that may read Actions, and `jq`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CI_WAIT_MINUTES` | 60 | how long to wait for the results, counted in rounds of 30 seconds |
+| `CI_START_MINUTES` | 10 | how long to wait for a first run of the commit |
+
+Exit 0: written. Exit 1: no result in time, five failed rounds in a row, or an answer without one of its fields. Exit 2:
+misuse.
+
+## Verifying an image
+
+`scripts/verify-image.sh` says whether an image is ours and what is proven about it. It needs `cosign`, `gh` (signed
+in, and with a login to the registry) and `jq`.
+
+```text
+verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profile P
+                [--required KIND,...] [--candidate IDENTITY]
+```
+
+- The image is named by its digest. A tag alone is refused.
+- The signature, the provenance, the SBOM and each statement of `--required` must come from
+  `reusable-build-sign-attest.yml` of this repository at a final tag (`refs/tags/vX.Y.Z`), run for `--repository` at
+  `--commit`.
+- `--required` takes `vulnerability-scan`, `licences`, `dast` and `test-summary`. Each statement of such a kind must say
+  `result: passed`, with the same `commit` and `profile`. Leave an advisory kind out.
+- `--candidate` takes exactly the given identity instead of a final tag: the same workflow at a full commit id. The
+  result then says `candidate: not admitted anywhere`.
+
+Each check prints one line, and all checks run. `ok`: proven. `REFUSED`: the tool looked and it is not proven.
+`NO ANSWER`: the tool could not say (network, registry, an unknown message).
+
+| Exit | Meaning |
+|---|---|
+| 0 | all proven |
+| 1 | something is refused |
+| 2 | misuse, or at least one check has no answer: never read this as refused or as ok |
