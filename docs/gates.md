@@ -309,6 +309,9 @@ chart job starts with `ct lint`, which also fetches the chart's dependencies for
 `kubeconform` and `make ci-chart-tests`; the shell job runs the Kyverno tests before it
 installs the project's tools and runs its bats files.
 
+`kubeconform` checks against the schemas of the chart's `kubeVersion` floor (`tools/pins.tsv`, or `K8S_VERSION`); a floor
+without a pinned spec fails. A CRD kind listed twice in `ci/crds/sources.tsv`, or a row without https and sha256, fails.
+
 Where this cannot hold, the check is only as good as the project's code is honest:
 
 - `kubeconform.sh` runs the project's bootstrap script, so its renders after that script are checked behind project
@@ -352,7 +355,7 @@ OSV-Scanner, Checkov and Kubescape go to code scanning ([below](#findings-in-cod
 | `secret-scan` | gitleaks (`scripts/secret_scan.py`): base..head of a pull request, every commit of the checkout else | gitleaks counted exactly the commits that change a line of a file that stays, and found nothing |
 | `workflow-hardening` | `check_workflows.py --project`, the hardening lint without `osv-coverage`, actionlint (workflows), zizmor with its online audits (workflows, actions and `.github/dependabot.yml`), `nested-actions-check.sh` (also after a red lint) | no finding; a missing file list, token or `.github/allowed-actions.txt` fails |
 | `dependency-review` | the dependency review action, pull requests only: from `high`, licences of `grant.yaml` | the action passed; where GitHub refuses it (no dependency graph, no paid feature on a private repository) the gate fails |
-| `pins` | `pins-refresh.sh --check` (changed rows towards the default branch, else all) and `locks-check.sh` over the project's `tools/requirements` | every vendor answered and agreed |
+| `pins` | `pins-refresh.sh --check` (changed rows towards the default branch, else all) and `locks-check.sh` over the project's `tools/requirements` | every vendor answered and agreed. A Dockerfile that `project.yaml` names but lacks, and a Renovate annotation naming another repository than the pin's, fail |
 | `iac-scan` | Checkov (`scan-iac.sh`) over the files and rendered charts, the bootstrap chart among them; on a pull request over the base too | report `GREEN` and exit 0, and no skipped check that the base does not have |
 | `sast` | CodeQL, `security-extended`, without a build, for Python and for JavaScript and TypeScript | every language of the project was scanned to the end, and in `production` nothing new is high or critical ([below](#codeql)) |
 | `scorecard` | OpenSSF Scorecard, on the default branch only | a readable result, and in `production` the limits ([below](#scorecard)) |
@@ -419,7 +422,8 @@ are the ones of today's `security.yml`, so open alerts carry over. The upload ru
 complete scan: an upload from a part of the project would close the alerts of the rest. The scan job leaves the findings
 file, or a note that there is no complete scan; with neither, the upload fails. A pull request from a fork uploads
 nothing. Where GitHub answers that code scanning is not enabled (a private repository without code security), the upload
-job warns and passes, and the scan's own result still counts. Every other answer and every failed upload fails the gate.
+job warns and passes, and the scan's own result still counts. Every other answer and every failed upload fails the gate;
+an upload that code scanning refuses, or does not process, ends with one error line that names the artifact.
 GuardDog uploads nothing.
 
 When the last chart and manifest are removed, Kubescape says that there is nothing to scan and uploads a complete run

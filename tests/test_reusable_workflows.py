@@ -1442,7 +1442,7 @@ def test_every_upload_job_uploads_through_the_same_action(job, needs, given):
 
 
 def test_the_upload_takes_the_files_of_the_scan_and_never_from_a_fork():
-    fork, download, what, upload = action("upload-findings")
+    fork, download, what, upload, _ = action("upload-findings")
     assert fork["if"] == "github.event_name == 'pull_request' && " + OWN_PR.replace("==", "!=")
     assert "GITHUB_STEP_SUMMARY" in fork["run"]
     assert download["if"] == what["if"] == NOT_A_FORK
@@ -1457,6 +1457,7 @@ def test_the_upload_takes_the_files_of_the_scan_and_never_from_a_fork():
     assert upload["with"] == {
         "sarif_file": folder + "/${{ inputs.file }}",
         "category": "${{ inputs.category }}",
+        "wait-for-processing": True,
     }
 
 
@@ -1843,3 +1844,263 @@ def test_the_chart_tests_find_the_helm_plugin_whatever_the_project_s_makefile_se
         check=True,
     )
     assert result.stdout.strip() == "plugins=/own/.tools/helm-plugins"
+
+
+def every_job():
+    """(workflow, job name, job) of every job of the shared workflows."""
+    for path in sorted(WORKFLOWS.glob("reusable-*.yml")):
+        for name, job in load(path.name)["jobs"].items():
+            yield path.name, name, job
+
+
+def every_step():
+    """(where, step) of every step of the shared workflows and of the actions."""
+    for workflow, name, job in every_job():
+        for step in steps(job):
+            yield f"{workflow}:{name}", step
+    for path in sorted(ACTIONS.glob("*/action.yml")):
+        for step in action(path.parent.name):
+            yield path.parent.name, step
+
+
+def least_minutes(job: dict) -> int:
+    """The job's limit; of an expression `condition && A || B` the smaller number."""
+    limit = job.get("timeout-minutes", 360)
+    return (
+        limit if isinstance(limit, int) else min(map(int, re.findall(r"(?:&&|\|\|) (\d+)", limit)))
+    )
+
+
+def test_no_step_or_target_limit_exceeds_its_job_s():
+    default = yaml.safe_load((ACTIONS / "run-suites/action.yml").read_text())
+    default = default["inputs"]["limit"]["default"]
+    found = 0
+    for workflow, name, job in every_job():
+        for step in steps(job):
+            if "timeout-minutes" in step:
+                found += 1
+                assert 0 < step["timeout-minutes"] < least_minutes(job), (workflow, name, step)
+            if step.get("uses") == "$/.github/actions/run-suites":
+                limit = step["with"].get("limit", default)
+                assert 0 < int(limit.removesuffix("m")) < least_minutes(job), (workflow, name, step)
+    assert found
+
+
+LONG_STEPS = r"pnpm (run )?(test:a11y|test:e2e|test$|build$)|lhci collect|docker build"
+
+
+def test_every_long_browser_step_has_its_own_limit():
+    """In the jobs that install a browser, whose limit grew to fit that."""
+    found = 0
+    for workflow, name, job in every_job():
+        if not any("download-chromium" in s.get("uses", "") for s in steps(job)):
+            continue
+        for step in steps(job):
+            run = step.get("run", "").strip()
+            # A plain `pnpm run build` outside the docs site is short and has the job's limit.
+            if re.search(LONG_STEPS, run, re.MULTILINE) and (
+                run != "pnpm run build" or workflow == "reusable-docs-site.yml"
+            ):
+                found += 1
+                assert "timeout-minutes" in step, (workflow, name, step)
+    assert found >= 8
+
+
+def test_each_playwright_install_is_two_bounded_retried_steps():
+    found = 0
+    for workflow, name, job in every_job():
+        used = [s.get("uses", "").rsplit("/", 1)[-1] for s in steps(job)]
+        if "download-chromium" not in used and "install-playwright-deps" not in used:
+            continue
+        found += 1
+        at = used.index("install-playwright-deps")
+        deps, browser = steps(job)[at : at + 2]
+        assert used[at + 1] == "download-chromium", (workflow, name)
+        assert (deps["timeout-minutes"], browser["timeout-minutes"]) == (22, 5), (workflow, name)
+        # Both at their full limit leave room for the rest of the job.
+        assert least_minutes(job) >= 22 + 5 + 10, (workflow, name)
+    assert found >= 5
+    assert not any("--with-deps" in step.get("run", "") for _, step in every_step())
+    (download,) = action("download-chromium")
+    found = re.search(r'retry\.sh" (\d+) (\d+) (\d+) pnpm exec playwright', download["run"])
+    attempts, delay, limit = map(int, found.groups())
+    assert attempts >= 2 and attempts * (limit + 10) + (attempts - 1) * delay <= 5 * 60
+
+
+@pytest.mark.parametrize("call", list(RUNNERS))
+def test_a_browser_is_installed_only_for_a_job_with_browser_suites(call):
+    job = load(RUNNERS[call])["jobs"][RUN_JOB[call]]
+    found = [s for s in steps(job) if re.search("playwright|chromium", s.get("uses", ""))]
+    assert [s["if"] for s in found] == ["matrix.browser", "matrix.browser"]
+
+
+def test_lighthouse_drives_the_playwright_chromium():
+    found = 0
+    for workflow, name, job in every_job():
+        for n, step in enumerate(steps(job)):
+            if "lhci collect" in step.get("run", ""):
+                found += 1
+                before = [s.get("uses", "") for s in steps(job)[:n]]
+                assert "$/.github/actions/download-chromium" in before, (workflow, name)
+                assert "chromium.executablePath()" in step["run"], (workflow, name)
+    assert found == 2
+
+
+FRONT = "${{ needs.settings.outputs.directory }}/"
+ASTRO = "${{ needs.settings.outputs.astro-directory }}/"
+MAIN = "${{ needs.settings.outputs.frontend-directory }}/"
+BROWSER = ["test-results", "playwright-report"]
+# name of the artifact -> its paths.
+REPORTS = {
+    "backend-unit-py${{ inputs.python-version }}-reports": [
+        "test-results/junit-unit.xml",
+        "coverage.xml",
+    ],
+    "backend-integration-reports": [
+        f".ci-artifacts/junit/{n}.xml"
+        for n in ("integration-sqlite", "integration-postgres", "contract")
+    ],
+    "backend-e2e-reports": ["test-results/junit-e2e.xml"],
+    "frontend-unit-reports": [FRONT + "test-results/junit.xml"],
+    "frontend-integration-reports": [
+        FRONT + "test-results/junit-coverage.xml",
+        FRONT + "coverage/",
+    ],
+    "frontend-a11y-reports": [FRONT + one for one in BROWSER],
+    "frontend-astro-e2e-reports": [FRONT + one for one in BROWSER],
+    "docs-site-a11y-reports": [FRONT + one for one in BROWSER],
+    "live-suite-reports-${{ strategy.job-index }}": [
+        folder + one for folder in (MAIN, ASTRO) for one in BROWSER
+    ],
+}
+
+
+def test_test_reports_are_uploaded_only_on_failure_each_under_its_own_name():
+    found = {}
+    for where, step in every_step():
+        name = step.get("with", {}).get("name", "")
+        # The Lighthouse runs are the gate's evidence, kept also when green.
+        if "upload-artifact@" not in step.get("uses", "") or "reports" not in name:
+            continue
+        if name.startswith("lighthouse"):
+            continue
+        advisory = " || steps.tests.outputs.failed == 'true'" if where == "run-unit-tests" else ""
+        assert step["if"] == "failure()" + advisory, (where, name)
+        assert name not in found, name
+        found[name] = step["with"]["path"].split()
+    # An expression holds spaces: compare the joined text.
+    assert {n: " ".join(p) for n, p in found.items()} == {
+        n: " ".join(p) for n, p in REPORTS.items()
+    }
+
+
+def test_the_frontend_builds_before_the_unit_tests_and_those_run_before_the_integration_tests():
+    jobs = load("reusable-frontend.yml")["jobs"]
+    assert "build" in jobs["unit"]["needs"]
+    assert "unit" in jobs["integration"]["needs"]
+
+
+BACKEND_COMMANDS = {
+    "lint": [
+        "make ruff-format-check",
+        "make ruff-lint",
+        "make mypy-check",
+        "make env-docs-check",
+    ],
+    "integration": ["make ci-test-integration"],
+    "e2e": ["make e2e-test"],
+}
+
+
+@pytest.mark.parametrize("job", list(BACKEND_COMMANDS))
+def test_each_backend_job_runs_today_s_make_targets(job):
+    found = [run for run in runs_of("backend", job) if run.startswith("make ")]
+    assert found == BACKEND_COMMANDS[job]
+
+
+def test_every_tool_cache_key_holds_the_pins_and_the_mise_files():
+    keys = [
+        step["with"]["key"]
+        for _, step in every_step()
+        if "actions/cache/" in step.get("uses", "")
+        and step["with"].get("path") == ".tools"
+        and "cache-primary-key" not in step["with"]["key"]
+    ]
+    assert len(keys) >= 4
+    for key in keys:
+        for name in ("tools/pins.tsv", "mise.toml", "mise.lock"):
+            assert f"'{name}'" in key.partition("hashFiles(")[2], key
+
+
+@pytest.mark.parametrize(
+    ("name", "install", "check"),
+    [
+        ("check-api-compatibility", 'tools.sh" only oasdiff jq', "scripts/ci/oasdiff.sh"),
+        ("scan-advisory", 'tools.sh" pip-audit', 'scripts/pip_audit.py"'),
+        ("scan-iac", 'tools.sh" only helm yq jq uv', 'run.sh" scan-iac.sh'),
+    ],
+)
+def test_a_check_s_pinned_tool_is_installed_before_it_runs(name, install, check):
+    found = commands(name)
+    (first,) = [n for n, run in enumerate(found) if install in run]
+    used = min(n for n, run in enumerate(found) if check in run)
+    assert first < used
+
+
+def test_the_image_build_of_a_pull_request_gets_the_release_s_build_arguments():
+    env = step_env("check-image", "Build the image locally")
+    assert env["SOURCE_URL"] == "${{ github.server_url }}/${{ github.repository }}"
+    assert env["VCS_REF"] == "${{ github.sha }}"
+    assert env["ENTRY"] == "${{ inputs.entry }}"
+    images = load("reusable-container-hardening.yml")["jobs"]
+    entries = [
+        step["with"]["entry"]
+        for job in images.values()
+        for step in steps(job)
+        if step.get("uses") == "$/.github/actions/check-image"
+    ]
+    assert entries == ["${{ toJSON(matrix) }}"]
+
+
+def test_the_title_job_has_no_token_right_no_secret_no_checkout_and_no_other_action():
+    job = load("reusable-pr-title.yml")["jobs"]["title"]
+    assert job["permissions"] == {}
+    assert [s["uses"] for s in steps(job) if "uses" in s] == ["$/.github/actions/check-pr-title"]
+    (step,) = action("check-pr-title")
+    assert "uses" not in step
+    assert "secrets." not in (WORKFLOWS / "reusable-pr-title.yml").read_text()
+    assert "token" not in str(step).lower()
+
+
+def test_no_two_uploads_to_code_scanning_share_a_category():
+    found = []
+    for workflow, name, job in every_job():
+        for step in steps(job):
+            if step.get("uses") != "$/.github/actions/upload-findings":
+                continue
+            category = step["with"]["category"]
+            matrix = job.get("strategy", {}).get("matrix", {})
+            if "matrix.scanner" in category:
+                found += [
+                    category.replace("${{ matrix.scanner }}", one) for one in matrix["scanner"]
+                ]
+            else:
+                found.append(category)
+        assert not any("codeql-action/upload-sarif" in s.get("uses", "") for s in steps(job)), (
+            workflow,
+            name,
+        )
+    assert len(found) >= 5 and len(found) == len(set(found)), found
+
+
+def test_a_refused_upload_is_red_and_one_line_names_the_artifact(tmp_path):
+    *_, send, report = action("upload-findings")
+    assert send["id"] == "send" and send["with"]["wait-for-processing"] is True
+    assert not any("continue-on-error" in step for step in action("upload-findings"))
+    assert report["if"] == "failure() && steps.send.outcome == 'failure'"
+    assert report["env"] == {"ARTIFACT": "${{ inputs.artifact }}"}
+    argv = ["bash", "-eo", "pipefail", "-c", report["run"]]
+    env = {"ARTIFACT": "sarif-x", "PATH": "/usr/bin:/bin"}
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, check=True)
+    (line,) = done.stdout.splitlines()
+    assert line.startswith("::error::") and "sarif-x" in line

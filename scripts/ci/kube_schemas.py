@@ -28,6 +28,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -156,7 +157,14 @@ def read_sources() -> list[list[str]]:
         fields = line.split("\t")
         if len(fields) != SOURCE_FIELDS or not all(fields):
             die(f"malformed source (need {SOURCE_FIELDS} tab-separated fields): {line}")
+        if not fields[2].startswith("https://"):
+            die(f"{fields[0]}: only https sources are fetched: {fields[2]}")
+        if not re.fullmatch(r"[0-9a-f]{64}", fields[3]):
+            die(f"{fields[0]}: not a sha256: {fields[3]}")
         rows.append(fields)
+    kinds = [kind for row in rows for kind in row[4].split(",")]
+    if twice := sorted({kind for kind in kinds if kinds.count(kind) > 1}):
+        die(f"listed more than once in {SOURCES}: {', '.join(twice)}")
     if not rows:
         die(f"no source in {SOURCES}")
     return rows

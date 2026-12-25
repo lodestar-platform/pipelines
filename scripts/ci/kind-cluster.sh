@@ -6,7 +6,8 @@
 #
 # Usage: kind-cluster.sh create NAME LEG | state NAME | delete NAME
 #   create   create the cluster and wait until its nodes are Ready; a name that exists is refused
-#   state    show nodes, Pods, Jobs and events (from inside the node, so the kubectl is the cluster's own)
+#   state    show nodes, Pods, Jobs and events (from inside the node, so the kubectl is the cluster's own),
+#            and the port-forwards' logs in $RUNNER_TEMP/kind-forward
 #   delete   delete the cluster that create made (.local/kind/cluster.created holds its name); else nothing
 # Exit codes: 0 done (state: always); 1 the cluster, its kubeconfig or its marker is already there; 2 misuse;
 # else kind's or docker's.
@@ -56,6 +57,12 @@ case "${action}:$#" in
     in_node get nodes -o wide || true
     in_node get pods,jobs -A -o wide || true
     in_node get events -A --sort-by=.lastTimestamp | tail -n 60 || true
+    # The logs of the project's port-forwards, one file for each forward and run.
+    for log in "${RUNNER_TEMP:-/nonexistent}"/kind-forward/*.log; do
+      [[ -f "${log}" ]] || continue
+      echo "== ${log##*/}"
+      tail -n 60 -- "${log}" || true
+    done
     ;;
   delete:2)
     if [[ -L "${marker}" || ! -f "${marker}" || "$(<"${marker}")" != "${name}" ]]; then

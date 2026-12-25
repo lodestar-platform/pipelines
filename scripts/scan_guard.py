@@ -438,6 +438,15 @@ def status_of(report: Path) -> str:
         return "no report"
 
 
+def unscanned(report: Path) -> int:
+    """How many items a scanner's report says it did not scan; the list itself may be cut."""
+    try:
+        data = json.loads(report.read_text(encoding="utf-8"))
+        return int(data.get("unscanned_count") or len(data.get("unscanned") or []))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return 0
+
+
 def sarif(args: list[str]) -> None:
     source, target, outcome = Path(args[0]), Path(args[1]), args[2]
     runs = json.loads(source.read_text(encoding="utf-8"))["runs"] if source.is_file() else []
@@ -504,6 +513,10 @@ def verdict(args: list[str]) -> int:
         return 0
     if code == 0 and status != "GREEN":
         code = 3
+    if count := unscanned(report):
+        line = f"{count} item(s) not scanned; the artifact holds the report"
+        print(f"::warning title={shown(name)}::{line}")
+        summary(f"{shown(name)}: {line}")
     meaning = {0: "scanned, nothing found", 1: "findings or a tool error", 127: "no scanner"}
     said = meaning.get(code, "not (completely) scanned")
     summary(f"{shown(name)}: `{shown(status)}`, exit {code}: {said}")

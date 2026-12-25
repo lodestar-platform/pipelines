@@ -90,6 +90,10 @@ read -r KUBERNETES_VERSION SPEC_SHA < <(awk -F'\t' -v v="${K8S_VERSION:-}" \
   '$1 == "k8s-openapi" && (v == "" || $2 == v) {print $2, $5; exit}' "${own}/tools/pins.tsv") || true
 [[ -n "${KUBERNETES_VERSION:-}" ]] ||
   die "kubeconform: tools/pins.tsv has no k8s-openapi row${K8S_VERSION:+ for ${K8S_VERSION}}"
+# Without K8S_VERSION the schemas are those of the chart's kubeVersion floor, or none.
+floor="$(sed -n "s/^kubeVersion:[[:space:]]*[\"']\{0,1\}>=[[:space:]]*v\{0,1\}\([0-9]*\.[0-9]*\).*/\1/p" "${CHART}/Chart.yaml" 2>/dev/null || true)"
+[[ -z "${floor}" || -n "${K8S_VERSION:-}" || "${KUBERNETES_VERSION}" == "${floor}".* ]] ||
+  die "kubeconform: the chart's kubeVersion floor is ${floor}, the pinned schemas are ${KUBERNETES_VERSION}"
 SPEC="${TOOLS_DIR}/opt/k8s-openapi-${KUBERNETES_VERSION}/k8s-openapi"
 [[ -f "${SPEC}" ]] || die "kubeconform: ${SPEC} is missing: run make tools"
 [[ "$(sha256::hash "${SPEC}")" == "${SPEC_SHA:-}" ]] || die "kubeconform: ${SPEC} does not match its pin; reinstall it"

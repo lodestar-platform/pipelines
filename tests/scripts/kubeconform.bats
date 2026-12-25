@@ -367,3 +367,13 @@ nosha() {
   [[ "${output}" == *"its Chart.yaml is a link"* ]]
   run ! stub_called "helm"
 }
+
+@test "the schemas are those of the chart's kubeVersion floor, or the check fails" {
+  for floor in '">=1.0.0-0"' "'>= 1.0.0'" '">=v1.0.3"'; do
+    printf 'kubeVersion: %s\n' "${floor}" >"${P}/charts/app/Chart.yaml"
+    run -0 bash "${SCRIPT}"
+  done
+  printf 'kubeVersion: ">=1.1.0-0"\n' >"${P}/charts/app/Chart.yaml"
+  run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"kubeVersion floor is 1.1, the pinned schemas are 1.0.0"* ]]
+}

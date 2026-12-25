@@ -20,12 +20,13 @@ that finds no pin at all is an error.
     project's `scripts/tools.sh mise lock` when the lock lags; --check runs nothing of the
     project.
   * SECURITY_CONFIG [infra/security/config.yaml]: the vendor still publishes a checksum for each
-    pinned scanner release (tools-install.sh reads it at install time, so nothing is recorded).
+    pinned scanner release (tools-install.sh reads it at install time, so nothing is recorded); a
+    Renovate annotation of a pin names the repository the checksum comes from.
   * CRD_SOURCES [charts/app/ci/crds/sources.tsv]: the recorded sha256 is that of the file at the
     row's version.
   * PNPM_DOCKERFILE and PNPM_DOCKERFILE_ASTRO [Dockerfile.frontend, Dockerfile.frontend-astro]:
     PNPM_VERSION and the two PNPM_SHA256 build arguments follow mise.toml, mise.lock and the
-    release. A refresh writes them.
+    release. A refresh writes them. One that project.yaml names under `dockerfiles` must be there.
 
 SOURCES and CONFIG_SOURCES are the one place that says where each tool's checksum comes from, and
 so which hosts are contacted. Every row's url is checked before the first request. With --base REF
@@ -1276,11 +1277,35 @@ def refused(pins: list[Pin], tools: dict[str, str], crds: list[CrdSource]) -> li
     return found
 
 
+def declared_dockerfiles() -> set[str]:
+    """The names in the `dockerfiles:` list of the project's project.yaml."""
+    path = ROOT / "project.yaml"
+    if not path.is_file():
+        return set()
+    text = re.sub(r"#.*", "", path.read_text())
+    block = re.search(r"^dockerfiles:(.*(?:\n(?:[ \t-].*)?)*)", text, re.MULTILINE)
+    return set(re.findall(r"[A-Za-z0-9_./-]+", block[1])) if block else set()
+
+
+def config_annotations(text: str) -> list[str]:
+    """The scanner pins whose Renovate annotation names another repository than the one checked."""
+    found = re.findall(r"depName=(\S+)[ \t]*\n[ \t]+([a-z][a-z0-9-]*): v", text)
+    return [
+        f"{name}: the annotation names {repo}, the checksums are those of {CONFIG_SOURCES[name][0]}"
+        for repo, name in found
+        if name in CONFIG_SOURCES and repo != CONFIG_SOURCES[name][0]
+    ]
+
+
 def run(*, check: bool, base: str, names: list[str]) -> int:
     paths = {setting: source(setting) for setting in SETTINGS}
     for setting, path in paths.items():
         if path is None:
             out(f"not checked: {SETTINGS[setting]} is not there ({setting})")
+    declared = declared_dockerfiles()
+    for setting in ("PNPM_DOCKERFILE", "PNPM_DOCKERFILE_ASTRO"):
+        if paths[setting] is None and SETTINGS[setting] in declared:
+            fail(f"project.yaml names {SETTINGS[setting]}, which is not there")
     pins_path, config_path = paths["PINS"], paths["SECURITY_CONFIG"]
     crd_path, reqs = paths["CRD_SOURCES"], paths["REQS"]
     toml, mise_lockfile = paths["MISE_TOML"], paths["MISE_LOCK"]
@@ -1301,6 +1326,7 @@ def run(*, check: bool, base: str, names: list[str]) -> int:
     bad += [
         f"ERROR config.yaml {entry}: not a version that is read" for entry in config_unread(config)
     ]
+    bad += [f"ERROR config.yaml {entry}" for entry in config_annotations(config)]
     for line in bad:
         out(line)
     if bad:

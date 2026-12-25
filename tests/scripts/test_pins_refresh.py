@@ -1602,3 +1602,110 @@ def test_a_key_of_mise_toml_that_the_check_does_not_know_is_a_problem(
 def test_the_options_the_template_uses_are_known() -> None:
     tool = {"version": "1.3.0", "platforms": {"linux-x64": {"rename_exe": "untt"}}}
     assert pr.mise_config_problems({"tools": {"github:helm-unittest/helm-unittest": tool}}) == []
+
+
+@pytest.mark.parametrize("listed", ["[Dockerfile.backend, {}]", "\n  - Dockerfile.backend\n  - {}"])
+@pytest.mark.parametrize("name", ["Dockerfile.frontend", "Dockerfile.frontend-astro"])
+def test_a_dockerfile_that_project_yaml_names_must_be_there(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, listed: str
+) -> None:
+    _tools_pins(tmp_path)
+    (tmp_path / "project.yaml").write_text(f"dockerfiles: {listed.format(name)}\nname: x\n")
+    assert pr.main(["--check"]) == 1
+    assert capsys.readouterr().err == (
+        f"pins-refresh: project.yaml names {name}, which is not there\n"
+    )
+
+
+def test_a_project_yaml_without_the_dockerfile_leaves_it_not_checked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub(monkeypatch, GOOD_SUMS)
+    _tools_pins(tmp_path)
+    (tmp_path / "project.yaml").write_text(
+        "dockerfiles: [Dockerfile.backend] # not Dockerfile.frontend\nname: Dockerfile.frontend\n"
+    )
+    assert pr.main(["--check"]) == 0
+    assert "not checked: Dockerfile.frontend is not there" in capsys.readouterr().out
+
+
+def test_a_missing_pins_file_is_one_line_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PINS", str(tmp_path / "gone.tsv"))
+    assert pr.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "gone.tsv" in err
+
+
+def test_every_scanner_pin_of_this_repository_names_the_repository_it_is_checked_against() -> None:
+    found = re.findall(r"depName=(\S+)\n  ([a-z][a-z0-9-]*): v", CONFIG.read_text())
+    assert {name: repo for repo, name in found} == {
+        name: source[0] for name, source in pr.CONFIG_SOURCES.items()
+    }
+
+
+def test_an_annotation_that_names_another_repository_fails_before_any_fetch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen = _stub(monkeypatch, GOOD_SUMS)
+    _tools_pins(tmp_path)
+    (tmp_path / "config.yaml").write_text(
+        "tools:\n  # renovate: datasource=github-releases depName=evil/syft\n  syft: v1.0.0\n"
+    )
+    monkeypatch.setenv("SECURITY_CONFIG", "config.yaml")
+    assert pr.main(["--check"]) == 1
+    assert "syft: the annotation names evil/syft" in capsys.readouterr().out
+    assert seen == []
+
+
+def test_a_lock_entry_whose_backend_is_not_its_keys_is_a_problem() -> None:
+    right, wrong = "aqua:jqlang/jq", "aqua:jqlangz/jq"
+    lock = MISE_LOCK.read_text()
+    assert f'backend = "{right}"' in lock
+    lock = lock.replace(f'backend = "{right}"', f'backend = "{wrong}"', 1)
+    assert pr.mise_url_problems(MISE_TOML.read_text(), lock) == [
+        f"{right}: backend {wrong}, mise.toml says {right}"
+    ]
+
+
+def test_a_github_tool_without_a_recorded_vendor_source_is_a_problem() -> None:
+    config = MISE_TOML.read_text() + '"github:example/tool" = "1.0.0"\n'
+    empty = "[tools]\n"
+    assert VENDOR_CROSS_CHECK(config, empty) == [
+        "github:example/tool: no vendor checksum source in MISE_VENDOR_SUMS"
+    ]
+
+
+def test_a_refresh_fails_when_mise_lock_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "scripts").mkdir()
+    tools_sh = tmp_path / "scripts" / "tools.sh"
+    tools_sh.write_text("#!/bin/sh\nexit 1\n")
+    tools_sh.chmod(0o755)
+    _mise_files(tmp_path, _lagging(), MISE_LOCK.read_text())
+    assert pr.main([]) == 1
+    assert "`scripts/tools.sh mise lock` failed" in capsys.readouterr().out
+
+
+def test_a_write_of_a_dockerfile_stopped_at_the_rename_leaves_the_old_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    toml, lock = _mise_files(tmp_path, PNPM_CONFIG, PNPM_LOCK)
+    dockerfile = tmp_path / "Dockerfile.frontend"
+    dockerfile.write_text(STALE)
+    _pnpm_release(monkeypatch, "d" * 64)
+
+    def stop(_self: Path, _target: Path) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Path, "replace", stop)
+    with pytest.raises(KeyboardInterrupt):
+        pr.run_pnpm(dockerfile, toml, lock, check=False)
+    assert dockerfile.read_text() == STALE
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "Dockerfile.frontend",
+        "mise.lock",
+        "mise.toml",
+    ]

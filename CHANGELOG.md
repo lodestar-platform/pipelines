@@ -86,6 +86,12 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- `kubeconform.sh` fails when no pinned schemas are those of the chart's `kubeVersion` floor, and `kube_schemas.py` when
+  a CRD kind is listed twice or a source is not https with a sha256.
+- The pin check fails for a Dockerfile that `project.yaml` names and that is missing, and for a Renovate annotation in
+  `config.yaml` that names another repository than the pin's checksum comes from.
+- A SARIF upload that code scanning refuses or does not process is one error line that names the artifact.
+- The scan verdict names how many items were not scanned. The state of a failed cluster job shows the port-forward logs.
 - The chart gate finds the Helm plugin of the chart tests in a project whose Makefile sets `HELM_PLUGINS`.
 - `nested-actions-check.sh` reads `$/PATH` in another repository's workflow or action as that repository at the
   same commit; it refused it.
