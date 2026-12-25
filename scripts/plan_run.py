@@ -148,9 +148,9 @@ def changed_parts(base: str | None, filtered: bool) -> dict[str, bool]:
     return {name: value == "true" for name, _, value in (li.partition("=") for li in out.split())}
 
 
-def tracked(commit: str, *under: str, what: str = "--name-only") -> list[str]:
+def tracked(commit: str, *under: str, what: str | None = "--name-only") -> list[str]:
     """One record for each file of the commit, whatever bytes its name has."""
-    argv = ["git", "ls-tree", "-r", "-z", what, commit, "--", *under]
+    argv = ["git", "ls-tree", "-r", "-z", *([what] if what else []), commit, "--", *under]
     done = subprocess.run(argv, stdout=subprocess.PIPE, check=False)
     if done.returncode != 0:
         raise Refused(f"git ls-tree failed with {done.returncode}")
@@ -220,8 +220,10 @@ def base_listed(commit: str, folder: Path) -> list[str]:
 def check_manifests(own: list[str], allowed: list[str]) -> None:
     """Only a part's own manifest may be anywhere unlisted; a submodule hides what it holds."""
     known = {"pyproject.toml", *(f"{name}/package.json" for name in own)}
-    for record in tracked("HEAD", what="--format=%(objectmode) %(path)"):
-        mode, _, name = record.partition(" ")
+    # Not --format: its %(path) quotes an unusual name, and a quoted manifest goes unseen.
+    for record in tracked("HEAD", what=None):
+        about, _, name = record.partition("\t")
+        mode = about.partition(" ")[0]
         above, _, last = name.rpartition("/")
         submodule = mode == "160000"
         if not submodule and (last not in project_parts.MANIFESTS or name in known):

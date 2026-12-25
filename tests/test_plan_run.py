@@ -663,3 +663,9 @@ def test_a_file_name_that_is_no_text_does_not_stop_the_plan(project, tmp_path):
         pass
     commit(project, ALL)
     run(project, tmp_path, event="push")
+
+
+@pytest.mark.parametrize("folder", ["é", 'a"b', "a\tb"])
+def test_a_manifest_in_a_folder_with_an_unusual_name_is_found(project, tmp_path, folder):
+    commit(project, {**ALL, f"{folder}/package.json": "{}\n"})
+    assert "manifest" in run(project, tmp_path, event="push", code=2).stderr
