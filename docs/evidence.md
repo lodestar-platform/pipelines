@@ -2,6 +2,7 @@
 
 `scripts/evidence.py` turns the results of an image's checks into the documents that the workflow signs. A document
 says `passed` only for a check that finished and passed. Provenance and SBOM keep their standard types.
+`reusable-build-sign-attest.yml` writes and signs them ([README.md](README.md#release-the-images)).
 
 | Type | Schema in `policy/predicates/` | `summary` | Failed when |
 |---|---|---|---|

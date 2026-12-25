@@ -20,11 +20,12 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
 | `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/part_settings.py`, `scripts/config_guard.py`, `scripts/unbuilt_dockerfiles.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
 | `scripts/evidence.py`, `policy/predicates/` | the documents that are signed for an image ([evidence.md](evidence.md)) |
+| `scripts/image_release.py`, `scripts/ci/release-image.sh`, `scripts/ci/gate-run.sh` | the image workflow's plan, checks, documents and registry steps ([Release the images](#release-the-images)) |
 | `scripts/ci-runs.sh`, `scripts/verify-image.sh` | the test results of a commit, and the check of a signed image ([evidence.md](evidence.md#verifying-an-image)) |
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
 | `scripts/scan_guard.py`, `scripts/secret_scan.py`, `scripts/pip_audit.py`, `scripts/sast.py`, `scripts/scorecard.py` | what the security scans read of a project, two of the scans, and the verdicts on CodeQL and Scorecard ([gates.md](gates.md#the-security-scans)) |
 | `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
-| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `scan-k8s`, `upload-findings`, `plan-codeql`, `clear-codeql-settings`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides` | their steps, so that scripts and pins come from the called commit |
+| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `scan-k8s`, `upload-findings`, `plan-codeql`, `clear-codeql-settings`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides`, `check-release`, `plan-release`, `build-release-image`, `create-image-index`, `make-image-sbom`, `scan-release-image`, `check-release-image`, `check-image-licences`, `scan-release-dast`, `summarize-tests`, `write-evidence`, `sign-release-image`, `verify-release-image`, `publish-latest`, `list-release-images` | their steps, so that scripts and pins come from the called commit |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
 
@@ -159,6 +160,57 @@ The planning job takes the base commit of a pull request from GitHub and fetches
 It sets `paths-unchanged` only on a pull request to the default branch, from the base's `.github/changes.yml`; without
 that file or a part's name that part runs. It sets `no-database` when neither the pull request nor its base has
 `alembic.ini`. A gate that is `off` inside a workflow that runs all the same runs as advisory.
+
+### Release the images
+
+`reusable-build-sign-attest.yml` builds each image of `.github/container-images.yml` once for each platform, checks
+that digest, and signs and attests only what passed. It runs on a push to the default branch or of a `v*` tag. On any
+other event it refuses, and nothing gets a right to write.
+
+```yaml
+name: Release
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+permissions: {}
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  images:
+    permissions:
+      actions: read # the CI results of the commit
+      contents: read
+      packages: write # the images, the signatures and the statements
+      id-token: write # keyless signing
+      attestations: write # GitHub's record of each statement
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-build-sign-attest.yml@vX.Y.Z
+```
+
+Name a final release tag: it is part of the identity that signs, and admission accepts only final tags. A full commit id
+is for a trial: its images are candidates, and `latest` does not move. Anything else is refused before a push.
+
+The project needs:
+
+- `.github/container-images.yml`, each repository below `ghcr.io/OWNER/REPO/`. DAST scans the image with the id
+  `backend`, at `dast.health_path` of `infra/security/config.yaml`.
+- A `ci` that calls `reusable-ci.yml` on the push to the default branch. The release waits for its `CI OK` and signs
+  only when it passed.
+- A public repository, or GitHub Enterprise Cloud with the variable `ATTESTATIONS_ENABLED` set to `true`.
+
+The order is: build and push by digest, the index under the immutable tag `VERSION-CHANNEL-SHA`, then the SBOM, the
+vulnerability scan, the image checks, the licences, DAST and the CI results beside each other, the documents
+([evidence.md](evidence.md)), signing, `verify-image.sh`, and at a final tag `vX.Y.Z` of the project `latest`. The gate
+plan sets each check's mode ([gates.md](gates.md)). A required check that failed stops the run before any signature. An
+advisory one says `failed` in its document; one that left no report has no document. The SBOM is made whatever the gate
+`sbom` says, because an image without it does not verify.
+
+The statements are on the index digest, the one a Pod names; each platform's SBOM is also on its platform digest. The
+outputs are `images`, `{"<id>": "repository@sha256:…"}` once every image verified, and the gate `report`.
+
+The inputs are `arm64` (default `false`), `healthcheck-exempt-ids`, `unsigned-base-images` and the folders of the
+parts, as `reusable-ci.yml` takes them; give both the same values.
 
 ### The cluster tests and the live suite
 

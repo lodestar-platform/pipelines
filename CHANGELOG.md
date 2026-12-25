@@ -8,6 +8,10 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- `reusable-build-sign-attest.yml`: on a push to the default branch or of a `v*` tag it builds each image by digest,
+  runs the image gates on it, and signs, attests and verifies only what passed; `latest` moves at a final tag alone
+  (`docs/README.md`, "Release the images"). A caller grants `actions: read`, `packages`, `id-token` and
+  `attestations: write`. `plan-images` takes `arm64` and `repository-prefix`.
 - The evidence of an image: `scripts/evidence.py` writes the predicates for the vulnerability scan, the licences,
   DAST and the test summary, checked against `policy/predicates/` (`docs/evidence.md`). A required check that failed
   or did not finish leaves no file.

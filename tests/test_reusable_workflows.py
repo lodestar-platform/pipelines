@@ -750,7 +750,11 @@ def test_a_pull_requests_images_get_no_registry_no_secret_and_no_push():
     plan = "\n".join(commands("plan-images"))
     assert "container_matrix.py" in plan and "unbuilt_dockerfiles.py" in plan
     (step,) = [s for s in action("plan-images") if s.get("id") == "matrix"]
-    assert step["env"]["BUILD_ARM64"] == "false"
+    # linux/amd64 only: the input's default, which this workflow leaves alone.
+    action_file = yaml.safe_load((ACTIONS / "plan-images/action.yml").read_text())
+    assert step["env"]["BUILD_ARM64"] == "${{ inputs.arm64 }}"
+    assert action_file["inputs"]["arm64"]["default"] == "false"
+    assert "arm64" not in str(load(CONTAINERS)["jobs"]["plan"])
     built = "\n".join(commands("check-image"))
     order = ["verify-base-images.sh", "build-image.sh", 'image-checks.sh" --strict']
     assert [built.index(c) for c in order] == sorted(built.index(c) for c in order)
@@ -1651,7 +1655,8 @@ def test_only_the_uploads_may_write_and_only_codeql_reads_the_alerts():
     assert all(found == read for found in rights.values())
     assert CI["jobs"]["security"]["permissions"] == {**read, "security-events": "write"}
     writers = [p.name for p in WORKFLOWS.glob("reusable-*.yml") if ": write" in p.read_text()]
-    assert sorted(writers) == ["reusable-ci.yml", SECURITY]
+    # The image workflow writes on a push alone: tests/test_image_workflow.py.
+    assert sorted(writers) == ["reusable-build-sign-attest.yml", "reusable-ci.yml", SECURITY]
 
 
 @pytest.mark.parametrize("name", [*CODEQL, "scorecard"])
