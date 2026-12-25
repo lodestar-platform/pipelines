@@ -179,6 +179,28 @@ reasons for each gate (`not_applicable`); any other pair is refused. `paths-unch
 shown as code. `gate_planner.py expiring --overrides FILE --today DATE [--days 14]` lists the overrides that
 end within the days or have ended.
 
+## Parts
+
+The planning job says for each part of a project whether it is `run`, `unchanged` or `absent` (`parts` in the plan).
+The table of which gate belongs to which part is `scripts/parts.py`.
+
+| Part | In a project when | Gates |
+|---|---|---|
+| `backend` | `src`, `pyproject.toml`, `uv.lock` or `alembic.ini` is there | `lint`, `migration-lint`, `unit-tests`, `integration-tests`, `api-compatibility` |
+| `frontend` | its folder is there | `lint`, `unit-tests`, `api-compatibility`, `accessibility`, `lighthouse` |
+| `frontend-astro` | its folder is there | `lint`, `unit-tests`, `accessibility`, `lighthouse` |
+| `docs` | the docs site's folder is there | `docs` |
+
+- `absent`: neither the pull request nor its base has it. A folder that the pull request removes still counts, so its
+  jobs run and fail until the removal is merged with an override or by someone who may bypass the check.
+- `unchanged`: only on a pull request to the default branch, when the base's filter file answers false for the part's
+  name (`frontend_astro` for `frontend-astro`). Everything else is `run`.
+- A gate is switched off only when every part that holds it is unchanged or absent: `paths-unchanged` if one is
+  unchanged, else `no-frontend`, `no-backend` or `no-docs` where the policy allows it. `lint` and `unit-tests` have no
+  such reason: in a project without any part they stay required and fail.
+- A call of `reusable-ci.yml` runs when a part of one of its gates is `run`. The frontend's call also runs for a change
+  of the backend alone, for the OpenAPI drift check; its other jobs are then skipped.
+
 ## The final check
 
 ```bash
@@ -193,10 +215,13 @@ JSON object with each of its gates and the real result of that gate's jobs (`suc
 - `needs` and the job map name the same jobs;
 - every gate in the map is in the plan, the plan holds every gate, and every gate that is not `off` has a job;
 - a call ended in `success` and reports each of its gates and no other;
-- a required gate reports `success`, and a gate reports `skipped` only when the plan has it `off`;
+- a required gate reports `success`, and a gate reports `skipped` only when the plan has it `off`, or every part that
+  starts it in that call is `unchanged` or `absent`;
+- a required gate is started by at least one part that runs;
 - every floor gate that runs in the plan's context is `required` (only `signed-images` may be off, for
   `no-images`);
-- a skipped call has only gates that are `off`;
+- a skipped call has only gates that are `off` or that no running part starts there; a part that is `run`, unknown or
+  missing from the plan runs;
 - a job without gates ended in `success`.
 
 An advisory or off gate that reports `failure` or `cancelled` is a warning. Everything else fails. Exit 1 on a

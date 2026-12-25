@@ -24,14 +24,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The read-only job token only lifts the GitHub API rate limit; it goes to api.github.com only.
-      - name: Check every pinned checksum
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: scripts/pins-refresh.sh --check
       # Every hashed lock still resolves (nothing is installed): no other step would see a version that another
       # row of its lock does not allow.
       - name: Resolve every Python lock
         run: |
           scripts/tools.sh only uv
           scripts/locks-check.sh
+      # The read-only job token only lifts the GitHub API rate limit; it goes to api.github.com only.
+      - name: Check every pinned checksum
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/pins-refresh.sh --check

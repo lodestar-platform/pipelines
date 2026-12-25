@@ -18,9 +18,10 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `.github/actions/` | `setup-python` and `setup-node`, the setup steps of a project (below) |
 | `policy/` | the gates, the three profiles and the schema of the override file |
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
-| `scripts/plan_run.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/yaml-venv.sh` | the planning job, a called workflow's report, the backend's settings, a Python with PyYAML |
+| `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
+| `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
 | `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
-| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests` | their steps, so that scripts and pins come from the called commit |
+| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets` | their steps, so that scripts and pins come from the called commit |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
 
@@ -43,17 +44,24 @@ jobs:
   ci:
     permissions:
       contents: read
-    uses: lodestar-platform/pipelines/.github/workflows/reusable-ci.yml@vX.Y.Z
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-ci.yml@COMMIT_OF_THE_RELEASE_TAG # vX.Y.Z
 ```
 
-Pin a release tag. These are all the permissions the called jobs ask for; with fewer, the run ends before any job
+Pin the commit of a release tag, in full, with `# vX.Y.Z` behind it. Never pin the commit of a pull request: a call by
+commit works only while that commit is on a branch or a tag ([troubleshooting](#troubleshooting)). These are all the permissions the called jobs ask for; with fewer, the run ends before any job
 starts. The required check is `ci / CI OK`. `edited` covers a new title and a new base branch.
 
 | Workflow | Gates | What it needs of the project |
 |---|---|---|
 | `reusable-ci.yml` | plans, calls the others, ends with `CI OK` | `project.yaml`; `.github/changes.yml` if parts are to be skipped |
 | `reusable-backend.yml` | `lint`, `migration-lint`, `unit-tests`, `integration-tests` | `uv.lock`, `mise.toml`, `scripts/tools.sh`, `.squawk.toml`, `alembic.ini`, and the make targets `ruff-format-check`, `ruff-lint`, `mypy-check`, `env-docs-check`, `unit-test`, `ci-test-integration`, `e2e-test` |
+| `reusable-frontend.yml` | `lint`, `unit-tests`, `api-compatibility` (OpenAPI drift only), `accessibility`, `lighthouse` | `mise.toml`, `scripts/tools.sh`; in the frontend's folder `package.json` with `packageManager`, `pnpm-lock.yaml`, `lighthouserc.json`, the scripts `lint`, `format-check`, `typecheck`, `build`, `test:unit`, `test:coverage`, `test:a11y` and Playwright and `lhci`; the make targets `openapi-drift-check` and `ci-frontend-guards` |
+| `reusable-frontend-astro.yml` | `lint`, `unit-tests`, `accessibility` (all browser tests and axe), `lighthouse` | the same files in its folder, the scripts `lint`, `format-check`, `typecheck`, `test:unit`, `build`, `test:e2e`; a Dockerfile whose server takes `PORT` and answers `/healthz` |
+| `reusable-docs-site.yml` | `docs` | `mise.toml`, `scripts/tools.sh`; in the docs site's folder the scripts `test`, `build`, `test:a11y`; the make target `ci-docs-guards`. It uploads nothing to Pages |
 | `reusable-pr-title.yml` | `pr-title` | nothing |
+
+`make ci-frontend-guards` and `make ci-docs-guards` run the project's own configuration tests; a missing target fails
+the gate. The guards of the frontends run with the frontends installed.
 
 `CI OK` fails for every gate of the plan that no called workflow runs yet. Today only the gates above are run, so
 a project cannot pass it before the other workflows are here.
@@ -67,6 +75,17 @@ Settings, under `with:` of the `uses:` job. None switches a gate off; a wrong va
 | `advisory-python-versions` | `["3.14"]` | a JSON list: unit tests that only warn; may be `[]` |
 | `unit-tools` | `helm4 helm-unittest yq jq node promtool crd-sources` | what the unit tests need, installed by the project's `scripts/tools.sh` |
 | `coverage-floor` | `85` | 1 to 100; the project's own `fail_under` holds too |
+| `frontend-directory` | `frontend-nextjs` | the frontend's folder |
+| `astro-directory` | `frontend-astro` | the static frontend's folder |
+| `docs-directory` | `docs-site` | the docs site's folder |
+| `astro-dockerfile` | `Dockerfile.frontend-astro` | the image Lighthouse runs against |
+| `astro-lighthouse-port` | `3419` | the port of the URLs in its `lighthouserc.json` |
+
+A folder is a path inside the project, without `..` or a link. A folder other than the default must be in the project,
+in the pull request or its base. Node and pnpm are the versions of the project's `mise.toml`.
+
+A part is skipped only when it did not change, or the project does not have it ([gates.md](gates.md#parts)). So give a
+project that skips parts these names in `.github/changes.yml`: `backend`, `frontend`, `frontend_astro`, `docs`.
 
 Group the runs by the pull request's number, as above: after a merge `github.ref` of a pull request's event is the
 default branch, and an edited title would cancel the run of main.
@@ -76,10 +95,9 @@ counts for its commit, so a manual run on another branch could otherwise stand i
 reason a pull request to another branch has to meet the default branch's bar too, and one that is merged is refused.
 
 The planning job takes the base commit of a pull request from GitHub and fetches it when the checkout lacks it.
-It sets `paths-unchanged` for the backend's gates only on a pull request to the default branch whose
-`.github/changes.yml` answers `backend=false`; without that file or that name they run. It sets `no-database` when
-neither the pull request nor its base has `alembic.ini`. A gate that is `off` inside a workflow that runs all the
-same runs as advisory.
+It sets `paths-unchanged` only on a pull request to the default branch, from the base's `.github/changes.yml`; without
+that file or a part's name that part runs. It sets `no-database` when neither the pull request nor its base has
+`alembic.ini`. A gate that is `off` inside a workflow that runs all the same runs as advisory.
 
 ## The gate scripts
 
@@ -191,6 +209,11 @@ on download; `squawk` publishes none, so its lock holds the digest GitHub comput
 
 This repository checks its own pins: CI's `pins` job for the rows a pull request to `main` changes, every row on a push
 to `main`, for a pull request to another branch and once a week (`.github/workflows/pins.yml`).
+
+The same job runs `scripts/locks-check.sh` on every run: each `tools/requirements/*.txt` must resolve with its hashes,
+from wheels only, for the Python of `tools/pins.tsv` (`pyyaml.txt` also for the machine's `python3`). Nothing is
+installed. It takes no argument and needs `uv` and the network. Exit codes: 0 resolves; 1 a lock does not, or there is
+none; 2 misuse; 127 missing tool.
 
 ## The image and release scripts
 
@@ -517,3 +540,24 @@ make check   # everything CI runs
 ```
 
 One area only: `make workflows-check`, `make scripts-check`, `make python-check` or `make secrets-check`.
+
+## Troubleshooting
+
+### A run ends with "workflow file issue" and no job
+
+- **Symptom:** the project's run fails at once, GitHub says "workflow file issue", and there is no job and no log.
+- **Evidence:** seen on 2026-12-24. The call named a commit; it worked while the commit's branch existed and ended this
+  way after the branch was deleted.
+- **Cause:** a reusable workflow called by commit is found only while that commit is on a branch or a tag.
+- **Fix:** pin the commit of a release tag, with `# vX.Y.Z` behind it. Never pin the commit of a pull request.
+
+The same message with no job also comes from a caller that grants fewer permissions than the example above.
+
+### An update of a Python lock is green, but the tool cannot be installed
+
+- **Symptom:** a dependency update passes every check; later `scripts/tools.sh checkov` cannot install a set that fits.
+- **Evidence:** Dependabot's asteval 1.0.9 (pull request 12, closed) was green, although checkov 3.4.15 needs
+  asteval 1.0.6.
+- **Cause:** no job installed or resolved `tools/requirements/*.txt`, and `tools.sh` installs a lock with `--no-deps`.
+- **Fix:** the job "Pins against the vendors" now resolves every lock (`scripts/locks-check.sh`). When it is red, do
+  not take the single row: compile the lock again, so that the tool's own requirements decide the version.

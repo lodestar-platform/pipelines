@@ -8,6 +8,11 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- The frontends and the docs site in the shared CI: `reusable-frontend.yml`, `reusable-frontend-astro.yml` and
+  `reusable-docs-site.yml`. The plan now says for each part (backend, frontends, docs) whether it runs, did not change
+  or is absent, and the final check accepts a skip only by that. A project needs the make targets
+  `ci-frontend-guards` and `ci-docs-guards`.
+- The pins job resolves every Python lock (`scripts/locks-check.sh`), so an update that cannot be installed is red.
 - The frame of the shared CI: `reusable-ci.yml` plans the gates from the project's base and head, calls the
   workflows and ends with `CI OK`, which reads a report of each gate from every call. `reusable-backend.yml`
   (lint, migration lint, unit and integration tests) and `reusable-pr-title.yml`. `check_workflows.py` accepts
