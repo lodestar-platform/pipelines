@@ -25,7 +25,7 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
 | `scripts/scan_guard.py`, `scripts/secret_scan.py`, `scripts/pip_audit.py`, `scripts/sast.py`, `scripts/scorecard.py` | what the security scans read of a project, two of the scans, and the verdicts on CodeQL and Scorecard ([gates.md](gates.md#the-security-scans)) |
 | `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
-| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `scan-k8s`, `upload-findings`, `plan-codeql`, `clear-codeql-settings`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides`, `check-release`, `plan-release`, `build-release-image`, `create-image-index`, `make-image-sbom`, `scan-release-image`, `check-release-image`, `check-image-licences`, `scan-release-dast`, `summarize-tests`, `write-evidence`, `sign-release-image`, `verify-release-image`, `publish-latest`, `list-release-images` | their steps, so that scripts and pins come from the called commit |
+| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `scan-k8s`, `upload-findings`, `plan-codeql`, `clear-codeql-settings`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides`, `check-release`, `plan-release`, `build-release-image`, `create-image-index`, `make-image-sbom`, `scan-release-image`, `check-release-image`, `check-image-licences`, `scan-release-dast`, `summarize-tests`, `write-evidence`, `sign-release-image`, `verify-release-image`, `publish-latest`, `list-release-images`, `pick-output` | their steps, so that scripts and pins come from the called commit |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
 
@@ -115,8 +115,9 @@ A `.github/dependabot.yml` without a `cooldown` turns the workflow check red (zi
 
 `CI OK` fails for every gate of the plan that no called workflow runs yet: `ai-review` has none. On the default
 branch it names `sbom`, `vulnerability`, `licences` and `signed-images` without judging them: they run in
-[the release of the images](#release-the-images), which stops by itself when a required one fails. Every floor gate of a
-pull request has a job.
+[the release of the images](#release-the-images), which stops by itself when a required one fails. Without a job of a
+workflow that calls it, `CI OK` fails for a required one and warns for an advisory one. Every floor gate of a pull
+request has a job.
 
 Settings, under `with:` of the `uses:` job. None switches a gate off; a wrong value fails the run.
 
@@ -201,12 +202,24 @@ The project needs:
   only when it passed.
 - A public repository, or GitHub Enterprise Cloud with the variable `ATTESTATIONS_ENABLED` set to `true`.
 
-The order is: build and push by digest, the index under the immutable tag `VERSION-CHANNEL-SHA`, then the SBOM, the
-vulnerability scan, the image checks, the licences, DAST and the CI results beside each other, the documents
-([evidence.md](evidence.md)), signing, `verify-image.sh`, and at a final tag `vX.Y.Z` of the project `latest`. The gate
-plan sets each check's mode ([gates.md](gates.md)). A required check that failed stops the run before any signature. An
-advisory one says `failed` in its document; one that left no report has no document. The SBOM is made whatever the gate
-`sbom` says, because an image without it does not verify.
+The order is: build and push by digest, the index under a tag of this run alone, then the SBOM, the vulnerability
+scan, the image checks, the licences, DAST and the CI results beside each other, the documents
+([evidence.md](evidence.md)), signing, `verify-image.sh`, and then the tags. The gate plan sets each check's mode
+([gates.md](gates.md)). A required check that failed stops the run before any signature. An advisory one says `failed`
+in its document; one that left no report has no document. The SBOM is made whatever the gate `sbom` says, because an
+image without it does not verify.
+
+Nothing that is signed, attested, tagged or listed is taken from an artifact by its name: digests are job outputs, and
+the documents are downloaded by the id of their upload. Before signing, the index in the registry must hold exactly the
+platforms that were built. A release holds at most 6 images and 12 images and platforms. The test summary relies on the
+project's own workflow files at that commit: whoever can change them on the default branch can make it say passed.
+
+- **The release tag** `VERSION-CHANNEL-SHA` is set on the verified digest, and never moved. A tag that names another
+  digest fails the run: the commit was released before. That image stays; release a new commit, or delete that version
+  of the package and run the failed jobs again. A registry that does not answer also stops the run.
+- **`latest`** moves at a final tag `vX.Y.Z` of the project, and only when it is the highest final tag of the
+  repository. Otherwise it stays, and the summary says so.
+- One run at a time tags an image. GitHub keeps one waiting run: a third one cancels it; run its jobs again.
 
 The statements are on the index digest, the one a Pod names; each platform's SBOM is also on its platform digest. The
 outputs are `images`, `{"<id>": "repository@sha256:…"}` once every image verified, and the gate `report`.

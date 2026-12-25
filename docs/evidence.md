@@ -61,6 +61,11 @@ Files of an earlier call in `OUTDIR` are removed. It needs `gh` with a token tha
 Exit 0: written. Exit 1: no result in time, five failed rounds in a row, or an answer without one of its fields. Exit 2:
 misuse.
 
+## What each statement does not prove
+
+- `test-summary`: it relies on the workflow files of the project at that commit. A job that ends in `CI OK` counts, and
+  the project names its jobs itself: whoever can change the workflows on the default branch can make it say passed.
+
 ## Verifying an image
 
 `scripts/verify-image.sh` says whether an image is ours and what is proven about it. It needs `cosign`, `gh` (signed
