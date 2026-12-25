@@ -47,11 +47,12 @@ jobs:
     permissions:
       contents: read
       security-events: write # only the jobs that upload findings to code scanning get it
-    uses: lodestar-platform/pipelines/.github/workflows/reusable-ci.yml@COMMIT_OF_THE_RELEASE_TAG # vX.Y.Z
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-ci.yml@vX.Y.Z
 ```
 
-Pin the commit of a release tag, in full, with `# vX.Y.Z` behind it. Never pin the commit of a pull request: a call by
-commit works only while that commit is on a branch or a tag ([troubleshooting](#troubleshooting)). These are all the permissions the called jobs ask for; with fewer, the run ends before any job
+Name a final release tag, `vX.Y.Z`, not a commit and not a branch. The tag becomes part of the identity that signs an
+image, and clusters accept only final tags. A release tag here cannot be moved: releases are immutable. A trial may name
+a full commit; that works only while the commit is on a branch or a tag ([troubleshooting](#troubleshooting)). These are all the permissions the called jobs ask for; with fewer, the run ends before any job
 starts. GitHub gives a pull request from a fork a read-only token all the same. The required check is `ci / CI OK`. `edited` covers a new title and a new base branch.
 
 | Workflow | Gates | What it needs of the project |
@@ -689,7 +690,7 @@ One area only: `make workflows-check`, `make scripts-check`, `make python-check`
 - **Evidence:** seen on 2026-12-24. The call named a commit; it worked while the commit's branch existed and ended this
   way after the branch was deleted.
 - **Cause:** a reusable workflow called by commit is found only while that commit is on a branch or a tag.
-- **Fix:** pin the commit of a release tag, with `# vX.Y.Z` behind it. Never pin the commit of a pull request.
+- **Fix:** name a release tag, `@vX.Y.Z`. For a trial, name a commit that is on `main`.
 
 The same message with no job also comes from a caller that grants fewer permissions than the example above, such as one
 without `security-events: write`.
