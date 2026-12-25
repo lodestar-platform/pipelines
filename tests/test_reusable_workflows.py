@@ -1351,3 +1351,21 @@ def test_the_iac_scan_is_off_only_when_the_plan_says_so():
     assert spec == {"type": "boolean", "default": True}
     given = CI["jobs"]["security"]["with"]["run-iac-scan"]
     assert given == "${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode != 'off' }}"
+
+
+def test_the_chart_tests_find_the_helm_plugin_whatever_the_project_s_makefile_sets(tmp_path):
+    (tmp_path / "Makefile").write_text(
+        "export HELM_PLUGINS := $(CURDIR)/.tools/helm-plugins\n"
+        "ci-chart-tests:\n\t@echo plugins=$$HELM_PLUGINS\n"
+    )
+    step = next(s for s in action("check-chart") if "ci-chart-tests" in s.get("run", ""))
+    env = {"PATH": "/usr/bin:/bin", "OWN": "/own"}
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "plugins=/own/.tools/helm-plugins"
