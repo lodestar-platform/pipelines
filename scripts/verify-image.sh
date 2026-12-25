@@ -121,12 +121,14 @@ statement() {
     failed "$1"
     return
   fi
-  if ! why="$(jq -r --arg type "$2" --arg commit "${commit}" --arg profile "${profile}" --argjson ours "$3" '
+  if ! why="$(jq -r --arg type "$2" --arg commit "${commit}" --arg profile "${profile}" --argjson ours "$3" \
+    --argjson candidate "$((is_candidate))" '
     if type != "array" then error("not a list") elif length >= 1000 then error("too many statements") else . end
     | if length == 0 then "no statement" else
       [.[] | .verificationResult.statement
         | if .predicateType != $type then "a statement of another type"
           elif $ours | not then empty
+          elif .predicate.candidate and $candidate == 0 then "a statement made with a candidate of the CI"
           elif .predicate.result != "passed" then "a statement does not say passed"
           elif .predicate.commit != $commit then "a statement of another commit"
           elif .predicate.profile != $profile then "a statement of another profile"

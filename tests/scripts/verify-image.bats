@@ -109,6 +109,7 @@ PY
     '.[$att + "/test-summary/v1"][1].result = "failed"' \
     '.[$att + "/test-summary/v1"][1].profile = "fast"' \
     '.[$att + "/test-summary/v1"][0].commit = "other"' \
+    '.[$att + "/test-summary/v1"][0].candidate = true' \
     'del(.[$att + "/test-summary/v1"][0].result)'; do
     cp "${BATS_TEST_TMPDIR}/good.json" "${STUB_ATTESTATIONS}"
     edit "${case}"
@@ -131,6 +132,9 @@ PY
   [ "${status}" -eq 0 ]
   [[ "${output}" == *"candidate: not admitted anywhere"* ]]
   run ! stub_called identity-regex
+  edit '.[$att + "/test-summary/v1"][0].candidate = true'
+  STUB_SIGNER="${WORKFLOW}@${OTHER}" verify --candidate "${WORKFLOW}@${OTHER}"
+  [ "${status}" -eq 0 ]
   STUB_SIGNER="${WORKFLOW}@refs/tags/v1.2.3" verify --candidate "${WORKFLOW}@${OTHER}"
   [ "${status}" -eq 1 ]
 }
