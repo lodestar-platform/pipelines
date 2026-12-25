@@ -76,6 +76,7 @@ jobs:
       fail-level: ${{ steps.matrices.outputs.fail-level }}
       modes: ${{ steps.matrices.outputs.modes }}
       backend: ${{ steps.matrices.outputs.backend }}
+      backend-slot: ${{ steps.matrices.outputs.backend-slot }}
       vulnerability: ${{ steps.matrices.outputs.vulnerability }}
       licences: ${{ steps.matrices.outputs.licences }}
       dast: ${{ steps.matrices.outputs.dast }}
@@ -130,6 +131,19 @@ jobs:
     permissions:
       contents: read
       packages: write # push the image by digest
+    outputs:
+      digest-0: ${{ matrix.slot == 0 && steps.build.outputs.digest || '' }}
+      digest-1: ${{ matrix.slot == 1 && steps.build.outputs.digest || '' }}
+      digest-2: ${{ matrix.slot == 2 && steps.build.outputs.digest || '' }}
+      digest-3: ${{ matrix.slot == 3 && steps.build.outputs.digest || '' }}
+      digest-4: ${{ matrix.slot == 4 && steps.build.outputs.digest || '' }}
+      digest-5: ${{ matrix.slot == 5 && steps.build.outputs.digest || '' }}
+      digest-6: ${{ matrix.slot == 6 && steps.build.outputs.digest || '' }}
+      digest-7: ${{ matrix.slot == 7 && steps.build.outputs.digest || '' }}
+      digest-8: ${{ matrix.slot == 8 && steps.build.outputs.digest || '' }}
+      digest-9: ${{ matrix.slot == 9 && steps.build.outputs.digest || '' }}
+      digest-10: ${{ matrix.slot == 10 && steps.build.outputs.digest || '' }}
+      digest-11: ${{ matrix.slot == 11 && steps.build.outputs.digest || '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.platforms) }}
@@ -137,7 +151,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/build-release-image
+      - id: build
+        uses: $/.github/actions/build-release-image
         with:
           entry: ${{ toJSON(matrix) }}
           unsigned-base-images: ${{ inputs.unsigned-base-images }}
@@ -150,16 +165,26 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      packages: write # the index and its immutable tag
+      packages: write # the index and the tag of this run
+    outputs:
+      digest-0: ${{ matrix.slot == 0 && steps.index.outputs.digest || '' }}
+      digest-1: ${{ matrix.slot == 1 && steps.index.outputs.digest || '' }}
+      digest-2: ${{ matrix.slot == 2 && steps.index.outputs.digest || '' }}
+      digest-3: ${{ matrix.slot == 3 && steps.index.outputs.digest || '' }}
+      digest-4: ${{ matrix.slot == 4 && steps.index.outputs.digest || '' }}
+      digest-5: ${{ matrix.slot == 5 && steps.index.outputs.digest || '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.images) }}
     steps:
-      - uses: $/.github/actions/create-image-index
+      - id: index
+        uses: $/.github/actions/create-image-index
         with:
           id: ${{ matrix.id }}
           repository: ${{ matrix.repository }}
           tag: ${{ needs.plan.outputs.image-tag }}
+          platforms: ${{ needs.plan.outputs.platforms }}
+          build-outputs: ${{ toJSON(needs.build.outputs) }}
 
   # Made whatever the mode of the gate `sbom`: an image without its SBOM statement does not verify.
   sbom:
@@ -169,12 +194,34 @@ jobs:
     timeout-minutes: 20
     permissions:
       packages: read
+    outputs:
+      sbom-0: ${{ matrix.slot == 0 && steps.sbom.outputs.artifact-id || '' }}
+      sbom-1: ${{ matrix.slot == 1 && steps.sbom.outputs.artifact-id || '' }}
+      sbom-2: ${{ matrix.slot == 2 && steps.sbom.outputs.artifact-id || '' }}
+      sbom-3: ${{ matrix.slot == 3 && steps.sbom.outputs.artifact-id || '' }}
+      sbom-4: ${{ matrix.slot == 4 && steps.sbom.outputs.artifact-id || '' }}
+      sbom-5: ${{ matrix.slot == 5 && steps.sbom.outputs.artifact-id || '' }}
+      sbom-6: ${{ matrix.slot == 6 && steps.sbom.outputs.artifact-id || '' }}
+      sbom-7: ${{ matrix.slot == 7 && steps.sbom.outputs.artifact-id || '' }}
+      sbom-8: ${{ matrix.slot == 8 && steps.sbom.outputs.artifact-id || '' }}
+      sbom-9: ${{ matrix.slot == 9 && steps.sbom.outputs.artifact-id || '' }}
+      sbom-10: ${{ matrix.slot == 10 && steps.sbom.outputs.artifact-id || '' }}
+      sbom-11: ${{ matrix.slot == 11 && steps.sbom.outputs.artifact-id || '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.platforms) }}
     steps:
-      - uses: $/.github/actions/make-image-sbom
+      - id: slot
+        uses: $/.github/actions/pick-output
         with:
+          outputs: ${{ toJSON(needs.build.outputs) }}
+          name: digest
+          slot: ${{ matrix.slot }}
+          kind: digest
+      - id: sbom
+        uses: $/.github/actions/make-image-sbom
+        with:
+          digest: ${{ steps.slot.outputs.value }}
           id: ${{ matrix.id }}
           slug: ${{ matrix.slug }}
           repository: ${{ matrix.repository }}
@@ -189,6 +236,18 @@ jobs:
       contents: read
     outputs:
       failed: ${{ steps.check.outputs.failed }}
+      report-0: ${{ matrix.slot == 0 && steps.check.outputs.artifact-id || '' }}
+      report-1: ${{ matrix.slot == 1 && steps.check.outputs.artifact-id || '' }}
+      report-2: ${{ matrix.slot == 2 && steps.check.outputs.artifact-id || '' }}
+      report-3: ${{ matrix.slot == 3 && steps.check.outputs.artifact-id || '' }}
+      report-4: ${{ matrix.slot == 4 && steps.check.outputs.artifact-id || '' }}
+      report-5: ${{ matrix.slot == 5 && steps.check.outputs.artifact-id || '' }}
+      report-6: ${{ matrix.slot == 6 && steps.check.outputs.artifact-id || '' }}
+      report-7: ${{ matrix.slot == 7 && steps.check.outputs.artifact-id || '' }}
+      report-8: ${{ matrix.slot == 8 && steps.check.outputs.artifact-id || '' }}
+      report-9: ${{ matrix.slot == 9 && steps.check.outputs.artifact-id || '' }}
+      report-10: ${{ matrix.slot == 10 && steps.check.outputs.artifact-id || '' }}
+      report-11: ${{ matrix.slot == 11 && steps.check.outputs.artifact-id || '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.platforms) }}
@@ -196,9 +255,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: slot
+        uses: $/.github/actions/pick-output
+        with:
+          outputs: ${{ toJSON(needs.sbom.outputs) }}
+          name: sbom
+          slot: ${{ matrix.slot }}
+          kind: artifact
       - id: check
         uses: $/.github/actions/scan-release-image
         with:
+          sbom: ${{ steps.slot.outputs.value }}
           id: ${{ matrix.id }}
           slug: ${{ matrix.slug }}
           fail-level: ${{ needs.plan.outputs.fail-level }}
@@ -222,9 +289,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: slot
+        uses: $/.github/actions/pick-output
+        with:
+          outputs: ${{ toJSON(needs.build.outputs) }}
+          name: digest
+          slot: ${{ matrix.slot }}
+          kind: digest
       - id: check
         uses: $/.github/actions/check-release-image
         with:
+          digest: ${{ steps.slot.outputs.value }}
           id: ${{ matrix.id }}
           slug: ${{ matrix.slug }}
           repository: ${{ matrix.repository }}
@@ -241,6 +316,12 @@ jobs:
       contents: read
     outputs:
       failed: ${{ steps.check.outputs.failed }}
+      report-0: ${{ matrix.slot == 0 && steps.check.outputs.artifact-id || '' }}
+      report-1: ${{ matrix.slot == 1 && steps.check.outputs.artifact-id || '' }}
+      report-2: ${{ matrix.slot == 2 && steps.check.outputs.artifact-id || '' }}
+      report-3: ${{ matrix.slot == 3 && steps.check.outputs.artifact-id || '' }}
+      report-4: ${{ matrix.slot == 4 && steps.check.outputs.artifact-id || '' }}
+      report-5: ${{ matrix.slot == 5 && steps.check.outputs.artifact-id || '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.images) }}
@@ -251,6 +332,8 @@ jobs:
       - id: check
         uses: $/.github/actions/check-image-licences
         with:
+          platforms: ${{ needs.plan.outputs.platforms }}
+          sbom-outputs: ${{ toJSON(needs.sbom.outputs) }}
           id: ${{ matrix.id }}
           mode: ${{ needs.plan.outputs.licences }}
 
@@ -265,6 +348,7 @@ jobs:
       packages: read
     outputs:
       failed: ${{ steps.check.outputs.failed }}
+      report: ${{ steps.check.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -273,6 +357,8 @@ jobs:
         uses: $/.github/actions/scan-release-dast
         with:
           repository: ${{ needs.plan.outputs.backend }}
+          slot: ${{ needs.plan.outputs.backend-slot }}
+          index-outputs: ${{ toJSON(needs.index.outputs) }}
           mode: ${{ needs.plan.outputs.dast }}
 
   # Waits for the CI of this commit: the two usually run beside each other.
@@ -283,8 +369,11 @@ jobs:
     timeout-minutes: 75
     permissions:
       actions: read # the runs and jobs of the commit
+    outputs:
+      summary: ${{ steps.summary.outputs.artifact-id }}
     steps:
-      - uses: $/.github/actions/summarize-tests
+      - id: summary
+        uses: $/.github/actions/summarize-tests
         with:
           profile: ${{ needs.plan.outputs.profile }}
           candidate: ${{ needs.plan.outputs.candidate }}
@@ -307,12 +396,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
+    outputs:
+      evidence-0: ${{ matrix.slot == 0 && steps.evidence.outputs.artifact-id || '' }}
+      evidence-1: ${{ matrix.slot == 1 && steps.evidence.outputs.artifact-id || '' }}
+      evidence-2: ${{ matrix.slot == 2 && steps.evidence.outputs.artifact-id || '' }}
+      evidence-3: ${{ matrix.slot == 3 && steps.evidence.outputs.artifact-id || '' }}
+      evidence-4: ${{ matrix.slot == 4 && steps.evidence.outputs.artifact-id || '' }}
+      evidence-5: ${{ matrix.slot == 5 && steps.evidence.outputs.artifact-id || '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.images) }}
     steps:
-      - uses: $/.github/actions/write-evidence
+      - id: evidence
+        uses: $/.github/actions/write-evidence
         with:
+          platforms: ${{ needs.plan.outputs.platforms }}
+          slot: ${{ matrix.slot }}
+          scan-outputs: ${{ toJSON(needs.scan.outputs) }}
+          licences-outputs: ${{ toJSON(needs.licences.outputs) }}
+          dast-outputs: ${{ toJSON(needs.dast.outputs) }}
           id: ${{ matrix.id }}
           profile: ${{ needs.plan.outputs.profile }}
           modes: ${{ needs.plan.outputs.modes }}
@@ -355,6 +457,12 @@ jobs:
           modes: ${{ needs.plan.outputs.modes }}
           profile: ${{ needs.plan.outputs.profile }}
           candidate: ${{ needs.plan.outputs.candidate }}
+          slot: ${{ matrix.slot }}
+          build-outputs: ${{ toJSON(needs.build.outputs) }}
+          index-outputs: ${{ toJSON(needs.index.outputs) }}
+          sbom-outputs: ${{ toJSON(needs.sbom.outputs) }}
+          evidence-outputs: ${{ toJSON(needs.evidence.outputs) }}
+          tests-outputs: ${{ toJSON(needs.tests.outputs) }}
       - name: Attest the build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -431,7 +539,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
-      contents: read
       packages: read
     strategy:
       fail-fast: false
@@ -439,6 +546,8 @@ jobs:
     steps:
       - uses: $/.github/actions/verify-release-image
         with:
+          slot: ${{ matrix.slot }}
+          index-outputs: ${{ toJSON(needs.index.outputs) }}
           id: ${{ matrix.id }}
           repository: ${{ matrix.repository }}
           profile: ${{ needs.plan.outputs.profile }}
@@ -446,26 +555,35 @@ jobs:
           identity: ${{ needs.plan.outputs.identity }}
           candidate: ${{ needs.plan.outputs.candidate }}
 
+  # Puts the release tag on what verified; one run at a time for each image, so that `latest` cannot move back.
   publish:
-    name: Move latest (${{ matrix.id }})
-    needs: [plan, verify]
+    name: Tag (${{ matrix.id }})
+    needs: [plan, index, verify]
     if: >-
       !cancelled() &&
       github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')) &&
-      needs.plan.outputs.publish == 'true' &&
+      needs.plan.result == 'success' &&
+      needs.index.result == 'success' &&
       needs.verify.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      packages: write # the tag latest
+      contents: read # the repository's tags
+      packages: write # the release tag and latest
+    concurrency:
+      group: release-tags-${{ matrix.repository }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.images) }}
     steps:
       - uses: $/.github/actions/publish-latest
         with:
-          id: ${{ matrix.id }}
           repository: ${{ matrix.repository }}
+          tag: ${{ needs.plan.outputs.image-tag }}
+          slot: ${{ matrix.slot }}
+          index-outputs: ${{ toJSON(needs.index.outputs) }}
+          final: ${{ needs.plan.outputs.publish }}
 
   report:
     name: Gate report
@@ -487,7 +605,8 @@ jobs:
             "vulnerability": ["scan"], "licences": ["licences"], "dast": ["dast"],
             "container-hardening": ["image-checks"]}
       - id: images
-        if: needs.verify.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+        if: needs.verify.result == 'success' && needs.publish.result == 'success'
         uses: $/.github/actions/list-release-images
         with:
           images: ${{ needs.plan.outputs.images }}
+          index-outputs: ${{ toJSON(needs.index.outputs) }}

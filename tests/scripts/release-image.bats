@@ -4,7 +4,7 @@
 # gate's mode). `docker` is a stub, `sleep` returns at once.
 # -----------------------------------------------------------------------------
 
-# shellcheck disable=SC2016 # stub bodies are single-quoted on purpose
+# shellcheck disable=SC2016,SC2153 # stub bodies are single-quoted on purpose; STUB_LOG is from lib/stubs
 bats_require_minimum_version 1.5.0
 
 ONE="sha256:1111111111111111111111111111111111111111111111111111111111111111"
@@ -21,8 +21,24 @@ setup() {
   GATE="${REPO_ROOT}/scripts/ci/gate-run.sh"
   export GITHUB_OUTPUT="${BATS_TEST_TMPDIR}/output"
   : >"${GITHUB_OUTPUT}"
-  export STUB_ANSWER="${INDEX}"
-  stub docker 'case "$3" in inspect) echo "${STUB_ANSWER}" ;; create) exit "${STUB_CREATE:-0}" ;; esac'
+  export STUB_ANSWER="${INDEX}" STUB_MADE="${INDEX}"
+  # `create` writes the metadata file; `inspect TAG` answers by STUB_TAG: a digest, `none` or `down`; a tag that a
+  # `create` set names what STUB_ANSWER says.
+  stub docker 'case "$3" in
+    inspect)
+      if [[ -n "${STUB_TAG:-}" && "$4" == *:1.0.0 && ! -e "${BATS_TEST_TMPDIR}/set" ]]; then
+        case "${STUB_TAG}" in
+          none) echo "ERROR: $4: not found" >&2; exit 1 ;;
+          down) echo "ERROR: unexpected status from HEAD request: 503 Service Unavailable" >&2; exit 1 ;;
+          *) echo "${STUB_TAG}"; exit 0 ;;
+        esac
+      fi
+      echo "${STUB_ANSWER}" ;;
+    create)
+      [[ "${STUB_CREATE:-0}" == 0 ]] || exit "${STUB_CREATE}"
+      : >"${BATS_TEST_TMPDIR}/set"
+      if [[ "$4" == --metadata-file ]]; then printf "{\"containerimage.digest\": \"%s\"}" "${STUB_MADE}" >"$5"; fi ;;
+  esac'
 }
 
 release() { run --separate-stderr bash "${SCRIPT}" "$@"; }
@@ -43,7 +59,9 @@ release() { run --separate-stderr bash "${SCRIPT}" "$@"; }
   release index "${REPO}" 1.0.0-main-abc1234 "${ONE}" "${TWO}"
   [ "${status}" -eq 0 ]
   [ "${output}" = "${INDEX}" ]
-  stub_called "imagetools create --tag ${REPO}:1.0.0-main-abc1234 ${REPO}@${ONE} ${REPO}@${TWO}"
+  stub_called "--tag ${REPO}:1.0.0-main-abc1234 ${REPO}@${ONE} ${REPO}@${TWO}"
+  stub_called "imagetools inspect ${REPO}@${INDEX}"
+  run ! grep -q "inspect ${REPO}:" "${STUB_LOG}"
   run ! grep -q ':latest' "${STUB_LOG}"
 }
 
@@ -60,6 +78,44 @@ release() { run --separate-stderr bash "${SCRIPT}" "$@"; }
   release index "${REPO}" 1.0.0 "${ONE}"
   [ "${status}" -eq 1 ]
   [ "$(grep -c 'imagetools create' "${STUB_LOG}")" -eq 3 ]
+}
+
+@test "index: a create that says no digest fails" {
+  export STUB_MADE=nothing
+  release index "${REPO}" 1.0.0 "${ONE}"
+  [ "${status}" -eq 1 ]
+  [ -z "${output}" ]
+}
+
+@test "release: a tag that names nothing is set and read back" {
+  export STUB_TAG=none
+  release release "${REPO}" 1.0.0 "${INDEX}"
+  [ "${status}" -eq 0 ]
+  stub_called "imagetools create --tag ${REPO}:1.0.0 ${REPO}@${INDEX}"
+}
+
+@test "release: a tag that names the digest already is left" {
+  export STUB_TAG="${INDEX}"
+  release release "${REPO}" 1.0.0 "${INDEX}"
+  [ "${status}" -eq 0 ]
+  run ! grep -q 'imagetools create' "${STUB_LOG}"
+}
+
+@test "release: a tag that names another digest is refused, with what to do" {
+  export STUB_TAG="${ONE}"
+  release release "${REPO}" 1.0.0 "${INDEX}"
+  [ "${status}" -eq 1 ]
+  [[ "${stderr}" == *"already names ${ONE}"*"Release a new commit"* ]]
+  run ! grep -q 'imagetools create' "${STUB_LOG}"
+}
+
+@test "release: a registry that does not answer is not an empty tag" {
+  export STUB_TAG=down
+  release release "${REPO}" 1.0.0 "${INDEX}"
+  [ "${status}" -eq 1 ]
+  [[ "${stderr}" == *"nothing was tagged"* ]]
+  [ "$(grep -c 'imagetools inspect' "${STUB_LOG}")" -eq 3 ]
+  run ! grep -q 'imagetools create' "${STUB_LOG}"
 }
 
 @test "latest: moves to the digest and reads it back" {

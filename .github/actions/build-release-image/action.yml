@@ -9,6 +9,10 @@ inputs:
   unsigned-base-images:
     description: A file of the project with the unsigned bases it accepts.
     default: ""
+outputs:
+  digest:
+    description: The pushed digest, read back.
+    value: ${{ steps.pushed.outputs.digest }}
 runs:
   using: composite
   steps:
@@ -60,20 +64,14 @@ runs:
         provenance: false
         sbom: false
     - name: Read the pushed digest back
+      id: pushed
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
         DIGEST: ${{ steps.build.outputs.digest }}
         REPOSITORY: ${{ fromJSON(inputs.entry).repository }}
-        ID: ${{ fromJSON(inputs.entry).id }}
         SLUG: ${{ fromJSON(inputs.entry).slug }}
       run: |
         bash "$OWN/scripts/ci/release-image.sh" pushed "$REPOSITORY" "$DIGEST"
-        mkdir -p "$RUNNER_TEMP/platform"
-        printf '%s\n' "$DIGEST" >"$RUNNER_TEMP/platform/$ID.$SLUG"
+        echo "digest=$DIGEST" >>"$GITHUB_OUTPUT"
         printf -- '- `%s` %s pushed by digest `%s`\n' "$REPOSITORY" "$SLUG" "$DIGEST" >>"$GITHUB_STEP_SUMMARY"
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: release-platform-${{ fromJSON(inputs.entry).id }}.${{ fromJSON(inputs.entry).slug }}
-        path: ${{ runner.temp }}/platform/
-        retention-days: 90

@@ -2,6 +2,9 @@ name: Image checks of one platform
 description: >-
   Pull one platform's image by digest on a runner of its architecture and check it with --strict.
 inputs:
+  digest:
+    description: The platform's digest.
+    required: true
   id:
     description: The image's id.
     required: true
@@ -24,10 +27,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: release-platform-${{ inputs.id }}.${{ inputs.slug }}
-        path: ${{ runner.temp }}/platform
     - name: Install the pinned jq and yq, and PyYAML
       shell: bash
       env:
@@ -46,13 +45,12 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
         ID: ${{ inputs.id }}
-        SLUG: ${{ inputs.slug }}
         REPOSITORY: ${{ inputs.repository }}
         MODE: ${{ inputs.mode }}
+        DIGEST: ${{ inputs.digest }}
         HEALTHCHECK_EXEMPT_IDS: ${{ inputs.healthcheck-exempt-ids }}
       run: |
         export PATH="$OWN/.tools/bin:$PATH"
-        digest="$(DIGEST_FILE="$RUNNER_TEMP/platform/$ID.$SLUG" python3 "$OWN/scripts/image_release.py" digest)"
-        docker pull "$REPOSITORY@$digest"
+        docker pull "$REPOSITORY@$DIGEST"
         PATH="$RUNNER_TEMP/image-venv/bin:$PATH" bash "$OWN/scripts/ci/gate-run.sh" "$MODE" \
-          bash "$OWN/scripts/ci/image-checks.sh" --strict "$ID" "$REPOSITORY@$digest"
+          bash "$OWN/scripts/ci/image-checks.sh" --strict "$ID" "$REPOSITORY@$DIGEST"

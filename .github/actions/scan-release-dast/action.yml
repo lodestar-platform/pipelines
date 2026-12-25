@@ -3,6 +3,12 @@ description: >-
   The OWASP ZAP baseline (scan-dast.sh) against the backend image, pulled by the index digest. Findings are only
   reported; a scan that did not finish fails.
 inputs:
+  slot:
+    description: The slot of the image backend; empty when there is none.
+    required: true
+  index-outputs:
+    description: toJSON of the outputs of the index job.
+    required: true
   repository:
     description: The backend image's name; empty when no image has the id backend.
     required: true
@@ -10,17 +16,28 @@ inputs:
     description: The gate's mode, required or advisory.
     required: true
 outputs:
+  artifact-id:
+    description: The artifact of this leg; empty when it left no file.
+    value: ${{ steps.upload.outputs.artifact-id }}
   failed:
     description: true when the check failed.
     value: ${{ steps.check.outputs.failed }}
 runs:
   using: composite
   steps:
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+    - name: Take the index's digest
+      id: refs
       if: inputs.repository != ''
-      with:
-        name: release-index-backend
-        path: ${{ runner.temp }}/index
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.index-outputs }}
+        SLOT: ${{ inputs.slot }}
+        NAME: digest
+        KIND: digest
+        AS: digest
+      run: |
+        python3 "$OWN/scripts/image_release.py" slot
     - name: Install the pinned jq and yq
       shell: bash
       env:
@@ -39,17 +56,17 @@ runs:
         OWN: ${{ github.action_path }}/../../..
         REPOSITORY: ${{ inputs.repository }}
         MODE: ${{ inputs.mode }}
+        DIGEST: ${{ steps.refs.outputs.digest }}
       run: |
         export PATH="$OWN/.tools/bin:$PATH"
         if [[ -z "$REPOSITORY" ]]; then
           bash "$OWN/scripts/ci/gate-run.sh" "$MODE" bash -c 'echo "::error::the gate dast is on and no image has the id backend"; exit 1'
           exit
         fi
-        digest="$(DIGEST_FILE="$RUNNER_TEMP/index/backend" python3 "$OWN/scripts/image_release.py" digest)"
-        docker pull "$REPOSITORY@$digest"
+        docker pull "$REPOSITORY@$DIGEST"
         unset SCAN_ADVISORY DAST_ZAP_IMAGE DAST_TARGET_RUNNING DAST_SARIF_LOCATION
         code=0
-        PROJECT_ROOT="$GITHUB_WORKSPACE" DAST_TARGET_IMAGE="$REPOSITORY@$digest" \
+        PROJECT_ROOT="$GITHUB_WORKSPACE" DAST_TARGET_IMAGE="$REPOSITORY@$DIGEST" \
           bash "$OWN/infra/security/run.sh" scan-dast.sh "$RUNNER_TEMP/scan" || code=$?
         mkdir -p "$RUNNER_TEMP/dast"
         for name in report.json zap.json; do
@@ -57,7 +74,8 @@ runs:
         done
         bash "$OWN/scripts/ci/gate-run.sh" "$MODE" \
           python3 "$OWN/scripts/scan_guard.py" verdict dast "$RUNNER_TEMP/scan/dast/report.json" "$code"
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+    - id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: always()
       with:
         name: release-dast

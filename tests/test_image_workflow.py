@@ -122,8 +122,8 @@ def test_the_permissions_of_every_job_are_exactly_these():
         "tests": {"actions": "read"},
         "evidence": {},
         "sign": {"packages": "write", "id-token": "write", "attestations": "write"},
-        "verify": {"contents": "read", "packages": "read"},
-        "publish": {"packages": "write"},
+        "verify": {"packages": "read"},
+        "publish": {"contents": "read", "packages": "write"},
         "report": {},
     }
     assert WORKFLOW["permissions"] == {}
@@ -136,15 +136,65 @@ def test_every_job_that_may_write_names_the_push_and_the_ref_itself():
         assert "startsWith(github.ref, 'refs/tags/v'))" in condition, job
 
 
-def test_a_download_that_may_find_nothing_takes_a_pattern():
-    """A check that is off, or left no report, uploads nothing; a download by name would fail."""
-    optional = ("release-evidence-", "release-vulnerability-", "release-licences-", "release-dast")
+def all_steps() -> list[tuple[str, dict]]:
+    """Every step of the workflow and of the actions that it uses, nested ones too."""
+    found = [(job, step) for job, body in JOBS.items() for step in body["steps"]]
     for name in used_actions():
-        for step in yaml.safe_load((ACTIONS / name / "action.yml").read_text())["runs"]["steps"]:
-            given = step.get("with", {})
-            found = given.get("name", "")
-            if "download-artifact@" in step.get("uses", ""):
-                assert not found.startswith(optional), (name, found)
+        steps = yaml.safe_load((ACTIONS / name / "action.yml").read_text())["runs"]["steps"]
+        found += [(name, step) for step in steps]
+    return found
+
+
+def test_every_download_names_an_artifact_id_of_an_uploading_job():
+    """Any job of a run can add or replace an artifact by name; an id is one upload."""
+    downloads = [(n, s) for n, s in all_steps() if "download-artifact@" in s.get("uses", "")]
+    assert downloads
+    for name, step in downloads:
+        given = step["with"]
+        assert set(given) == {"artifact-ids", "merge-multiple", "path"}, (name, given)
+        found = re.fullmatch(
+            r"\$\{\{ (inputs\.sbom|steps\.[\w-]+\.outputs\.ids) \}\}", given["artifact-ids"]
+        )
+        assert found, (name, given)
+        # download-artifact takes an empty id list for "everything"
+        assert step["if"] == f"{found[1]} != ''", (name, step["if"])
+    assert "pattern:" not in TEXT
+
+
+def test_no_digest_travels_by_artifact():
+    uploads = [s for _, s in all_steps() if "upload-artifact@" in s.get("uses", "")]
+    assert not [s for s in uploads if re.search("release-(platform|index)", s["with"]["name"])]
+
+
+@pytest.mark.parametrize(
+    ("job", "name", "count"),
+    [
+        ("build", "digest", 12),
+        ("index", "digest", 6),
+        ("sbom", "sbom", 12),
+        ("scan", "report", 12),
+        ("licences", "report", 6),
+        ("evidence", "evidence", 6),
+    ],
+)
+def test_each_leg_of_a_matrix_writes_its_own_output_only(job, name, count):
+    outputs = {k: v for k, v in JOBS[job]["outputs"].items() if k != "failed"}
+    assert set(outputs) == {f"{name}-{slot}" for slot in range(count)}
+    for slot in range(count):
+        assert outputs[f"{name}-{slot}"].startswith(f"${{{{ matrix.slot == {slot} && ")
+    assert count == (image_release.PLATFORM_SLOTS if count > 6 else image_release.IMAGE_SLOTS)
+
+
+def test_the_jobs_without_a_matrix_hand_on_their_artifact_id():
+    assert JOBS["tests"]["outputs"]["summary"] == "${{ steps.summary.outputs.artifact-id }}"
+    assert JOBS["dast"]["outputs"]["report"] == "${{ steps.check.outputs.artifact-id }}"
+
+
+def test_one_run_at_a_time_tags_an_image():
+    assert JOBS["publish"]["concurrency"] == {
+        "group": "release-tags-${{ matrix.repository }}",
+        "cancel-in-progress": False,
+    }
 
 
 def test_the_only_secret_is_the_job_s_own_token():
@@ -209,17 +259,21 @@ def test_the_sbom_is_made_whatever_the_gate_says():
     assert "if" not in JOBS["sbom"]
 
 
-def test_latest_moves_only_after_verify_and_only_when_the_plan_says_publish():
-    assert simulate(ref=TAG, publish="false")["publish"] == "skipped"
+def test_tags_are_set_only_after_verify():
+    for ref, publish in ((MAIN, "false"), (TAG, "true")):
+        assert simulate(ref=ref, publish=publish)["publish"] == "success"
     assert simulate(ref=TAG, fail=("verify",))["publish"] == "skipped"
     assert "verify" in needs_of("publish")
     moving = [
         name
         for name in used_actions()
-        if 'release-image.sh" latest' in (ACTIONS / name / "action.yml").read_text()
+        if re.search(
+            r'release-image.sh" (latest|release)', (ACTIONS / name / "action.yml").read_text()
+        )
     ]
     assert moving == ["publish-latest"]
     assert [j for j in JOBS if "publish-latest" in str(JOBS[j])] == ["publish"]
+    assert step_of("publish-latest", "Move latest")["if"] == "inputs.final == 'true'"
 
 
 def used_actions() -> list[str]:
@@ -251,7 +305,9 @@ def test_every_action_runs_the_scripts_of_its_own_commit_and_takes_values_throug
 def test_signing_runs_no_script_of_the_project():
     steps = yaml.safe_load((ACTIONS / "sign-release-image/action.yml").read_text())["runs"]["steps"]
     text = "\n".join(step.get("run", "") for step in steps)
-    assert not re.search(r"GITHUB_WORKSPACE|PROJECT_ROOT|make |pnpm |uv |docker (run|build)", text)
+    assert not re.search(
+        r"GITHUB_WORKSPACE|PROJECT_ROOT|make |pnpm |uv |docker (run\b|build\b)", text
+    )
     assert [j for j in JOBS if "id-token" in JOBS[j]["permissions"]] == ["sign"]
     order = [s.get("name", "") for s in steps]
     assert order.index("Check the digests and documents") < order.index(
@@ -421,7 +477,10 @@ def planned(tmp_path, modes=None, repository=BACKEND, image="backend", **change)
 def test_the_plan_gives_the_matrices_and_the_modes(tmp_path):
     done, out = planned(tmp_path, {"licences": "advisory", "dast": "off"})
     assert done.returncode == 0, done.stdout
-    assert json.loads(out["images"]) == {"include": [{"id": "backend", "repository": BACKEND}]}
+    assert json.loads(out["images"]) == {
+        "include": [{"id": "backend", "repository": BACKEND, "slot": 0}]
+    }
+    assert out["backend-slot"] == "0"
     assert (out["licences"], out["dast"], out["backend"]) == ("advisory", "off", BACKEND)
     assert (out["fail-level"], out["profile"]) == ("high", "standard")
     assert json.loads(out["modes"])["container-hardening"] == "required"
@@ -451,17 +510,30 @@ def document(kind: str, **change) -> str:
     return json.dumps(base | change)
 
 
+PLATFORM = {"amd64": OTHER, "arm64": "sha256:" + "c" * 64}
+
+
+def child(arch: str, **change) -> dict:
+    return {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": PLATFORM[arch],
+        "platform": {"os": "linux", "architecture": arch},
+    } | change
+
+
+def write_index(tmp_path: Path, manifests: list) -> None:
+    index = {"mediaType": "application/vnd.oci.image.index.v1+json", "manifests": manifests}
+    (tmp_path / "index.json").write_text(json.dumps(index))
+
+
 def tree(tmp_path: Path, image="backend", arches=("amd64",)) -> Path:
     source = tmp_path / "in"
-    (source / "index").mkdir(parents=True)
-    (source / "index" / image).write_text(DIGEST + "\n")
-    (source / "platform").mkdir()
+    (source / "sbom").mkdir(parents=True)
+    write_index(tmp_path, [child(arch) for arch in arches])
     for arch in arches:
-        (source / "platform" / f"{image}.linux-{arch}").write_text(OTHER + "\n")
-        (source / "sbom").mkdir(exist_ok=True)
         sbom = {
             "bomFormat": "CycloneDX",
-            "metadata": {"component": {"version": OTHER}},
+            "metadata": {"component": {"version": PLATFORM[arch]}},
             "components": [
                 {"type": "library", "name": "both", "version": "1"},
                 {"type": "library", "name": arch, "version": "1"},
@@ -480,9 +552,13 @@ def tree(tmp_path: Path, image="backend", arches=("amd64",)) -> Path:
 
 
 def sign_inputs(tmp_path, image="backend", arches=("amd64",), modes=None, **change):
-    platforms = [{"id": image, "platform": f"linux/{a}"} for a in arches]
+    platforms = [
+        {"id": image, "platform": f"linux/{a}", "slot": slot} for slot, a in enumerate(arches)
+    ]
+    builds = {f"digest-{slot}": PLATFORM[a] for slot, a in enumerate(arches)}
     env = {
         "ID": image,
+        "IMAGE_SLOT": "0",
         "REPOSITORY": f"ghcr.io/acme/shop/{image}",
         "PREFIX": "ghcr.io/acme/shop/",
         "COMMIT": SHA,
@@ -490,6 +566,9 @@ def sign_inputs(tmp_path, image="backend", arches=("amd64",), modes=None, **chan
         "CANDIDATE": "false",
         "MODES": json.dumps(ON_MODES | (modes or {})),
         "PLATFORMS": json.dumps({"include": platforms}),
+        "BUILD_OUTPUTS": json.dumps(builds),
+        "INDEX_OUTPUTS": json.dumps({"digest-0": DIGEST}),
+        "INDEX_RAW": str(tmp_path / "index.json"),
         "IN_DIR": str(tmp_path / "in"),
         "OUT_DIR": str(tmp_path / "sign"),
     } | change
@@ -519,9 +598,6 @@ def test_the_sbom_of_two_platforms_names_each_component_once(tmp_path):
 @pytest.mark.parametrize(
     ("path", "content"),
     [
-        ("index/backend", "sha256:12\n"),
-        ("index/backend", DIGEST + "\n" + DIGEST + "\n"),
-        ("platform/backend.linux-amd64", "latest\n"),
         ("sbom/backend.linux-amd64.image.sbom.cdx.json", '{"bomFormat": "SPDX"}'),
         ("evidence/licences.json", "{"),
         ("evidence/licences.json", document("licences", result="failed")),
@@ -568,15 +644,172 @@ def test_a_statement_of_a_check_that_is_off_or_not_the_image_s_is_refused(tmp_pa
     assert done.returncode == 1  # dast belongs to the backend alone
 
 
+BOTH = ("amd64", "arm64")
+ATTESTATION = {
+    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+    "digest": "sha256:" + "d" * 64,
+    "platform": {"os": "unknown", "architecture": "unknown"},
+    "annotations": {"vnd.docker.reference.type": "attestation-manifest"},
+}
+
+
+@pytest.mark.parametrize(
+    "manifests",
+    [
+        [child("amd64"), child("arm64"), child("amd64", digest=DIGEST)],
+        [child("amd64")],
+        [child("amd64", digest=PLATFORM["arm64"]), child("arm64", digest=OTHER)],
+        [child("amd64"), child("arm64"), ATTESTATION],
+        [],
+        [child("amd64"), child("amd64")],
+        [child("amd64"), child("arm64", mediaType="application/vnd.oci.image.index.v1+json")],
+        [child("amd64"), child("arm64", platform={"os": "linux", "architecture": "arm64", "x": 1})],
+    ],
+    ids=["extra", "missing", "swapped", "attestation", "empty", "twice", "nested", "field"],
+)
+def test_an_index_of_other_children_is_never_signed(tmp_path, manifests):
+    tree(tmp_path, arches=BOTH)
+    write_index(tmp_path, manifests)
+    done, out = sign_inputs(tmp_path, arches=BOTH)
+    assert done.returncode == 1 and not out, done.stdout
+
+
+def test_an_arm64_child_may_name_its_variant(tmp_path):
+    tree(tmp_path, arches=BOTH)
+    arm = child("arm64", platform={"os": "linux", "architecture": "arm64", "variant": "v8"})
+    write_index(tmp_path, [arm, child("amd64")])
+    done, _ = sign_inputs(tmp_path, arches=BOTH)
+    assert done.returncode == 0, done.stdout
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"BUILD_OUTPUTS": "{}"},
+        {"BUILD_OUTPUTS": '{"digest-0": ""}'},
+        {"BUILD_OUTPUTS": '{"digest-0": "latest"}'},
+        {"BUILD_OUTPUTS": json.dumps({"digest-1": OTHER})},
+        {"BUILD_OUTPUTS": json.dumps({"digest-0": DIGEST})},
+        {"INDEX_OUTPUTS": "{}"},
+        {"IMAGE_SLOT": "6"},
+    ],
+)
+def test_signing_takes_its_digests_from_the_outputs_of_its_own_slots(tmp_path, change):
+    tree(tmp_path)
+    done, out = sign_inputs(tmp_path, **change)
+    assert done.returncode == 1 and not out, done.stdout
+
+
+def slot(tmp_path, outputs, **env):
+    base = {"NAME": "sbom", "SLOT": "1", "KIND": "artifact", "AS": "value"}
+    return release("slot", tmp_path, OUTPUTS=json.dumps(outputs), **base | env)
+
+
+def test_a_leg_takes_the_value_of_its_slot(tmp_path):
+    done, out = slot(tmp_path, {"sbom-0": "11", "sbom-1": "22"})
+    assert done.returncode == 0 and out == {"value": "22"}
+    done, out = slot(tmp_path, {"summary": "7"}, SLOT="", NAME="summary")
+    assert out == {"value": "7"}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "", "0", "1,2", "12a", " 3"],
+    ids=["no", "empty", "zero", "two", "text", "space"],
+)
+def test_an_empty_or_malformed_value_is_refused(tmp_path, value):
+    done, out = slot(tmp_path, {} if value is None else {"sbom-1": value})
+    assert done.returncode == 1 and not out
+
+
+def test_an_optional_value_may_be_empty_but_never_malformed(tmp_path):
+    done, out = slot(tmp_path, {}, OPTIONAL="true")
+    assert done.returncode == 0 and out == {"value": ""}
+    assert slot(tmp_path, {"sbom-1": "x"}, OPTIONAL="true")[0].returncode == 1
+
+
+def test_the_values_of_an_image_are_those_of_its_own_platforms(tmp_path):
+    platforms = [
+        {"id": image, "platform": f"linux/{arch}", "slot": n}
+        for n, (image, arch) in enumerate((i, a) for i in ("waf", "backend") for a in BOTH)
+    ]
+    env = {
+        "PLATFORMS": json.dumps({"include": platforms}),
+        "ID": "backend",
+        "NAME": "sbom",
+        "KIND": "artifact",
+        "AS": "ids",
+    }
+    outputs = {f"sbom-{n}": str(100 + n) for n in range(4)}
+    done, out = release("slots", tmp_path, OUTPUTS=json.dumps(outputs), **env)
+    assert done.returncode == 0 and out == {"ids": "102,103"}
+    del outputs["sbom-3"]
+    assert release("slots", tmp_path, OUTPUTS=json.dumps(outputs), **env)[0].returncode == 1
+    done, out = release("slots", tmp_path, OUTPUTS=json.dumps(outputs), OPTIONAL="true", **env)
+    assert done.returncode == 0 and out == {"ids": ""}
+
+
+@pytest.mark.parametrize(("images", "status"), [(6, 0), (7, 1)])
+def test_the_plan_has_a_slot_for_every_image_or_refuses(tmp_path, images, status):
+    entries = [{"id": f"i{n}", "repository": f"ghcr.io/acme/shop/i{n}"} for n in range(images)]
+    platforms = [
+        e | {"platform": "linux/amd64", "slug": "linux-amd64", "runner": "r"} for e in entries
+    ]
+    done, out = planned(
+        tmp_path,
+        IMAGES=json.dumps({"include": entries}),
+        PLATFORMS=json.dumps({"include": platforms}),
+    )
+    assert done.returncode == status, done.stdout
+    if status:
+        assert "at most 6 images" in done.stdout and not out
+    else:
+        assert [e["slot"] for e in json.loads(out["platforms"])["include"]] == list(range(6))
+
+
+def test_the_run_s_tag_keeps_its_run_and_fits_a_tag(tmp_path):
+    env = {"RUN_ID": "123", "RUN_ATTEMPT": "2"}
+    done, out = release("run-tag", tmp_path, TAG="1.0.0-main-abc1234", **env)
+    assert out == {"tag": "1.0.0-main-abc1234-run123.2"}
+    done, out = release("run-tag", tmp_path, TAG="v" * 128, **env)
+    assert len(out["tag"]) == 128 and out["tag"].endswith("-run123.2")
+
+
+TAGS = ["v1.1.9", "v1.9.0", "v1.10.0", "v2.0.0", "v3.0.0-rc.1", "v9.9", "nightly"]
+
+
+@pytest.mark.parametrize(
+    ("tag", "tags", "latest"),
+    [
+        ("v2.0.0", TAGS, "true"),
+        ("v1.1.9", TAGS, "false"),
+        ("v1.10.0", TAGS[:3], "true"),
+        ("v1.9.0", TAGS[:3], "false"),
+        ("v1.9.0", TAGS, "false"),
+    ],
+)
+def test_latest_is_for_the_highest_final_tag_alone(tmp_path, tag, tags, latest):
+    (tmp_path / "tags").write_text("\n".join(tags) + "\n")
+    done, out = release(
+        "highest", tmp_path, REF=f"refs/tags/{tag}", TAGS_FILE=str(tmp_path / "tags")
+    )
+    assert done.returncode == 0 and out == {"latest": latest}, done.stdout
+
+
+@pytest.mark.parametrize("ref", ["refs/tags/v4.0.0", "refs/tags/v3.0.0-rc.1", MAIN])
+def test_a_list_without_this_tag_says_nothing_about_latest(tmp_path, ref):
+    (tmp_path / "tags").write_text("\n".join(TAGS))
+    done, out = release("highest", tmp_path, REF=ref, TAGS_FILE=str(tmp_path / "tags"))
+    assert done.returncode == 1 and not out
+
+
 def test_the_images_are_listed_by_digest_and_only_all_of_them(tmp_path):
-    index = tmp_path / "index"
-    index.mkdir()
-    (index / "backend").write_text(DIGEST)
-    images = {"include": [{"id": "backend", "repository": BACKEND}]}
-    done, out = release("images", tmp_path, IMAGES=json.dumps(images), IN_DIR=str(index))
+    images = {"include": [{"id": "backend", "repository": BACKEND, "slot": 0}]}
+    env = {"INDEX_OUTPUTS": json.dumps({"digest-0": DIGEST})}
+    done, out = release("images", tmp_path, IMAGES=json.dumps(images), **env)
     assert json.loads(out["images"]) == {"backend": f"{BACKEND}@{DIGEST}"}
-    images["include"].append({"id": "waf", "repository": "ghcr.io/acme/shop/waf"})
-    done, out = release("images", tmp_path, IMAGES=json.dumps(images), IN_DIR=str(index))
+    images["include"].append({"id": "waf", "repository": "ghcr.io/acme/shop/waf", "slot": 1})
+    done, out = release("images", tmp_path, IMAGES=json.dumps(images), **env)
     assert done.returncode == 1 and not out
 
 
@@ -744,8 +977,6 @@ def test_the_licences_keep_grant_s_json_and_block_by_the_mode(tmp_path, mode, st
     ],
 )
 def test_verify_asks_for_the_required_statements(tmp_path, modes, image, kinds):
-    (tmp_path / "index").mkdir()
-    (tmp_path / "index" / image).write_text(DIGEST)
     verify = tmp_path / "own/scripts/verify-image.sh"
     shutil.copytree(ROOT / "scripts", tmp_path / "own/scripts")
     verify.write_text('#!/usr/bin/env bash\necho "$*" >"$STUB_LOG"\n')
@@ -758,6 +989,7 @@ def test_verify_asks_for_the_required_statements(tmp_path, modes, image, kinds):
         "CANDIDATE": "false",
         "PROJECT": "acme/shop",
         "SHA": SHA,
+        "DIGEST": DIGEST,
     }
     done = subprocess.run(
         [

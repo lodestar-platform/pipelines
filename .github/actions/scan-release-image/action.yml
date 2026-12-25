@@ -3,6 +3,9 @@ description: >-
   scan-vulnerabilities.sh over one platform's SBOM, with the project's grype.yaml when it has one (run.sh). The JSON
   of this run is the evidence.
 inputs:
+  sbom:
+    description: The artifact id of this platform's SBOM.
+    required: true
   id:
     description: The image's id.
     required: true
@@ -16,6 +19,9 @@ inputs:
     description: The gate's mode, required or advisory.
     required: true
 outputs:
+  artifact-id:
+    description: The artifact of this leg; empty when it left no file.
+    value: ${{ steps.upload.outputs.artifact-id }}
   failed:
     description: true when the check failed.
     value: ${{ steps.check.outputs.failed }}
@@ -23,8 +29,10 @@ runs:
   using: composite
   steps:
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: inputs.sbom != ''
       with:
-        name: release-sbom-${{ inputs.id }}.${{ inputs.slug }}
+        artifact-ids: ${{ inputs.sbom }}
+        merge-multiple: true
         path: ${{ runner.temp }}/sbom
     - name: Install the pinned scanner
       shell: bash
@@ -52,7 +60,8 @@ runs:
         mkdir -p "$RUNNER_TEMP/vulnerability"
         [[ ! -s "$report" ]] || cp "$report" "$RUNNER_TEMP/vulnerability/$SLUG.json"
         exit "$code"
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+    - id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: always()
       with:
         name: release-vulnerability-${{ inputs.id }}.${{ inputs.slug }}

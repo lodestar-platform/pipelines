@@ -3,6 +3,21 @@ description: >-
   evidence.py for each check whose gate is not off. A required check that failed or left no report fails here; an
   advisory one that failed says so in its document.
 inputs:
+  platforms:
+    description: The platform matrix.
+    required: true
+  slot:
+    description: The image's slot.
+    required: true
+  scan-outputs:
+    description: toJSON of the outputs of the scan job.
+    required: true
+  licences-outputs:
+    description: toJSON of the outputs of the licences job.
+    required: true
+  dast-outputs:
+    description: toJSON of the outputs of the dast job.
+    required: true
   id:
     description: The image's id.
     required: true
@@ -15,25 +30,72 @@ inputs:
   fail-level:
     description: The plan's level.
     required: true
+outputs:
+  artifact-id:
+    description: The artifact of this leg; empty when it left no file.
+    value: ${{ steps.upload.outputs.artifact-id }}
 runs:
   using: composite
   steps:
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+    - name: Take the scan reports' artifact ids
+      id: scan
       if: fromJSON(inputs.modes).vulnerability != 'off'
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.scan-outputs }}
+        PLATFORMS: ${{ inputs.platforms }}
+        ID: ${{ inputs.id }}
+        NAME: report
+        KIND: artifact
+        AS: ids
+        OPTIONAL: ${{ fromJSON(inputs.modes).vulnerability != 'required' }}
+      run: |
+        python3 "$OWN/scripts/image_release.py" slots
+    - name: Take the licence reports' artifact id
+      id: licences
+      if: fromJSON(inputs.modes).licences != 'off'
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.licences-outputs }}
+        SLOT: ${{ inputs.slot }}
+        NAME: report
+        KIND: artifact
+        AS: ids
+        OPTIONAL: ${{ fromJSON(inputs.modes).licences != 'required' }}
+      run: |
+        python3 "$OWN/scripts/image_release.py" slot
+    - name: Take the DAST report's artifact id
+      id: dast
+      if: fromJSON(inputs.modes).dast != 'off' && inputs.id == 'backend'
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.dast-outputs }}
+        SLOT: ""
+        NAME: report
+        KIND: artifact
+        AS: ids
+        OPTIONAL: ${{ fromJSON(inputs.modes).dast != 'required' }}
+      run: |
+        python3 "$OWN/scripts/image_release.py" slot
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: steps.scan.outputs.ids != ''
       with:
-        pattern: release-vulnerability-${{ inputs.id }}.*
+        artifact-ids: ${{ steps.scan.outputs.ids }}
         merge-multiple: true
         path: ${{ runner.temp }}/in/vulnerability-scan
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      if: fromJSON(inputs.modes).licences != 'off'
+      if: steps.licences.outputs.ids != ''
       with:
-        pattern: release-licences-${{ inputs.id }}
+        artifact-ids: ${{ steps.licences.outputs.ids }}
         merge-multiple: true
         path: ${{ runner.temp }}/in/licences
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      if: fromJSON(inputs.modes).dast != 'off' && inputs.id == 'backend'
+      if: steps.dast.outputs.ids != ''
       with:
-        pattern: release-dast
+        artifact-ids: ${{ steps.dast.outputs.ids }}
         merge-multiple: true
         path: ${{ runner.temp }}/in/dast
     - name: Write the documents
@@ -49,7 +111,8 @@ runs:
         OUT_DIR: ${{ runner.temp }}/evidence
       run: |
         python3 "$OWN/scripts/image_release.py" evidence
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+    - id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: release-evidence-${{ inputs.id }}
         path: ${{ runner.temp }}/evidence/

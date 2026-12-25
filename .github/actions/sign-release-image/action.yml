@@ -1,8 +1,27 @@
 name: Check what will be signed, and sign the index
 description: >-
-  Every digest and document is taken from this run's artifacts and checked for its form (scripts/image_release.py
-  sign-inputs), then cosign signs the index digest. No file of the project is read.
+  The digests are the job outputs of this run, the documents its artifacts by id. The index in the registry must hold
+  exactly the built platforms (scripts/image_release.py sign-inputs); then cosign signs its digest. No file of the
+  project is read.
 inputs:
+  slot:
+    description: The image's slot.
+    required: true
+  build-outputs:
+    description: toJSON of the outputs of the build job.
+    required: true
+  index-outputs:
+    description: toJSON of the outputs of the index job.
+    required: true
+  sbom-outputs:
+    description: toJSON of the outputs of the sbom job.
+    required: true
+  evidence-outputs:
+    description: toJSON of the outputs of the evidence job.
+    required: true
+  tests-outputs:
+    description: toJSON of the outputs of the tests job.
+    required: true
   id:
     description: The image's id.
     required: true
@@ -58,29 +77,89 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Take the index's digest
+      id: index
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.index-outputs }}
+        SLOT: ${{ inputs.slot }}
+        NAME: digest
+        KIND: digest
+        AS: digest
+      run: |
+        python3 "$OWN/scripts/image_release.py" slot
+    - name: Take the SBOMs' artifact ids
+      id: sbom
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.sbom-outputs }}
+        PLATFORMS: ${{ inputs.platforms }}
+        ID: ${{ inputs.id }}
+        NAME: sbom
+        KIND: artifact
+        AS: ids
+      run: |
+        python3 "$OWN/scripts/image_release.py" slots
+    - name: Take the documents' artifact id
+      id: evidence
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.evidence-outputs }}
+        SLOT: ${{ inputs.slot }}
+        NAME: evidence
+        KIND: artifact
+        AS: ids
+        OPTIONAL: "true"
+      run: |
+        python3 "$OWN/scripts/image_release.py" slot
+    - name: Take the test summary's artifact id
+      id: tests
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.tests-outputs }}
+        NAME: summary
+        KIND: artifact
+        AS: ids
+      run: |
+        python3 "$OWN/scripts/image_release.py" slot
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: steps.sbom.outputs.ids != ''
       with:
-        name: release-index-${{ inputs.id }}
-        path: ${{ runner.temp }}/in/index
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        pattern: release-platform-${{ inputs.id }}.*
-        merge-multiple: true
-        path: ${{ runner.temp }}/in/platform
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        pattern: release-sbom-${{ inputs.id }}.*
+        artifact-ids: ${{ steps.sbom.outputs.ids }}
         merge-multiple: true
         path: ${{ runner.temp }}/in/sbom
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: steps.evidence.outputs.ids != ''
       with:
-        pattern: release-evidence-${{ inputs.id }}
+        artifact-ids: ${{ steps.evidence.outputs.ids }}
         merge-multiple: true
         path: ${{ runner.temp }}/in/evidence
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: steps.tests.outputs.ids != ''
       with:
-        name: release-tests
+        artifact-ids: ${{ steps.tests.outputs.ids }}
+        merge-multiple: true
         path: ${{ runner.temp }}/in/tests
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        cache-binary: false # the default (true) would restore the buildx binary from the Actions cache
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: Read the index by its digest
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        REPOSITORY: ${{ inputs.repository }}
+        DIGEST: ${{ steps.index.outputs.digest }}
+      run: |
+        bash "$OWN/scripts/ci/retry.sh" 5 5 60 docker buildx imagetools inspect --raw "$REPOSITORY@$DIGEST" >"$RUNNER_TEMP/index.json"
     - name: Check the digests and documents
       id: inputs
       shell: bash
@@ -94,15 +173,14 @@ runs:
         PROFILE: ${{ inputs.profile }}
         CANDIDATE: ${{ inputs.candidate }}
         COMMIT: ${{ github.sha }}
+        IMAGE_SLOT: ${{ inputs.slot }}
+        BUILD_OUTPUTS: ${{ inputs.build-outputs }}
+        INDEX_OUTPUTS: ${{ inputs.index-outputs }}
+        INDEX_RAW: ${{ runner.temp }}/index.json
         IN_DIR: ${{ runner.temp }}/in
         OUT_DIR: ${{ runner.temp }}/sign
       run: |
         python3 "$OWN/scripts/image_release.py" sign-inputs
-    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-      with:
-        registry: ghcr.io
-        username: ${{ github.actor }}
-        password: ${{ github.token }}
     - name: Install the pinned cosign
       shell: bash
       env:

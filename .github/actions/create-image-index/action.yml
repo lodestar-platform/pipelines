@@ -2,6 +2,12 @@ name: Make the index of an image
 description: >-
   The index of one image from the digests of its platforms, under the immutable tag. It does not move latest.
 inputs:
+  platforms:
+    description: The platform matrix.
+    required: true
+  build-outputs:
+    description: toJSON of the outputs of the build job.
+    required: true
   id:
     description: The image's id.
     required: true
@@ -9,16 +15,38 @@ inputs:
     description: The image's name.
     required: true
   tag:
-    description: The immutable tag.
+    description: The release tag; the index gets it with this run's number, never the tag itself.
     required: true
+outputs:
+  digest:
+    description: The index's digest.
+    value: ${{ steps.index.outputs.digest }}
 runs:
   using: composite
   steps:
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        pattern: release-platform-${{ inputs.id }}.*
-        merge-multiple: true
-        path: ${{ runner.temp }}/platform
+    - name: Take the platforms' digests
+      id: refs
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.build-outputs }}
+        PLATFORMS: ${{ inputs.platforms }}
+        ID: ${{ inputs.id }}
+        NAME: digest
+        KIND: digest
+        AS: digests
+      run: |
+        python3 "$OWN/scripts/image_release.py" slots
+    - name: Name the run's tag
+      id: run
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        TAG: ${{ inputs.tag }}
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        python3 "$OWN/scripts/image_release.py" run-tag
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       with:
         cache-binary: false # the default (true) would restore the buildx binary from the Actions cache
@@ -28,23 +56,15 @@ runs:
         username: ${{ github.actor }}
         password: ${{ github.token }}
     - name: Make the index
+      id: index
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
-        ID: ${{ inputs.id }}
         REPOSITORY: ${{ inputs.repository }}
-        TAG: ${{ inputs.tag }}
+        TAG: ${{ steps.run.outputs.tag }}
+        DIGESTS: ${{ steps.refs.outputs.digests }}
       run: |
-        digests=()
-        for file in "$RUNNER_TEMP/platform/$ID".*; do
-          digests+=("$(DIGEST_FILE="$file" python3 "$OWN/scripts/image_release.py" digest)")
-        done
+        IFS=, read -ra digests <<<"$DIGESTS"
         digest="$(bash "$OWN/scripts/ci/release-image.sh" index "$REPOSITORY" "$TAG" "${digests[@]}")"
-        mkdir -p "$RUNNER_TEMP/index"
-        printf '%s\n' "$digest" >"$RUNNER_TEMP/index/$ID"
+        echo "digest=$digest" >>"$GITHUB_OUTPUT"
         printf -- '- `%s:%s` index of %s platform(s), digest `%s`\n' "$REPOSITORY" "$TAG" "${#digests[@]}" "$digest" >>"$GITHUB_STEP_SUMMARY"
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: release-index-${{ inputs.id }}
-        path: ${{ runner.temp }}/index/
-        retention-days: 90

@@ -4,16 +4,24 @@
 Usage: image_release.py COMMAND; values come from the environment, answers go to GITHUB_OUTPUT.
   trigger      may this run release, and which identity signs? EVENT_NAME, REF, DEFAULT_BRANCH,
                WORKFLOW_REF (job.workflow_ref), VISIBILITY, ATTESTATIONS_ENABLED, REPOSITORY
-  plan         the matrices and the gates' modes. PLAN (gate_planner.py), IMAGES and PLATFORMS
-               (container_matrix.py), PREFIX
+  plan         the matrices, each entry with its slot, and the gates' modes. PLAN (gate_planner.py),
+               IMAGES and PLATFORMS (container_matrix.py), PREFIX
+  slot         one value of a matrix job's outputs, as AS. OUTPUTS (toJSON), NAME, SLOT (empty:
+               the output is NAME itself), KIND (digest|artifact), AS, OPTIONAL (true: may be empty)
+  slots        the values of all platforms of one image, comma-joined, as AS. OUTPUTS, NAME,
+               PLATFORMS, ID, KIND, AS, OPTIONAL (true: empty when one is missing)
+  run-tag      the tag of this run: <TAG>-run<RUN_ID>.<RUN_ATTEMPT>
+  highest      latest=true when REF is the highest final tag in TAGS_FILE (one name in a line)
   build-args   the build arguments of one matrix entry. ENTRY, SOURCE_URL, OWNER, REF_NAME, SHA,
                CREATED
-  digest       print the one digest of the file DIGEST_FILE
+  metadata-digest  print the digest that `imagetools create --metadata-file` wrote (METADATA_FILE)
   evidence     the documents to sign of one image, from its reports below IN_DIR. ID, COMMIT,
                PROFILE, MODES, FAIL_LEVEL, OUT_DIR
-  sign-inputs  check every digest and document before anything is signed. ID, REPOSITORY, PREFIX,
-               COMMIT, PROFILE, MODES, PLATFORMS, CANDIDATE, IN_DIR, OUT_DIR
-  images       {"<id>": "<repository>@<digest>"} of all images. IMAGES, IN_DIR
+  sign-inputs  check the index and every digest and document before anything is signed. ID,
+               IMAGE_SLOT, REPOSITORY, PREFIX, COMMIT, PROFILE, MODES, PLATFORMS, CANDIDATE,
+               BUILD_OUTPUTS, INDEX_OUTPUTS, INDEX_RAW (the index as the registry has it), IN_DIR,
+               OUT_DIR
+  images       {"<id>": "<repository>@<digest>"} of all images. IMAGES, INDEX_OUTPUTS
 
 Exit codes: 0 done, 1 refused (one line says why), 2 misuse.
 """
@@ -39,6 +47,18 @@ MODES = ("required", "advisory", "off")
 GATES = ("signed-images", "sbom", "vulnerability", "licences", "dast", "container-hardening")
 KINDS = {"vulnerability-scan": "vulnerability", "licences": "licences", "dast": "dast"}
 BACKEND = "backend"
+# The workflow declares exactly this many outputs of a matrix job: one for each slot.
+IMAGE_SLOTS = 6
+PLATFORM_SLOTS = 12
+KIND_OF_VALUE = {"digest": DIGEST, "artifact": r"[1-9][0-9]*"}
+INDEX_TYPES = (
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+)
+MANIFEST_TYPES = (
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+)
 
 
 class Refused(Exception):
@@ -89,13 +109,97 @@ def compact(value: object) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
-def digest_of(path: Path) -> str:
-    """A file that holds one digest and nothing else."""
+def pick(outputs: dict, name: str, slot: object, kind: str, optional: bool = False) -> str:
+    """One value of a job's outputs: `<name>-<slot>`, or `name` where there is no slot."""
+    key = name if slot is None else f"{name}-{slot}"
+    value = outputs.get(key, "")
+    if value == "" and optional:
+        return ""
+    need(value != "", f"the output {key} is missing or empty")
+    return fits(KIND_OF_VALUE[kind], value, f"the output {key}")
+
+
+def slot_of(value: object, limit: int) -> int:
+    need(type(value) is int and 0 <= value < limit, "a slot out of range")
+    return value
+
+
+def platforms_of(text: str, image: str) -> list[dict]:
+    wanted = [p for p in read_json(text, "PLATFORMS").get("include") or [] if p.get("id") == image]
+    need(wanted, "an image without a platform")
+    for entry in wanted:
+        need(entry.get("platform") in PLATFORMS, "an unknown platform")
+        slot_of(entry.get("slot"), PLATFORM_SLOTS)
+    return wanted
+
+
+def optional() -> bool:
+    return os.environ.get("OPTIONAL") == "true"
+
+
+def one_slot() -> None:
+    text = os.environ.get("SLOT", "")
+    slot = slot_of(int(fits(NUMBER, text, "SLOT")), PLATFORM_SLOTS) if text else None
+    outputs = read_json(env("OUTPUTS"), "OUTPUTS")
+    found = pick(outputs, env("NAME"), slot, env("KIND"), optional())
+    emit(**{env("AS"): found})
+
+
+def all_slots() -> None:
+    outputs, name, kind = read_json(env("OUTPUTS"), "OUTPUTS"), env("NAME"), env("KIND")
+    found = [
+        pick(outputs, name, entry["slot"], kind, optional())
+        for entry in platforms_of(env("PLATFORMS"), fits(ID, env("ID"), "the image id"))
+    ]
+    # A statement of some platforms alone would pass for the whole image.
+    emit(**{env("AS"): ",".join(found) if all(found) else ""})
+
+
+def run_tag() -> None:
+    run = fits(NUMBER, env("RUN_ID"), "RUN_ID")
+    attempt = fits(NUMBER, env("RUN_ATTEMPT"), "RUN_ATTEMPT")
+    suffix = f"-run{run}.{attempt}"
+    emit(tag=fits(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", env("TAG"), "TAG")[: 128 - len(suffix)] + suffix)
+
+
+def highest() -> None:
+    """`latest` follows the highest final version of the repository's tags, as numbers."""
+    ref = re.fullmatch(FINAL_TAG, env("REF"))
+    need(ref, "not a final tag")
     try:
-        text = path.read_text(encoding="utf-8")
+        names = Path(env("TAGS_FILE")).read_text(encoding="utf-8").split()
     except (OSError, ValueError) as error:
-        raise Refused(f"no digest file {path.name}") from error
-    return fits(DIGEST, text.removesuffix("\n"), f"the digest in {path.name}")
+        raise Refused("cannot read the tags") from error
+    found = (re.fullmatch(FINAL_TAG, f"refs/tags/{name}") for name in names)
+    versions = {tuple(map(int, match.groups())) for match in found if match}
+    own = tuple(map(int, ref.groups()))
+    need(own in versions, "the list of tags lacks this run's tag")
+    emit(latest="true" if own == max(versions) else "false")
+
+
+def check_index(path: Path, wanted: list[tuple[str, str]]) -> None:
+    """The index holds exactly the platforms that this run built, and nothing else."""
+    index = read_file(path)
+    need(index.get("mediaType") in INDEX_TYPES, "not an image index")
+    manifests = index.get("manifests")
+    need(isinstance(manifests, list) and manifests, "an index without manifests")
+    found = []
+    for child in manifests:
+        need(isinstance(child, dict), "an entry of the index is no object")
+        need(child.get("mediaType") in MANIFEST_TYPES, "the index holds something else than images")
+        platform = child.get("platform")
+        need(isinstance(platform, dict), "an entry of the index without a platform")
+        allowed = {"os", "architecture"}
+        if platform.get("architecture") == "arm64" and platform.get("variant") == "v8":
+            allowed.add("variant")
+        need(set(platform) <= allowed, "a platform with fields of its own")
+        need("vnd.docker.reference.type" not in (child.get("annotations") or {}), "an attestation")
+        name = f"{platform.get('os')}/{platform.get('architecture')}"
+        found.append((name, fits(DIGEST, child.get("digest"), "a digest of the index")))
+    need(
+        sorted(found) == sorted(wanted),
+        "the index does not hold exactly the platforms that were built",
+    )
 
 
 def image_prefix(repository: str) -> str:
@@ -174,6 +278,10 @@ def plan() -> None:
         need(entry.get("slug") == entry["platform"].replace("/", "-"), "a wrong slug")
         platforms.append(entry)
     need({p["id"] for p in platforms} == set(repositories), "an image without a platform")
+    need(len(images) <= IMAGE_SLOTS, f"at most {IMAGE_SLOTS} images")
+    need(len(platforms) <= PLATFORM_SLOTS, f"at most {PLATFORM_SLOTS} images and platforms")
+    images = [image | {"slot": slot} for slot, image in enumerate(images)]
+    platforms = [entry | {"slot": slot} for slot, entry in enumerate(platforms)]
     level = (planned.get("settings") or {}).get("vulnerability", {}).get("fail_level")
     emit(
         images=compact({"include": images}),
@@ -181,6 +289,7 @@ def plan() -> None:
         profile=fits(r"lite|standard|production", planned.get("profile"), "the profile"),
         fail_level=fits(r"negligible|low|medium|high|critical", level, "the fail level"),
         backend=repositories.get(BACKEND, ""),
+        backend_slot=next((str(i["slot"]) for i in images if i["id"] == BACKEND), ""),
         modes=compact(modes),
         **{gate.replace("-", "_"): mode for gate, mode in modes.items()},
     )
@@ -295,18 +404,19 @@ def sign_inputs() -> None:
     check_repository(env("REPOSITORY"), env("PREFIX"))
     source, out = Path(env("IN_DIR")), Path(env("OUT_DIR"))
     out.mkdir(parents=True, exist_ok=True)
-    index = digest_of(source / "index" / image)
+    image_slot = slot_of(int(fits(NUMBER, env("IMAGE_SLOT"), "IMAGE_SLOT")), IMAGE_SLOTS)
+    indexes = read_json(env("INDEX_OUTPUTS"), "INDEX_OUTPUTS")
+    index = pick(indexes, "digest", image_slot, "digest")
+    builds = read_json(env("BUILD_OUTPUTS"), "BUILD_OUTPUTS")
     outputs = {"digest": index}
-    wanted = [
-        p for p in read_json(env("PLATFORMS"), "PLATFORMS")["include"] if p.get("id") == image
-    ]
-    need(wanted, "an image without a platform")
+    wanted = platforms_of(env("PLATFORMS"), image)
+    built = [(p["platform"], pick(builds, "digest", p["slot"], "digest")) for p in wanted]
+    check_index(Path(env("INDEX_RAW")), built)
     documents = []
-    for platform in wanted:
-        need(platform.get("platform") in PLATFORMS, "an unknown platform")
-        arch = platform["platform"].split("/")[1]
+    for platform, digest in built:
+        arch = platform.split("/")[1]
         slug = f"linux-{arch}"
-        outputs[f"{arch}_digest"] = digest_of(source / "platform" / f"{image}.{slug}")
+        outputs[f"{arch}_digest"] = digest
         path = source / "sbom" / f"{image}.{slug}.image.sbom.cdx.json"
         document = read_file(path)
         need(document.get("bomFormat") == "CycloneDX", f"{path.name}: not a CycloneDX SBOM")
@@ -331,19 +441,26 @@ def sign_inputs() -> None:
 
 
 def images() -> None:
-    source = Path(env("IN_DIR"))
+    indexes = read_json(env("INDEX_OUTPUTS"), "INDEX_OUTPUTS")
     found = {}
     for entry in read_json(env("IMAGES"), "IMAGES")["include"]:
         image = fits(ID, entry.get("id"), "an image id")
-        found[image] = f"{entry['repository']}@{digest_of(source / image)}"
+        digest = pick(indexes, "digest", slot_of(entry.get("slot"), IMAGE_SLOTS), "digest")
+        found[image] = f"{entry['repository']}@{digest}"
     emit(images=compact(found))
 
 
 COMMANDS = {
     "trigger": trigger,
     "plan": plan,
+    "slot": one_slot,
+    "slots": all_slots,
+    "run-tag": run_tag,
+    "highest": highest,
+    "metadata-digest": lambda: print(
+        fits(DIGEST, read_file(Path(env("METADATA_FILE"))).get("containerimage.digest"), "digest")
+    ),
     "build-args": build_args,
-    "digest": lambda: print(digest_of(Path(env("DIGEST_FILE")))),
     "evidence": evidence_documents,
     "sign-inputs": sign_inputs,
     "images": images,
