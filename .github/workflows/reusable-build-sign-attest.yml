@@ -301,7 +301,6 @@ jobs:
         with:
           digest: ${{ steps.slot.outputs.value }}
           id: ${{ matrix.id }}
-          slug: ${{ matrix.slug }}
           repository: ${{ matrix.repository }}
           healthcheck-exempt-ids: ${{ inputs.healthcheck-exempt-ids }}
           mode: ${{ needs.plan.outputs.container-hardening }}

@@ -8,9 +8,6 @@ inputs:
   id:
     description: The image's id.
     required: true
-  slug:
-    description: The platform's slug.
-    required: true
   repository:
     description: The image's name.
     required: true
