@@ -1,0 +1,38 @@
+name: Check the pins
+description: >-
+    The project's pinned checksums against what the vendors publish (scripts/pins-refresh.sh --check) and its hashed
+    Python locks (scripts/locks-check.sh). A fetch that fails is a failure. No script of the project runs.
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned tools
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only uv
+    - name: Which rows, and which locks
+      id: what
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        python3 "$OWN/scripts/scan_guard.py" pins
+    - name: Check the pins against the vendors
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        LOCKS: ${{ steps.what.outputs.locks }}
+        BASE: ${{ steps.what.outputs.base }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        if [[ "$LOCKS" == true ]]; then
+          PROJECT_ROOT=. bash "$OWN/scripts/locks-check.sh"
+        fi
+        args=(--check)
+        [[ -z "$BASE" ]] || args+=(--base "$BASE")
+        bash "$OWN/scripts/pins-refresh.sh" "${args[@]}"

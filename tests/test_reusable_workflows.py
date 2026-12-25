@@ -1064,3 +1064,187 @@ def test_each_run_of_targets_is_exactly_this_and_has_no_condition(call):
     assert [s["with"] for s in found] == EACH_RUN[call]
     for step in found:
         assert set(step) == {"name", "uses", "with"}
+
+
+SECURITY = "reusable-security.yml"
+SCANS = [
+    "secret-scan",
+    "workflow-hardening",
+    "dependency-review",
+    "pins",
+    "iac-scan",
+    "advisory-scanners",
+]
+SCAN_JOBS = {name: [name] for name in SCANS[:5]}
+SCAN_JOBS["advisory-scanners"] = ["pip-audit", "osv-scanner", "guarddog"]
+
+
+def scan_job(name: str) -> dict:
+    return load(SECURITY)["jobs"][name]
+
+
+def test_the_security_gates_run_whatever_changed_each_in_a_job_of_its_own():
+    assert job_map()["security"] == SCANS
+    assert parts.CALLS["security"] == dict.fromkeys(SCANS, ())
+    assert listed_gates(SECURITY) == SCAN_JOBS
+
+
+@pytest.mark.parametrize("name", [job for jobs in SCAN_JOBS.values() for job in jobs])
+def test_a_scan_job_reads_only_sees_the_history_and_runs_nothing_of_the_project(name):
+    job = scan_job(name)
+    assert job["permissions"] == {"contents": "read"}
+    # Only the dependency review is for pull requests: no other scan is ever skipped.
+    wanted = "github.event_name == 'pull_request'" if name == "dependency-review" else None
+    assert job.get("if") == wanted and "needs" not in job
+    checkout = steps(job)[0]
+    assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
+    assert not any(runs_project_code(step) for step in steps(job))
+    text = json.dumps(job) + "".join(json.dumps(action(a)) for a in uses(job))
+    for word in (
+        "secrets.",
+        "-write",
+        '"write"',
+        "CODE_SECURITY",
+        "vars.",
+        'continue-on-error": true',
+    ):
+        assert word not in text, word
+
+
+EVENT = {
+    "EVENT_NAME": "${{ github.event_name }}",
+    "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+    "BASE_REF": "${{ github.event.pull_request.base.ref }}",
+    "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "scan-secrets",
+        "check-workflow-hardening",
+        "review-dependencies",
+        "check-pins",
+        "scan-iac",
+        "scan-advisory",
+    ],
+)
+def test_every_script_that_reads_the_base_is_told_it_by_github(name):
+    found = 0
+    for step in action(name):
+        assert "${{" not in step.get("run", "")
+        run = step.get("run", "")
+        if re.search(r"(secret_scan|pip_audit)\.py|scan_guard\.py\"? (?!verdict|hardening)", run):
+            assert step["env"].items() >= EVENT.items(), step.get("name")
+            found += 1
+    assert found
+
+
+def test_the_secret_scan_gets_the_head_of_the_pull_request():
+    (step,) = [s for s in action("scan-secrets") if "secret_scan.py" in s.get("run", "")]
+    assert step["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+    assert 'tools.sh" only gitleaks' in "".join(commands("scan-secrets"))
+
+
+def test_the_dependency_review_blocks_from_high_with_the_base_s_licences():
+    (step,) = [s for s in action("review-dependencies") if "dependency-review" in s.get("uses", "")]
+    assert step["uses"].startswith("actions/dependency-review-action@")
+    assert step["with"] == {
+        "fail-on-severity": "high",
+        "allow-licenses": "${{ steps.licences.outputs.allow }}",
+        "allow-dependencies-licenses": "${{ steps.licences.outputs.exceptions }}",
+        "base-ref": "${{ steps.licences.outputs.base }}",
+        "head-ref": "${{ github.event.pull_request.head.sha }}",
+        "comment-summary-in-pr": "never",
+    }
+
+
+def test_every_workflow_check_gets_the_files_and_the_shared_configuration():
+    text = "\n".join(commands("check-workflow-hardening"))
+    wanted = [
+        'scan_guard.py" workflows',
+        'check_workflows.py" --root . --project',
+        'scan_guard.py" hardening',
+        '-config-file "$OWN/.github/actionlint.yaml"',
+        '-shellcheck="$OWN/.tools/bin/shellcheck"',
+        "--strict-collection --config",
+        "nested-actions-check.sh",
+    ]
+    places = [text.index(command) for command in wanted]
+    assert places == sorted(places)
+    (nested,) = [s for s in action("check-workflow-hardening") if "nested" in s.get("run", "")]
+    assert nested["env"]["ALLOWED_ACTIONS_FILE"] == ".github/allowed-actions.txt"
+    assert nested["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
+
+
+@pytest.mark.parametrize(("token", "code"), [("", 1), ("x", 0)])
+def test_zizmor_does_not_fall_back_to_offline_audits(tmp_path, token, code):
+    run = step_of("check-workflow-hardening", "zizmor")
+    bin_ = tmp_path / "own/.tools/bin"
+    bin_.mkdir(parents=True)
+    (bin_ / "zizmor").write_text("#!/bin/sh\n")
+    (bin_ / "zizmor").chmod(0o755)
+    (tmp_path / "workflows-check").mkdir()
+    (tmp_path / "workflows-check/files").write_text("a\0")
+    env = {"OWN": str(tmp_path / "own"), "RUNNER_TEMP": str(tmp_path), "GH_TOKEN": token}
+    env["PATH"] = "/usr/bin:/bin"
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", run], env=env, cwd=tmp_path)
+    assert done.returncode == code
+
+
+@pytest.mark.parametrize("scanner", ["pip-audit", "osv-scanner", "guarddog"])
+def test_each_advisory_scanner_has_its_job_and_leaves_its_files(scanner):
+    (check,) = [s for s in steps(scan_job(scanner)) if "scan-advisory" in s.get("uses", "")]
+    assert check["with"] == {"scanner": scanner}
+    (upload,) = [s for s in action("scan-advisory") if "upload-artifact" in s.get("uses", "")]
+    assert upload["if"] == "always()" and upload["with"]["name"] == "${{ inputs.scanner }}"
+    (upload,) = [s for s in action("scan-iac") if "upload-artifact" in s.get("uses", "")]
+    assert upload["if"] == "always()"
+
+
+@pytest.mark.parametrize(
+    ("name", "title"), [("scan-iac", "Checkov"), ("scan-advisory", "OSV-Scanner and GuardDog")]
+)
+def test_a_scanner_s_verdict_is_the_step_s_status(tmp_path, name, title):
+    """A stand-in run.sh ends 0 without a report: the step must not."""
+    own = tmp_path / "own"
+    (own / "infra/security").mkdir(parents=True)
+    (own / "scripts").mkdir()
+    (own / "infra/security/run.sh").write_text("exit 0\n")
+    for script in ("scan_guard.py",):
+        (own / "scripts" / script).write_text((ROOT / "scripts" / script).read_text())
+    env = {"OWN": str(own), "RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    env |= {"SCANNER": "guarddog", "GITHUB_STEP_SUMMARY": str(tmp_path / "s")}
+    argv = ["bash", "-eo", "pipefail", "-c", step_of(name, title)]
+    assert subprocess.run(argv, env=env, cwd=tmp_path).returncode == 3
+
+
+@pytest.mark.parametrize(
+    ("name", "script"),
+    [
+        ("scan-secrets", "scripts/secret_scan.py"),
+        ("check-workflow-hardening", "scripts/ci/nested-actions-check.sh"),
+        ("review-dependencies", "scripts/scan_guard.py"),
+        ("check-pins", "scripts/pins-refresh.sh"),
+        ("scan-iac", "infra/security/run.sh"),
+        ("scan-advisory", "scripts/pip_audit.py"),
+    ],
+)
+def test_a_security_action_runs_the_script_of_its_own_commit(name, script):
+    test_an_action_runs_the_script_of_its_own_commit(name, script)
+
+
+@pytest.mark.parametrize(("locks", "base"), [("true", "abc"), ("false", "")])
+def test_the_pins_step_checks_what_scan_guard_says(tmp_path, locks, base):
+    own = tmp_path / "own/scripts"
+    own.mkdir(parents=True)
+    (own / "locks-check.sh").write_text('echo "locks $PROJECT_ROOT"\n')
+    (own / "pins-refresh.sh").write_text('echo "pins $*"\n')
+    env = {"OWN": str(own.parent), "LOCKS": locks, "BASE": base, "PATH": "/usr/bin:/bin"}
+    run = step_of("check-pins", "Check the pins against the vendors")
+    argv = ["bash", "-eo", "pipefail", "-c", run]
+    done = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert ("locks ." in done.stdout) is (locks == "true")
+    assert done.stdout.splitlines()[-1] == ("pins --check --base abc" if base else "pins --check")

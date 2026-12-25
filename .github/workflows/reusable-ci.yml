@@ -315,12 +315,34 @@ jobs:
       astro-directory: ${{ inputs.astro-directory }}
       python-version: ${{ inputs.python-version }}
 
+  # The scans that only read code run whatever changed; each gate has a job of its own inside.
+  security:
+    name: Security
+    needs: [plan]
+    if: >-
+      fromJSON(needs.plan.outputs.plan).gates.secret-scan.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.workflow-hardening.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.dependency-review.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.pins.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.advisory-scanners.mode != 'off'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-security.yml
+    with:
+      required-secret-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.secret-scan.mode == 'required' }}
+      required-workflow-hardening: ${{ fromJSON(needs.plan.outputs.plan).gates.workflow-hardening.mode == 'required' }}
+      required-dependency-review: ${{ fromJSON(needs.plan.outputs.plan).gates.dependency-review.mode == 'required' }}
+      required-pins: ${{ fromJSON(needs.plan.outputs.plan).gates.pins.mode == 'required' }}
+      required-iac-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode == 'required' }}
+      required-advisory-scanners: ${{ fromJSON(needs.plan.outputs.plan).gates.advisory-scanners.mode == 'required' }}
+
   # The one required check. It reads each call's report: a gate that is missing, or skipped without the plan's
   # reason, fails it. So does a gate of the plan that no job here runs.
   ci-ok:
     name: CI OK
     if: always()
-    needs: [plan, backend, frontend, frontend-astro, docs-site, pr-title, chart, container-hardening, shell-policy-tests, kind, live-suite]
+    needs: [plan, backend, frontend, frontend-astro, docs-site, pr-title, chart, container-hardening, shell-policy-tests, kind, live-suite, security]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -336,4 +358,5 @@ jobs:
             "pr-title": ["pr-title"], "chart": ["chart"],
             "container-hardening": ["container-hardening"],
             "shell-policy-tests": ["shell-policy-tests"],
-            "kind": ["kind"], "live-suite": ["live-suite"]}
+            "kind": ["kind"], "live-suite": ["live-suite"],
+            "security": ["secret-scan", "workflow-hardening", "dependency-review", "pins", "iac-scan", "advisory-scanners"]}

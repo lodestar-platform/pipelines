@@ -20,8 +20,9 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
 | `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/part_settings.py`, `scripts/config_guard.py`, `scripts/unbuilt_dockerfiles.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
+| `scripts/scan_guard.py`, `scripts/secret_scan.py`, `scripts/pip_audit.py` | what the security scans read of a project, and two of the scans ([gates.md](gates.md#the-security-scans)) |
 | `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
-| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell` | their steps, so that scripts and pins come from the called commit |
+| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory` | their steps, so that scripts and pins come from the called commit |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
 
@@ -64,6 +65,7 @@ starts. The required check is `ci / CI OK`. `edited` covers a new title and a ne
 | `reusable-shell-policy-tests.yml` | `shell-policy-tests` | what its tests need: `scripts/tools.sh` for the names of `bats-tools`; with policies, a `kyverno-test.yaml` below them |
 | `reusable-kind.yml` | `kind` | `kind_suites` in `project.yaml`, the make target `ci-kind-deploy` and the listed ones; `mise.toml`, `scripts/tools.sh`; a chart |
 | `reusable-live-suite.yml` | `live-suite` | `live_suites` in `project.yaml` and the listed make targets; `mise.toml`, `scripts/tools.sh` |
+| `reusable-security.yml` | `secret-scan`, `workflow-hardening`, `dependency-review`, `pins`, `iac-scan`, `advisory-scanners` ([gates.md](gates.md#the-security-scans)) | `.github/allowed-actions.txt` (one `OWNER/REPO[/PATH]@*` a line, also for the shared workflows and actions); pins to check; the dependency graph |
 
 `make ci-frontend-guards` and `make ci-docs-guards` run the project's own configuration tests; a missing target fails
 the gate. The guards of the frontends run with the frontends installed, and with the backend when there is one.
@@ -103,8 +105,8 @@ manifest_folders: [tools/report, "."]
 
 A project that adopts the shared CI merges this list before it makes `ci / CI OK` required.
 
-`CI OK` fails for every gate of the plan that no called workflow runs yet. Today only the gates above are run, so
-a project cannot pass it before the other workflows are here.
+`CI OK` fails for every gate of the plan that no called workflow runs yet: `sast`, `dast`, `scorecard`, `sbom`,
+`vulnerability`, `licences`, `signed-images` and `ai-review` have none. Every floor gate of a pull request has one.
 
 Settings, under `with:` of the `uses:` job. None switches a gate off; a wrong value fails the run.
 
@@ -274,6 +276,7 @@ a pull request to `main` and use `--all` for another base, or run the workflow o
 
 One pattern a line, as in the repository's Actions settings. An action is allowed only by its own line
 `OWNER/REPO[/PATH]@*`; other forms allow nothing. A link under `.github/workflows` or `.github/actions` is refused.
+In another repository's file `$/PATH` is that repository at the same commit, and needs its line too.
 A step's `uses: ./PATH` is followed wherever the folder is; it needs an `action.yml` or `action.yaml`, behind no link and
 inside the project.
 
@@ -306,7 +309,8 @@ to `main`, for a pull request to another branch and once a week (`.github/workfl
 The same job runs `scripts/locks-check.sh` on every run: each `tools/requirements/*.txt` must resolve with its hashes,
 from wheels only, for the Python of `tools/pins.tsv` (`pyyaml.txt` also for the machine's `python3`). Nothing is
 installed. A lock without a `==` row fails. It takes no argument and needs `uv` and the network. Exit codes: 0 resolves; 1 a lock does not, or there is
-none; 2 misuse; 127 missing tool.
+none; 2 misuse; 127 missing tool. With `PROJECT_ROOT` it resolves that project's locks, for its Python when its
+`tools/pins.tsv` names one.
 
 ## The image and release scripts
 
@@ -396,6 +400,8 @@ with hashes (`tools/requirements/checkov.txt` and `guarddog.txt`):
 bash scripts/tools.sh checkov
 bash scripts/tools.sh guarddog
 ```
+
+`bash scripts/tools.sh pip-audit` does the same for the audit of the advisory scanners.
 
 Kubescape's frameworks and control inputs are three pinned files (`kubescape-*` in `tools/pins.tsv`, one release of its
 regolibrary). `scan-k8s.sh` checks their sha256 at every run; a missing file is exit 127, another content exit 2:
@@ -624,6 +630,10 @@ The project is the contract. Below `project-root` it holds:
   refused too.
 
 It exits 1 on a problem, and 2 when it finds nothing to read or cannot read a file.
+
+`--root DIR --project` checks another repository (the `workflow-hardening` gate): in **a** an action of the project is
+`./PATH`, **b** also takes another repository's workflow at a full commit with its version comment, and **c** and **d**
+are off.
 
 ## Run the checks
 

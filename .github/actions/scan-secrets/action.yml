@@ -1,0 +1,24 @@
+name: Scan for secrets
+description: >-
+    gitleaks (scripts/secret_scan.py): a pull request's commits, else the whole history. Nothing of the change under
+    test switches it off; a secret is never printed. The checkout needs the whole history.
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned gitleaks
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only gitleaks
+    - name: Scan
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        PATH="$OWN/.tools/bin:$PATH" python3 "$OWN/scripts/secret_scan.py"

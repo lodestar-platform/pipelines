@@ -127,6 +127,19 @@ CALLS = {
     "live-suite": {"live-suite": ("live",)},
     # It always runs: secret templates and bats tests read the whole project.
     "shell-policy-tests": {"shell-policy-tests": ()},
+    # The scans that only read code run whatever changed: each reads the whole project or its
+    # history.
+    "security": dict.fromkeys(
+        (
+            "secret-scan",
+            "workflow-hardening",
+            "dependency-review",
+            "pins",
+            "iac-scan",
+            "advisory-scanners",
+        ),
+        (),
+    ),
 }
 # (call, gate) -> parts of which one must be there, changed or not, or the call has nothing to run
 # for the gate: the drift check compares the backend's schema with a frontend's types.
