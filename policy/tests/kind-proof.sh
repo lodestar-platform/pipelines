@@ -68,9 +68,13 @@ openssl x509 -req -days 1 -in "${work}/tls.csr" -CA "${work}/tls/ca.crt" -CAkey 
 chmod 0755 "${work}/tls"
 chmod 0644 "${work}/tls/"* # read by the registry container's user
 
+# Image volumes are off before Kubernetes 1.35.
+printf '%s\n' 'kind: Cluster' 'apiVersion: kind.x-k8s.io/v1alpha4' 'featureGates:' '  ImageVolume: true' \
+  >"${work}/kind.yaml"
+
 made_cluster=1
 timeout --foreground 360 kind create cluster --name "${cluster}" --image "${node}" \
-  --kubeconfig "${KUBECONFIG}" --wait 180s
+  --config "${work}/kind.yaml" --kubeconfig "${KUBECONFIG}" --wait 180s
 timeout --foreground 60 docker update --memory 3g --memory-swap 3g "${cluster}-control-plane" >/dev/null
 made_registry=1
 timeout --foreground 180 docker run -d --name "${registry}" --network kind --memory 256m \

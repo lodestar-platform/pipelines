@@ -35,6 +35,12 @@ PROVENANCE = {
 SBOM = {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []}
 # The profile that a "weak" statement names; lite has none below it, so it gets another one.
 WEAKER = {"lite": "standard", "standard": "lite", "production": "standard"}
+# A case whose answer is not known beforehand: it is reported and never fails the run.
+OBSERVE = "observe"
+FOREIGN_IMAGE = "docker.io/library/busybox:1.37"
+NO_SIGNATURE = "no signature"
+VOLUME = "is mounted as a volume"
+SPELLING = "use the lowercase image name"
 
 
 def cases(profile: str) -> list[tuple[str, str, dict, str | None]]:
@@ -43,8 +49,8 @@ def cases(profile: str) -> list[tuple[str, str, dict, str | None]]:
     found = [
         ("good", "backend", {}, None),
         ("no-dast-needed", "frontend", {"missing": "dast"}, None),
-        ("unsigned", "backend", {"key": None}, "no signature"),
-        ("other-key", "backend", {"key": "other"}, "no signature"),
+        ("unsigned", "backend", {"key": None}, NO_SIGNATURE),
+        ("other-key", "backend", {"key": "other"}, NO_SIGNATURE),
         ("no-provenance", "backend", {"missing": "provenance"}, "no provenance statement"),
         ("no-sbom", "backend", {"missing": "sbom"}, "no SBOM statement"),
     ]
@@ -66,7 +72,68 @@ def cases(profile: str) -> list[tuple[str, str, dict, str | None]]:
         ("no-profile-field", {"profile": None}, f"is not of the profile {profile}"),
     ):
         found.append((case, "backend", {"change": ("test-summary", change)}, f"{one} {says}"))
+    if profile != "standard":
+        return found
+    scan = "the vulnerability-scan statement"
+    for case, change, says in (
+        ("weak-profile-scan", {"profile": "lite"}, "is not of the profile standard"),
+        ("candidate-scan", {"candidate": True}, "was made with a candidate of the CI"),
+        ("no-result-field-scan", {"result": None}, "does not say passed"),
+    ):
+        how = {"change": ("vulnerability-scan", change)}
+        found.append((case, "backend", how, f"{scan} {says}"))
+    foreign = {"extra": ("test-summary", {"result": "failed"})}
+    found.append(("foreign-failed-statement", "backend", foreign, None))
+    found.append(("no-signature", "backend", {"unsigned": True}, OBSERVE))
     return found
+
+
+def container(name: str, image: str) -> dict:
+    return {"name": name, "image": image}
+
+
+def pod_cases(registry: str, digest: str) -> list[tuple[str, dict, str | None, bool]]:
+    """(case, the Pod's spec, the refusal or None, whether the second policy is the one to refuse).
+
+    They use the images `good` and `unsigned` of the profile standard; `digest` is that of `good`.
+    """
+    host, _, port = registry.partition(":")
+    good = f"{registry}/standard/backend:good"
+    unsigned = f"{registry}/standard/backend:unsigned"
+    app = container("app", good)
+
+    def volume(image: str) -> dict:
+        return {"containers": [app], "volumes": [{"name": "data", "image": {"reference": image}}]}
+
+    return [
+        (
+            "unsigned-init-container",
+            {"initContainers": [container("init", unsigned)], "containers": [app]},
+            NO_SIGNATURE,
+            False,
+        ),
+        (
+            "good-and-unsigned",
+            {"containers": [app, container("side", unsigned)]},
+            NO_SIGNATURE,
+            False,
+        ),
+        ("tag-and-digest", {"containers": [container("app", f"{good}@{digest}")]}, None, False),
+        (
+            "alias-port",
+            {"containers": [container("app", f"{host}:0{port}/standard/backend:good")]},
+            SPELLING,
+            True,
+        ),
+        (
+            "alias-capitals",
+            {"containers": [container("app", f"{host.upper()}:{port}/standard/backend:good")]},
+            SPELLING,
+            True,
+        ),
+        ("volume-of-the-project", volume(good), VOLUME, True),
+        ("volume-foreign", volume(FOREIGN_IMAGE), None, False),
+    ]
 
 
 class Proof:
@@ -155,7 +222,8 @@ class Proof:
         ref = f"{self.host}/{profile}/{image}@{digest}"
         common = ["--yes", "--signing-config", "signing-config.json", "--key", f"{key}.key"]
         common += ["--registry-cacert", str(self.ca)]
-        self.run("cosign", "sign", *common, ref)
+        if not how.get("unsigned"):
+            self.run("cosign", "sign", *common, ref)
         statements = {"provenance": ("slsaprovenance1", PROVENANCE), "sbom": ("cyclonedx", SBOM)}
         for kind, url in admission_policy.statements(profile):
             if kind != "dast" or image == "backend":
@@ -167,34 +235,46 @@ class Proof:
             predicate = {k: v for k, v in {**predicate, **change}.items() if v is not None}
             statements[kind] = (url, predicate)
         for url, predicate in statements.values():
-            (self.work / "predicate.json").write_text(json.dumps(predicate))
-            self.run(
-                "cosign", "attest", *common, "--type", url, "--predicate", "predicate.json", ref
-            )
+            self.attest(common, url, predicate, ref)
+        if "extra" in how:
+            kind, change = how["extra"]
+            url, predicate = statements[kind]
+            common[common.index(f"{key}.key")] = "other.key"
+            self.attest(common, url, {**predicate, **change}, ref)
         return digest
 
-    def create(self, image: str):
+    def attest(self, common: list[str], url: str, predicate: dict, ref: str) -> None:
+        (self.work / "predicate.json").write_text(json.dumps(predicate))
+        self.run("cosign", "attest", *common, "--type", url, "--predicate", "predicate.json", ref)
+
+    def create(self, spec: dict, name: str = "proof", dry_run: bool = True):
         pod = {
             "apiVersion": "v1",
             "kind": "Pod",
-            "metadata": {"name": "proof", "namespace": "default"},
-            "spec": {"containers": [{"name": "app", "image": image}]},
+            "metadata": {"name": name, "namespace": "default"},
+            "spec": spec,
         }
+        flags = ["--dry-run=server"] if dry_run else []
         return self.run(
-            "kubectl", "create", "--dry-run=server", "-o", "json", "-f", "-",
+            "kubectl", "create", *flags, "-o", "json", "-f", "-",
             stdin=json.dumps(pod), check=False,
         )  # fmt: skip
 
-    def apply(self, profile: str, keys: dict[str, str]) -> str:
-        """The profile's policy, ready and denying; its name."""
-        files = admission_policy.render(profile, f"Proof/{profile}", False)
-        document = kind_variant.variant(
-            yaml.safe_load(files["verify-images.yaml"]),
-            f"ghcr.io/proof/{profile}/",
-            f"{self.name}/{profile}/",
-            keys,
-        )
+    def label(self, name: str):
+        return self.run("kubectl", "label", "pod", name, "proof=again", check=False)
+
+    def add_ephemeral(self, name: str, image: str):
+        """A server-side dry run of `kubectl debug`: the Pod's ephemeralcontainers subresource."""
+        pod = json.loads(self.run("kubectl", "get", "pod", name, "-o", "json").stdout)
+        pod["spec"]["ephemeralContainers"] = [container("debug", image)]
+        (self.work / "ephemeral.json").write_text(json.dumps(pod))
+        path = f"/api/v1/namespaces/default/pods/{name}/ephemeralcontainers?dryRun=All"
+        return self.run("kubectl", "replace", "--raw", path, "-f", "ephemeral.json", check=False)
+
+    def ready(self, document: dict, probe: str) -> str:
+        """Apply a policy and wait until it refuses `probe`; its name."""
         name = document["metadata"]["name"]
+        resource = f"{document['kind'].lower()}.policies.kyverno.io/{name}"
         end = time.monotonic() + 120
         # Kyverno checks a policy through its own webhook, which may not answer yet.
         while self.run(
@@ -203,29 +283,87 @@ class Proof:
         ).returncode:  # fmt: skip
             time.sleep(2)
         self.run(
-            "kubectl", "wait", f"imagevalidatingpolicy/{name}", "--timeout=60s",
+            "kubectl", "wait", resource, "--timeout=60s",
             "--for=jsonpath={.status.conditionStatus.ready}=true",
         )  # fmt: skip
         # Ready is the webhook's configuration: wait until the API server calls it.
-        probe = f"{self.name}/{profile}/probe@sha256:{'0' * 64}"
-        while self.create(probe).returncode == 0:
+        while self.create({"containers": [container("app", probe)]}).returncode == 0:
             if time.monotonic() > end:
                 raise RuntimeError(f"{name} never refused anything")
             time.sleep(1)
         return name
 
+    def apply(self, profile: str, keys: dict[str, str]) -> tuple[str, str]:
+        """The profile's two policies, ready and refusing; their names."""
+        files = admission_policy.render(profile, f"Proof/{profile}", False)
+        document = kind_variant.variant(
+            yaml.safe_load(files["verify-images.yaml"]),
+            f"ghcr.io/proof/{profile}/",
+            f"{self.name}/{profile}/",
+            keys,
+        )
+        verify = self.ready(document, f"{self.name}/{profile}/probe@sha256:{'0' * 64}")
+        name = yaml.safe_load(files["deny-image-aliases.yaml"])["metadata"]["name"]
+        host, _, port = self.name.partition(":")
+        alias = self.ready(
+            kind_variant.alias(name, self.name, profile), f"{host}:0{port}/{profile}/probe"
+        )
+        return verify, alias
 
-def judge(done, ref: str, digest: str, policy: str, refusal: str | None) -> str | None:
-    """None when the answer is the expected one, else what came instead."""
+
+def judge(done, image: str, policy: str, refusal: str | None) -> str | None:
+    """None when the answer is the expected one, else what came instead.
+
+    `image` is what the first container of an admitted Pod must then name.
+    """
+    if refusal == OBSERVE:
+        return None
     if refusal is None:
         if done.returncode:
             return f"refused: {done.stderr.strip()}"
-        image = json.loads(done.stdout)["spec"]["containers"][0]["image"]
-        return None if image == f"{ref}@{digest}" else f"admitted as {image}"
+        found = json.loads(done.stdout)["spec"]["containers"][0]["image"]
+        return None if found == image else f"admitted as {found}"
     if done.returncode == 0:
         return "admitted"
     ours = policy in done.stderr and refusal in done.stderr
     return None if ours else f"refused otherwise: {done.stderr.strip()}"
+
+
+class Tally:
+    total = bad = 0
+
+    def report(self, profile: str, case: str, done, refusal: str | None, wrong: str | None):
+        if refusal == OBSERVE:
+            said = "admitted" if done.returncode == 0 else f"refused: {done.stderr.strip()}"
+            print(f"NOTE {profile} {case}: {said} (reported, not judged)", flush=True)
+            return
+        self.total += 1
+        self.bad += wrong is not None
+        expected = f"refused ({refusal})" if refusal else "admitted"
+        state, said = ("FAIL", wrong) if wrong else ("ok", expected)
+        print(f"{state} {profile} {case}: {said}", flush=True)
+
+
+def prove_pods(proof: Proof, tally: Tally, verify: str, alias: str, digest: str) -> None:
+    """The cases of the profile standard that are more than one image in one Pod."""
+    good = f"{proof.name}/standard/backend:good"
+    pinned = f"{good}@{digest}"
+    for case, spec, refusal, second in pod_cases(proof.name, digest):
+        done = proof.create(spec)
+        wrong = judge(done, pinned, alias if second else verify, refusal)
+        tally.report("standard", case, done, refusal, wrong)
+    # A Pod that exists: it need not run, its image has no layers.
+    live = proof.create({"containers": [container("app", good)]}, "live", dry_run=False)
+    wrong = judge(live, pinned, verify, None)
+    tally.report("standard", "live-pod", live, None, wrong)
+    if wrong:
+        return
+    done = proof.label("live")
+    wrong = f"refused: {done.stderr.strip()}" if done.returncode else None
+    tally.report("standard", "label-update", done, None, wrong)
+    done = proof.add_ephemeral("live", f"{proof.name}/standard/backend:unsigned")
+    wrong = judge(done, pinned, verify, NO_SIGNATURE)
+    tally.report("standard", "unsigned-ephemeral-container", done, NO_SIGNATURE, wrong)
 
 
 def main() -> int:
@@ -237,21 +375,22 @@ def main() -> int:
     proof = Proof(parser.parse_args())
     proof.wait_for_registry()
     keys = proof.keys()
-    total = bad = 0
+    tally = Tally()
     for profile in admission_policy.gate_planner.PROFILES:
         rows = [(*row, proof.image(profile, *row[:3])) for row in cases(profile)]
-        policy = proof.apply(profile, keys)
+        verify, alias = proof.apply(profile, keys)
         for case, image, _, refusal, digest in rows:
             ref = f"{proof.name}/{profile}/{image}:{case}"
-            wrong = judge(proof.create(ref), ref, digest, policy, refusal)
-            total += 1
-            bad += wrong is not None
-            expected = f"refused ({refusal})" if refusal else "admitted by its digest"
-            state, said = ("FAIL", wrong) if wrong else ("ok", expected)
-            print(f"{state} {profile} {case}: {said}", flush=True)
-    verdict = "FAILED" if bad else "PASSED"
-    print(f"kind-proof: {verdict}, {total - bad} of {total} cases as expected")
-    return 1 if bad else 0
+            done = proof.create({"containers": [container("app", ref)]})
+            tally.report(
+                profile, case, done, refusal, judge(done, f"{ref}@{digest}", verify, refusal)
+            )
+        if profile == "standard":
+            good = next(digest for case, *_, digest in rows if case == "good")
+            prove_pods(proof, tally, verify, alias, good)
+    verdict = "FAILED" if tally.bad else "PASSED"
+    print(f"kind-proof: {verdict}, {tally.total - tally.bad} of {tally.total} cases as expected")
+    return 1 if tally.bad else 0
 
 
 if __name__ == "__main__":

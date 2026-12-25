@@ -19,6 +19,8 @@ SCRIPT = ROOT / "policy" / "generate" / "admission_policy.py"
 GOLDEN = ROOT / "policy" / "tests" / "golden"
 sys.path[:0] = [str(SCRIPT.parent), str(ROOT / "policy" / "tests")]
 import admission_policy  # noqa: E402
+import image_release  # noqa: E402
+import kind_proof  # noqa: E402
 import kind_variant  # noqa: E402
 
 PROFILES = ("lite", "standard", "production")
@@ -229,6 +231,63 @@ def test_the_kind_variant_has_no_key_for_a_second_signer():
         kind_variant.variant(real, "ghcr.io/acme/shop/", "reg:5000/p/", {"platform": "KEY"})
 
 
+def alias(repository="Acme/Shop"):
+    files = admission_policy.render("standard", repository, False)
+    return yaml.safe_load(files["deny-image-aliases.yaml"])
+
+
+def test_the_path_is_matched_with_the_project_s_name_escaped_and_written_once():
+    found = alias("Acme/a.b")["spec"]
+    text = json.dumps([found["variables"], found["validations"]])
+    pattern = r"r'^(ghcr\.io|docker\.pkg\.github\.com)(:[0-9]+)?/acme/a\.b/'"
+    assert text.count(json.dumps(pattern)[1:-1]) == 1, text
+    assert len({v["message"] for v in found["validations"]}) == 2
+    assert "volumes" in json.dumps(found["variables"])
+
+
+def test_the_kind_alias_policy_differs_only_in_the_registry():
+    real = alias()
+    test = kind_variant.alias(real["metadata"]["name"], "reg:5000", "p")
+    text = json.dumps(real).replace("ghcr.io/acme/shop/", "reg:5000/p/")
+    old = r"(ghcr\.io|docker\.pkg\.github\.com)(:[0-9]+)?/acme/shop/"
+    new = r"(reg)(:[0-9]+)?/p/"
+    assert text.replace(json.dumps(old)[1:-1], json.dumps(new)[1:-1]) == json.dumps(test)
+
+
+def test_every_predicate_is_the_test_summary_or_a_kind_of_the_image_workflow():
+    gates = admission_policy.gate_planner.load_gates()
+    for path in (ROOT / "policy" / "predicates").glob("*.schema.json"):
+        kind = path.name.removesuffix(".schema.json")
+        assert kind == "test-summary" or image_release.KINDS.get(kind) in gates, kind
+
+
+def test_a_predicate_without_a_gate_is_not_left_out_silently(tmp_path, monkeypatch):
+    shutil.copytree(ROOT / "policy" / "predicates", tmp_path, dirs_exist_ok=True)
+    (tmp_path / "licences-extra.schema.json").write_text('{"$id": "https://example.invalid/x"}')
+    monkeypatch.setattr(admission_policy, "PREDICATES", tmp_path)
+    with pytest.raises(admission_policy.gate_planner.PlanError, match="licences-extra"):
+        admission_policy.statements("lite")
+
+
+def test_the_kind_proof_has_the_cases_of_the_security_review():
+    found = {case: refusal for case, _, _, refusal in kind_proof.cases("standard")}
+    assert found["foreign-failed-statement"] is None
+    assert found["no-signature"] == kind_proof.OBSERVE
+    for case in ("weak-profile-scan", "candidate-scan", "no-result-field-scan"):
+        assert "vulnerability-scan statement" in found[case]
+    pods = {case: refusal for case, _, refusal, _ in kind_proof.pod_cases("reg:5000", "sha256:0")}
+    assert [case for case, refusal in pods.items() if refusal is None] == [
+        "tag-and-digest",
+        "volume-foreign",
+    ]
+    assert len(pods) == 7
+
+
+def test_an_observed_case_never_fails_the_run():
+    done = subprocess.CompletedProcess([], 1, "", "no")
+    assert kind_proof.judge(done, "x", "p", kind_proof.OBSERVE) is None
+
+
 def test_kyverno_judges_the_alias_policy():
     pinned = ROOT / ".tools" / "bin" / "kyverno"
     kyverno = str(pinned) if pinned.exists() else shutil.which("kyverno")
@@ -241,4 +300,4 @@ def test_kyverno_judges_the_alias_policy():
         timeout=120,
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "9 tests passed and 0 tests failed" in done.stdout
+    assert "15 tests passed and 0 tests failed" in done.stdout
