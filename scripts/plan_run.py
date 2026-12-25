@@ -12,10 +12,12 @@ Usage: plan_run.py, with
   FRONTEND_DIRECTORY, ASTRO_DIRECTORY, DOCS_DIRECTORY
                    the folders of those parts (default: parts.py); another one must be there
 
-Writes `plan` (the JSON of gate_planner.py, with `parts`: each part of parts.py as run, unchanged
-or absent) and `changes` (`{"<name>": true|false}` for each name of .github/changes.yml) to
-GITHUB_OUTPUT, and the plan to GITHUB_STEP_SUMMARY. A gate is switched off here only for what this
-job sees itself: the parts and alembic.ini. docs/gates.md says the rules.
+Writes `plan` (the JSON of gate_planner.py, with `parts`: each part of parts.py, and `site` for the
+docs site's folder, as run, unchanged, absent or removed) and `changes` (`{"<name>": true|false}`
+for each name of .github/changes.yml) to GITHUB_OUTPUT, and the plan to GITHUB_STEP_SUMMARY. A
+gate is switched off here only for what this job sees itself: the parts and alembic.ini. A project
+with a manifest outside its parts, or without a part that its project.yaml declares, is refused.
+docs/gates.md says the rules.
 
 Exit codes: 0 done, 2 refused: nothing is written to GITHUB_OUTPUT.
 """
@@ -32,12 +34,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import parts as project_parts
-from gate_planner import MODES, PROFILES, clean, load_gates, stricter_settings
+import yaml
+from gate_planner import MODES, PROFILES, clean, load_gates, read_yaml, stricter_settings
 
 OWN = Path(__file__).resolve().parents[1]
 PROJECT = "project.yaml"
 OVERRIDES = ".github/gate-overrides.yaml"
 FILTERS = ".github/changes.yml"
+WORKFLOWS = ".github/workflows"
+CALLER = re.compile(r"(^|/)\.github/workflows/reusable-ci\.yml(@|$)")
 DATABASE = "alembic.ini"
 
 
@@ -143,26 +148,153 @@ def changed_parts(base: str | None, filtered: bool) -> dict[str, bool]:
     return {name: value == "true" for name, _, value in (li.partition("=") for li in out.split())}
 
 
-def part_states(bases: list[str], unchanged: dict[str, bool]) -> dict[str, str]:
-    """`absent` when neither the checkout nor a base has it; `unchanged` only by the filters."""
+def tracked(commit: str, *under: str) -> list[str]:
+    """The files of the commit, whatever bytes their names have."""
+    argv = ["git", "ls-tree", "-r", "-z", "--name-only", commit, "--", *under]
+    done = subprocess.run(argv, stdout=subprocess.PIPE, check=False)
+    if done.returncode != 0:
+        raise Refused(f"git ls-tree failed with {done.returncode}")
+    return [name.decode("utf-8", "surrogateescape") for name in done.stdout.split(b"\0") if name]
+
+
+def nothing_at(commit: str, path: str) -> bool:
+    """No file, link or submodule at the path, nor in the place of a folder above it."""
+    names = path.split("/")
+    for end in range(1, len(names) + 1):
+        mode = entry(commit, "/".join(names[:end]))
+        if not mode:
+            return True
+        if mode != "040000":
+            return False
+    return False
+
+
+def untouched(base: str, paths: list[str]) -> bool:
+    argv = ["git", "diff", "--quiet", "--no-renames", "--ignore-submodules=none", base, "HEAD"]
+    done = subprocess.run([*argv, "--", *paths], check=False)
+    if done.returncode > 1:
+        raise Refused(f"git diff failed with {done.returncode}")
+    return done.returncode == 0
+
+
+def passed_to_ci(commit: str, setting: str, default: str) -> set[str]:
+    """What the commit's callers of reusable-ci pass for a setting; the default where none does."""
+    found = set()
+    for name in tracked(commit, WORKFLOWS):
+        try:
+            jobs = yaml.safe_load(command("git", "cat-file", "blob", f"{commit}:{name}"))["jobs"]
+            for job in jobs.values():
+                if CALLER.search(str(job.get("uses", ""))):
+                    found.add(str((job.get("with") or {}).get(setting, default)))
+        except (yaml.YAMLError, UnicodeError, AttributeError, KeyError, TypeError):
+            continue
+    return found or {default}
+
+
+def listed(data: object, key: str) -> list[str]:
+    """A list of folders in a project.yaml; [] when the key is not there."""
+    value = data.get(key) if isinstance(data, dict) else None
+    if value is None:
+        return []
+    if key == "docs_site":
+        value = [value]
+    try:
+        if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+            raise ValueError(f"{key}: a list of folders")
+        # `.` stands for the manifests at the top itself.
+        top = key == "manifest_folders"
+        return [n if top and n == "." else project_parts.folder(n, key) for n in value]
+    except ValueError as error:
+        raise Refused(f"{PROJECT}: {error}") from error
+
+
+def base_listed(commit: str, folder: Path) -> list[str]:
+    """The base's manifest_folders; a file that cannot be read lists nothing."""
+    path = base_file(commit, PROJECT, folder, None, "- unreadable\n")
+    try:
+        return listed(read_yaml(path), "manifest_folders") if path else []
+    except Exception:  # nothing is allowed by a broken list
+        return []
+
+
+def check_manifests(folders: list[str], allowed: list[str]) -> None:
+    for name in tracked("HEAD"):
+        above, _, last = name.rpartition("/")
+        if last not in project_parts.MANIFESTS or name == "pyproject.toml":
+            continue
+        inside = any(name.startswith(f"{f}/") for f in [*folders, *allowed])
+        if not inside and not (not above and "." in allowed):
+            raise Refused(
+                f"{name}: a manifest outside the project's parts. Name its folder with "
+                "frontend-directory, astro-directory or docs-directory, or list it in "
+                f"manifest_folders of {PROJECT} on the default branch"
+            )
+
+
+def settings_of(folder: Path, bases: list[str]) -> tuple[dict[str, str], set[str], set[str]]:
+    """The parts' folders, those whose setting differs from a base, and the declared folders.
+
+    Refuses a manifest outside the parts and a declared folder that is nowhere.
+    """
+    own, changed = {}, set()
+    for part, (variable, default) in project_parts.FOLDERS.items():
+        own[part] = project_parts.folder(os.environ.get(variable) or default, variable)
+        setting = variable.lower().replace("_", "-")
+        if any(passed_to_ci(base, setting, default) != {own[part]} for base in bases):
+            changed.add(part)
+        # A wrong name must not switch a part off.
+        if own[part] != default and not any(entry(c, own[part]) for c in ["HEAD", *bases]):
+            raise Refused(f"{variable}: {own[part]!r} is not in the project")
+    head = read_yaml(Path(head_file(PROJECT)))
+    declared = {*listed(head, "frontends"), *listed(head, "docs_site")}
+    for name in sorted(declared):
+        if not any(entry(c, name) for c in ["HEAD", *bases]):
+            raise Refused(f"{PROJECT} declares {name!r}, which is not in the project")
+    allowed = listed(head, "manifest_folders")
+    if bases:
+        lists = [base_listed(base, folder) for base in bases]
+        allowed = [name for name in lists[0] if all(name in other for other in lists)]
+    check_manifests([*own.values(), *project_parts.MANIFEST_FOLDERS], allowed)
+    return own, changed, declared
+
+
+def part_states(folder: Path, bases: list[str], filters: dict[str, bool]) -> dict[str, str]:
+    """run, unchanged, absent or removed for each part, and `site` for the docs site's folder."""
+    own, changed, declared = settings_of(folder, bases)
     commits = ["HEAD", *bases]
+    paths = {"backend": list(project_parts.BACKEND_MARKS)}
+    paths |= {part: [name] for part, name in own.items() if part != "docs"}
+    paths["site"] = [own["docs"]]
+    there = {
+        part: [any(entry(c, name) for name in names) for c in commits]
+        for part, names in paths.items()
+    }
+    markdown = [any(name.endswith(".md") for name in tracked(c)) for c in commits]
+    there["docs"] = [a or b for a, b in zip(there["site"], markdown, strict=True)]
+    paths["docs"] = paths["site"]
+    # A pull request may remove a part only while the project keeps another with code.
+    keeps_code = any(there[part][0] for part in project_parts.CODE_PARTS)
 
-    def there(name: str) -> bool:
-        return any(entry(commit, name) for commit in commits)
+    def state(part: str) -> str:
+        head, base = there[part][0], any(there[part][1:])
+        setting = "docs" if part == "site" else part
+        if setting in changed:
+            return "run"
+        if not head and not base:
+            return "absent"
+        gone = not head and all(nothing_at("HEAD", name) for name in paths[part])
+        if gone and keeps_code and not declared & set(paths[part]):
+            return "removed"
+        if part == "site" or filters.get(project_parts.FILTERS[part]) is not False:
+            return "run"
+        look = list(project_parts.BACKEND_PATHS) if part == "backend" else list(paths[part])
+        look += [":(glob)**/*.md"] if part == "docs" else []
+        return "unchanged" if untouched(bases[0], look) else "run"
 
-    states = {}
-    for part, name in project_parts.FILTERS.items():
-        if part in project_parts.FOLDERS:
-            variable, default = project_parts.FOLDERS[part]
-            own = project_parts.folder(os.environ.get(variable) or default, variable)
-            present = there(own)
-            # A wrong name must not switch a part off.
-            if not present and own != default:
-                raise Refused(f"{variable}: {own!r} is not in the project")
-        else:
-            present = any(there(mark) for mark in project_parts.BACKEND_MARKS)
-        state = "unchanged" if unchanged.get(name) is False else "run"
-        states[part] = state if present else "absent"
+    states = {part: state(part) for part in [*project_parts.FILTERS, "site"]}
+    # What a pull request leaves must still pass.
+    if "removed" in states.values():
+        states = {part: "run" if s == "unchanged" else s for part, s in states.items()}
     return states
 
 
@@ -179,6 +311,10 @@ def not_needed(states: dict[str, str]) -> dict[str, str]:
         allowed = [r for r in reasons if r in rules[gate]["not_applicable"]]
         if allowed:
             off[gate] = allowed[0]
+    # Without a backend there is no schema to compare and no database.
+    if states["backend"] in ("absent", "removed"):
+        off["api-compatibility"] = "no-backend"
+        off["migration-lint"] = "no-database"
     return off
 
 
@@ -217,7 +353,7 @@ def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
     # Towards another branch the default branch's bar holds too, for the same reason.
     bases = [base] if filtered or not base else [base, default_tip(default)]
     unchanged = changes if pull_request and filtered else {}
-    states = part_states([b for b in bases if b], unchanged)
+    states = part_states(folder, [b for b in bases if b], unchanged)
     off = not_needed(states)
     if not os.path.lexists(DATABASE) and not any(b and entry(b, DATABASE) for b in bases):
         off["migration-lint"] = "no-database"
@@ -237,10 +373,16 @@ def main() -> int:
             plan, changes = plan_of(Path(folder))
         planner = str(OWN / "scripts/gate_planner.py")
         summary = command(sys.executable, planner, "summary", stdin=plan)
+        found = json.loads(plan)["parts"]
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+            out.writelines(
+                f"**This pull request removes the {project_parts.NAMES[part]}; "
+                "its checks no longer run.**\n\n"
+                for part, state in found.items()
+                if state == "removed"
+            )
             out.write(summary)
             out.writelines(f"- changed `{name}`: `{value}`\n" for name, value in changes.items())
-            found = json.loads(plan)["parts"]
             out.writelines(f"- part `{name}`: `{state}`\n" for name, state in found.items())
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write(f"plan={plan}\nchanges={json.dumps(changes)}\n")

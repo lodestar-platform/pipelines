@@ -1,15 +1,15 @@
 """The parts of a project, and which gates each call of reusable-ci runs for which part.
 
 This is the one table: plan_run.py and final_check.py read it, and a test compares it with the calls
-in reusable-ci.yml. A part is `run`, `unchanged` or `absent` in the plan; anything else counts as
-`run`.
+in reusable-ci.yml. A part is `run`, `unchanged`, `absent` or `removed` (by this pull request) in
+the plan; anything else counts as `run`.
 """
 
 from __future__ import annotations
 
 import re
 
-SKIPPABLE = ("unchanged", "absent")
+SKIPPABLE = ("unchanged", "absent", "removed")
 # For each part: its name in .github/changes.yml.
 FILTERS = {
     "backend": "backend",
@@ -19,6 +19,21 @@ FILTERS = {
 }
 # A project has a backend when one of these is there.
 BACKEND_MARKS = ("src", "pyproject.toml", "uv.lock", "alembic.ini")
+# The backend is `unchanged` only when git shows no change here either.
+BACKEND_PATHS = (*BACKEND_MARKS, "alembic", "tests")
+# Such a file says that there is a part; MANIFEST_FOLDERS may hold one beside the parts' folders.
+MANIFESTS = ("pyproject.toml", "package.json")
+MANIFEST_FOLDERS = ("src", "alembic", "tests")
+# The parts that hold `lint` and `unit-tests`.
+CODE_PARTS = ("backend", "frontend", "frontend-astro")
+# How the summary names what a pull request removes; `site` is the docs site's folder.
+NAMES = {
+    "backend": "backend",
+    "frontend": "frontend",
+    "frontend-astro": "static frontend",
+    "docs": "documentation",
+    "site": "docs site",
+}
 # The parts whose folder a project may name: the variable of the planner, and the default.
 FOLDERS = {
     "frontend": ("FRONTEND_DIRECTORY", "frontend-nextjs"),

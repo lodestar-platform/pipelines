@@ -78,6 +78,7 @@ jobs:
     if: >-
       fromJSON(needs.plan.outputs.plan).parts.backend != 'unchanged' &&
       fromJSON(needs.plan.outputs.plan).parts.backend != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.backend != 'removed' &&
       (fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.migration-lint.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' ||
@@ -102,6 +103,7 @@ jobs:
     if: >-
       (fromJSON(needs.plan.outputs.plan).parts.frontend != 'unchanged' &&
       fromJSON(needs.plan.outputs.plan).parts.frontend != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.frontend != 'removed' &&
       (fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode != 'off' ||
@@ -109,6 +111,7 @@ jobs:
       fromJSON(needs.plan.outputs.plan).gates.lighthouse.mode != 'off')) ||
       (fromJSON(needs.plan.outputs.plan).parts.backend != 'unchanged' &&
       fromJSON(needs.plan.outputs.plan).parts.backend != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.backend != 'removed' &&
       fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode != 'off')
     permissions:
       contents: read
@@ -119,7 +122,7 @@ jobs:
       required-api-compatibility: ${{ fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode == 'required' }}
       required-accessibility: ${{ fromJSON(needs.plan.outputs.plan).gates.accessibility.mode == 'required' }}
       required-lighthouse: ${{ fromJSON(needs.plan.outputs.plan).gates.lighthouse.mode == 'required' }}
-      frontend-changed: ${{ fromJSON(needs.plan.outputs.plan).parts.frontend != 'unchanged' && fromJSON(needs.plan.outputs.plan).parts.frontend != 'absent' }}
+      frontend-changed: ${{ fromJSON(needs.plan.outputs.plan).parts.frontend != 'unchanged' && fromJSON(needs.plan.outputs.plan).parts.frontend != 'absent' && fromJSON(needs.plan.outputs.plan).parts.frontend != 'removed' }}
       directory: ${{ inputs.frontend-directory }}
       astro-directory: ${{ inputs.astro-directory }}
       python-version: ${{ inputs.python-version }}
@@ -130,6 +133,7 @@ jobs:
     if: >-
       fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'unchanged' &&
       fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.frontend-astro != 'removed' &&
       (fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.accessibility.mode != 'off' ||
@@ -152,6 +156,7 @@ jobs:
     if: >-
       fromJSON(needs.plan.outputs.plan).parts.docs != 'unchanged' &&
       fromJSON(needs.plan.outputs.plan).parts.docs != 'absent' &&
+      fromJSON(needs.plan.outputs.plan).parts.docs != 'removed' &&
       fromJSON(needs.plan.outputs.plan).gates.docs.mode != 'off'
     permissions:
       contents: read

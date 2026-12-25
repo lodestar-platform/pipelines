@@ -424,14 +424,14 @@ def test_a_frontend_that_fails_while_the_backend_passes_fails(run):
     assert code == 1 and "`frontend`" in out and "unit-tests" in out and "`backend`" not in out
 
 
-@pytest.mark.parametrize("state", ["unchanged", "absent"])
+@pytest.mark.parametrize("state", ["unchanged", "absent", "removed"])
 def test_an_unchanged_backend_may_skip_its_call_while_the_frontend_runs(run, state):
     code, out, _ = of(run, {"backend": state, "frontend": "run"}, backend=SKIPPED)
     assert code == 0, out
 
 
 def test_a_changed_backend_runs_the_drift_check_of_an_unchanged_frontend(run):
-    states = {"backend": "run", "frontend": "unchanged"}
+    states = {"backend": "run", "frontend": "unchanged", "frontend-astro": "unchanged"}
     skipped = {"lint": "skipped", "unit_tests": "skipped"}
     code, out, _ = of(run, states, frontend=part_call("frontend", **skipped))
     assert code == 0, out

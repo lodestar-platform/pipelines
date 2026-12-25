@@ -159,7 +159,7 @@ def test_a_call_runs_exactly_when_the_table_says_so(call):
     held = parts.CALLS[call]
     assert sorted(held) == sorted(job_map()[call])
     names = sorted({part for holders in held.values() for part in holders})
-    states = ("run", "unchanged", "absent", None)
+    states = ("run", "unchanged", "absent", "removed", None)
     for found in itertools.product(states, repeat=len(names)):
         state = dict(zip(names, found, strict=True))
         for one in (None, *held):
@@ -410,7 +410,8 @@ def test_a_frontend_call_gets_its_places_from_the_callers_settings(call):
         assert inputs[name]["default"] == default
     if call == "frontend":
         plan = "fromJSON(needs.plan.outputs.plan).parts.frontend"
-        assert changed == "${{ " + f"{plan} != 'unchanged' && {plan} != 'absent'" + " }}"
+        states = " && ".join(f"{plan} != '{s}'" for s in parts.SKIPPABLE)
+        assert changed == "${{ " + states + " }}"
 
 
 @pytest.mark.parametrize("call", FRONTENDS)

@@ -33,7 +33,7 @@ RUNS_ON = {"main": "runs on main", "pull_request": "runs on pull requests"}
 NOT_APPLICABLE = (
     "no-backend no-database no-frontend no-chart no-images no-docs paths-unchanged".split()
 )
-PROJECT_KEYS = {"profile", "name", "frontends", "dockerfiles", "docs_site"}
+PROJECT_KEYS = {"profile", "name", "frontends", "dockerfiles", "docs_site", "manifest_folders"}
 MAX_DAYS = 90
 
 
