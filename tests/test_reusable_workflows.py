@@ -23,6 +23,28 @@ SETTINGS = {
     "unit-tools": "helm4 helm-unittest yq jq node promtool crd-sources",
     "coverage-floor": 85,
 }
+# Where the parts are; the planner and the called workflows take these.
+PLACES = {
+    "frontend-directory": "frontend-nextjs",
+    "astro-directory": "frontend-astro",
+    "docs-directory": "docs-site",
+    "astro-dockerfile": "Dockerfile.frontend-astro",
+    "astro-lighthouse-port": 3419,
+}
+# call -> input of the called workflow -> what reusable-ci passes into it.
+PASSED = {
+    "frontend": {
+        "directory": "frontend-directory",
+        "astro-directory": "astro-directory",
+        "python-version": "python-version",
+    },
+    "frontend-astro": {
+        "directory": "astro-directory",
+        "dockerfile": "astro-dockerfile",
+        "lighthouse-port": "astro-lighthouse-port",
+    },
+    "docs-site": {"directory": "docs-directory", "python-version": "python-version"},
+}
 GATES = [g["id"] for g in yaml.safe_load((ROOT / "policy/gates.yaml").read_text())["gates"]]
 
 
@@ -54,11 +76,8 @@ def job_map() -> dict:
 def gates_of_inputs(workflow: str) -> list[str]:
     inputs = load(workflow)["on"]["workflow_call"]["inputs"]
     named = [n.removeprefix("required-") for n in inputs if n.startswith("required")]
-    return (
-        [workflow.removeprefix("reusable-").removesuffix(".yml")]
-        if named == ["required"]
-        else named
-    )
+    single = workflow.removeprefix("reusable-").removesuffix(".yml")
+    return [{"docs-site": "docs"}.get(single, single)] if named == ["required"] else named
 
 
 def report_step(workflow: str) -> dict:
@@ -178,20 +197,24 @@ def test_the_settings_have_today_s_defaults_in_both_workflows():
     for workflow in (CI, BACKEND):
         inputs = workflow["on"]["workflow_call"]["inputs"]
         found = {n: s["default"] for n, s in inputs.items() if not n.startswith("required")}
-        assert found == SETTINGS
+        places = PLACES if workflow is CI else {}
+        assert found == {**SETTINGS, **places}
     assert CI["jobs"]["backend"]["with"].items() >= {
         (name, "${{ inputs." + name + " }}") for name in SETTINGS
     }
 
 
 def test_no_input_names_a_ref_a_script_or_a_mode_of_the_plan():
-    assert set(CI["on"]["workflow_call"]["inputs"]) == set(SETTINGS)
+    assert set(CI["on"]["workflow_call"]["inputs"]) == set(SETTINGS) | set(PLACES)
 
 
 def test_the_planning_job_reads_the_whole_history_without_credentials():
     checkout, plan = steps(CI["jobs"]["plan"])
     assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
     assert plan["uses"] == "$/.github/actions/plan-gates"
+    assert plan["with"] == {
+        name: "${{ inputs." + name + " }}" for name in PLACES if name.endswith("-directory")
+    }
 
 
 def grants(workflow: str) -> dict[str, str]:
@@ -370,3 +393,121 @@ def test_pyyaml_alone_is_the_version_and_hashes_of_the_dev_lock():
     renovate = json.loads((ROOT / "renovate.json").read_text())
     (pattern,) = renovate["pip_requirements"]["managerFilePatterns"]
     assert re.search(pattern.strip("/"), "tools/requirements/pyyaml.txt")
+
+
+FRONTENDS = ("frontend", "frontend-astro", "docs-site")
+
+
+@pytest.mark.parametrize("call", FRONTENDS)
+def test_a_frontend_call_gets_its_places_from_the_callers_settings(call):
+    job = CI["jobs"][call]
+    inputs = load(CALLED[call])["on"]["workflow_call"]["inputs"]
+    passed = {n: v for n, v in job["with"].items() if not n.startswith("required")}
+    changed = passed.pop("frontend-changed", None)
+    assert passed == {n: "${{ inputs." + v + " }}" for n, v in PASSED[call].items()}
+    for name, ours in PASSED[call].items():
+        default = {**SETTINGS, **PLACES}[ours]
+        assert inputs[name]["default"] == default
+    if call == "frontend":
+        plan = "fromJSON(needs.plan.outputs.plan).parts.frontend"
+        assert changed == "${{ " + f"{plan} != 'unchanged' && {plan} != 'absent'" + " }}"
+
+
+@pytest.mark.parametrize("call", FRONTENDS)
+def test_no_frontend_job_uses_a_setting_before_it_is_checked(call):
+    for name, job in load(CALLED[call])["jobs"].items():
+        if name in ("settings", "report"):
+            continue
+        assert "settings" in job["needs"], name
+        for found in re.findall(r"inputs\.([\w-]+)", json.dumps(job)):
+            assert found.startswith("required") or found == "frontend-changed", (name, found)
+
+
+@pytest.mark.parametrize("call", FRONTENDS)
+def test_install_scripts_run_with_a_read_only_token_and_no_secret(call):
+    workflow = load(CALLED[call])
+    text = json.dumps(workflow)
+    assert "secrets." not in text and "github.token" not in text and "TOKEN" not in text
+    assert 'continue-on-error": true' not in text
+    for name, job in workflow["jobs"].items():
+        assert job["permissions"] in ({}, {"contents": "read"}), name
+        for step in steps(job):
+            if step.get("uses", "").startswith("actions/checkout@"):
+                assert step["with"]["persist-credentials"] is False, name
+
+
+def runs_of(call: str, job: str) -> list[str]:
+    return [s["run"] for s in steps(load(CALLED[call])["jobs"][job]) if "run" in s]
+
+
+GATE_COMMANDS = {
+    "frontend": {
+        "lint": [
+            "pnpm run lint",
+            "pnpm run format-check",
+            "pnpm run typecheck",
+            "make ci-frontend-guards",
+        ],
+        "unit-tests": [
+            "pnpm run build",
+            "pnpm run test:unit",
+            "pnpm run test:coverage",
+            "pnpm exec playwright test --list",
+        ],
+        "api-compatibility": ["make openapi-drift-check"],
+        "accessibility": ["pnpm run test:a11y"],
+        "lighthouse": ["pnpm exec lhci collect"],
+    },
+    "frontend-astro": {
+        "lint": ["pnpm run lint", "pnpm run format-check", "pnpm run typecheck"],
+        "unit-tests": ["pnpm run test:unit", "pnpm run build"],
+        "accessibility": ["pnpm run test:e2e"],
+        "lighthouse": ["docker build", "pnpm exec lhci collect"],
+    },
+    "docs-site": {
+        "docs": [
+            "pnpm install --frozen-lockfile",
+            "pnpm test",
+            "pnpm run build",
+            "pnpm run test:a11y",
+            "make ci-docs-guards",
+        ]
+    },
+}
+
+
+@pytest.mark.parametrize("call", FRONTENDS)
+def test_each_gate_runs_today_s_commands(call):
+    listed = json.loads(report_step(CALLED[call])["with"]["gates"])
+    for gate, commands in GATE_COMMANDS[call].items():
+        found = [run for job in listed[gate] if job != "settings" for run in runs_of(call, job)]
+        # setup-node installs the dependencies; the docs check names it as a command of its own.
+        if "pnpm install --frozen-lockfile" in commands:
+            uses = [
+                s.get("uses", "")
+                for job in listed[gate]
+                for s in steps(load(CALLED[call])["jobs"][job])
+            ]
+            assert "$/.github/actions/setup-node" in uses
+            commands = [c for c in commands if not c.startswith("pnpm install")]
+        for command in commands:
+            assert any(command in run for run in found), (gate, command)
+
+
+@pytest.mark.parametrize("call", FRONTENDS)
+def test_no_shared_workflow_names_a_module_of_the_project(call):
+    text = (WORKFLOWS / CALLED[call]).read_text()
+    assert "tests/" not in text and "pytest" not in text and "scripts/ci/" not in text
+
+
+@pytest.mark.parametrize(
+    ("name", "script"),
+    [
+        ("check-frontend-settings", "scripts/frontend_settings.py"),
+        ("install-playwright-deps", "scripts/ci/playwright-deps.sh"),
+        ("download-chromium", "scripts/ci/retry.sh"),
+        ("check-lighthouse-budgets", "scripts/ci/lighthouse-assert.sh"),
+    ],
+)
+def test_a_frontend_action_runs_the_script_of_its_own_commit(name, script):
+    test_an_action_runs_the_script_of_its_own_commit(name, script)

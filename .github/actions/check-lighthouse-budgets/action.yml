@@ -1,0 +1,26 @@
+name: Check the Lighthouse budgets
+description: >-
+  After `lhci collect`: budget misses are warnings, no report or a tool error fails
+  (scripts/ci/lighthouse-assert.sh, with this repository's jq). The budgets are the project's.
+inputs:
+  directory:
+    description: The frontend's folder.
+    required: true
+  artifact:
+    description: The artifact that the summary names.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned jq
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/tools.sh" only jq
+    - name: Check the budgets
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        PROJECT_ROOT: ${{ inputs.directory }}
+        LIGHTHOUSE_REPORTS_ARTIFACT: ${{ inputs.artifact }}
+      run: bash "$OWN/scripts/ci/lighthouse-assert.sh"

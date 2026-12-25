@@ -1,0 +1,268 @@
+# The static frontend's gates (lint, unit-tests, accessibility, lighthouse) for the project that calls it. No
+# backend is needed: the browser suites answer the API themselves. Install scripts run in the checkout: no secret, a
+# read-only token that no step keeps.
+name: Frontend (Astro)
+
+on:
+  workflow_call:
+    inputs:
+      required-lint:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      required-unit-tests:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      required-accessibility:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      required-lighthouse:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      directory:
+        description: The folder of the static frontend.
+        type: string
+        default: frontend-astro
+      dockerfile:
+        description: The Dockerfile of its static server, built from the checkout.
+        type: string
+        default: Dockerfile.frontend-astro
+      lighthouse-port:
+        description: The port of the URLs in the project's lighthouserc.json.
+        type: number
+        default: 3419
+    outputs:
+      report:
+        description: One result for each gate, as JSON.
+        value: ${{ jobs.report.outputs.report }}
+
+permissions: {}
+
+jobs:
+  settings:
+    name: Settings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      directory: ${{ steps.settings.outputs.directory }}
+      dockerfile: ${{ steps.settings.outputs.dockerfile }}
+      port: ${{ steps.settings.outputs.port }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: settings
+        uses: $/.github/actions/check-frontend-settings
+        with:
+          directory: ${{ inputs.directory }}
+          dockerfile: ${{ inputs.dockerfile }}
+          port: ${{ inputs.lighthouse-port }}
+
+  lint:
+    name: Lint and types
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-lint }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      # The script runs eslint with --max-warnings=0.
+      - name: ESLint
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run lint
+      - name: Prettier
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run format-check
+      - name: Type check
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run typecheck
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  unit:
+    name: Unit tests and build
+    needs: [settings, lint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-unit-tests }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Unit tests
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run test:unit
+      - name: Build
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run build
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # The browser suites (layout, console, items workflow, states, contrast and axe) against the built site.
+  e2e:
+    name: Browser tests (Playwright and axe)
+    needs: [settings, unit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: ${{ !inputs.required-accessibility }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Build
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run build
+      # The version comes from the lockfile because pnpm exec runs the locally installed Playwright.
+      - uses: $/.github/actions/install-playwright-deps
+        timeout-minutes: 22
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - uses: $/.github/actions/download-chromium
+        timeout-minutes: 5
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Browser tests
+        timeout-minutes: 25
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run test:e2e
+      - name: Upload the test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-astro-e2e-reports
+          path: |
+            ${{ needs.settings.outputs.directory }}/test-results
+            ${{ needs.settings.outputs.directory }}/playwright-report
+          retention-days: 7
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # Against the static image itself, so the real headers and files are what Lighthouse sees.
+  lighthouse:
+    name: Lighthouse CI
+    needs: [settings, unit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: ${{ !inputs.required-lighthouse }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Note the advisory job
+        if: ${{ !inputs.required-lighthouse }}
+        run: echo 'Lighthouse CI is advisory, so budget findings are warnings and do not block the merge.' >> "$GITHUB_STEP_SUMMARY"
+      # Into the local daemon only: no push, no login, no cache.
+      - name: Build the static frontend image
+        timeout-minutes: 20
+        env:
+          DOCKERFILE: ${{ needs.settings.outputs.dockerfile }}
+        run: docker build --file "$DOCKERFILE" --tag frontend-astro:lighthouse .
+      - name: Start the static server
+        env:
+          PORT: ${{ needs.settings.outputs.port }}
+        run: |
+          docker run --detach --name frontend-astro-lighthouse --read-only --tmpfs /tmp --cap-drop ALL \
+            --env PORT="$PORT" --publish "127.0.0.1:$PORT:$PORT" frontend-astro:lighthouse
+          curl --fail --silent --show-error --output /dev/null --max-time 5 --retry 60 --retry-delay 1 \
+            --retry-max-time 30 --retry-all-errors "http://127.0.0.1:$PORT/healthz"
+      # The version comes from the lockfile because pnpm exec runs the locally installed Playwright.
+      - uses: $/.github/actions/install-playwright-deps
+        timeout-minutes: 22
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - uses: $/.github/actions/download-chromium
+        timeout-minutes: 5
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      # Lighthouse drives the Playwright Chromium (CHROME_PATH), so there is no second browser download.
+      - name: Collect the Lighthouse runs
+        timeout-minutes: 20
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: |
+          CHROME_PATH="$(node -p "require('@playwright/test').chromium.executablePath()")"
+          export CHROME_PATH
+          pnpm exec lhci collect --config=lighthouserc.json
+      # A budget miss becomes ::warning annotations and a summary line (exit 0); anything else is a tool error.
+      - uses: $/.github/actions/check-lighthouse-budgets
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+          artifact: lighthouse-astro-reports
+      - name: Upload the Lighthouse reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lighthouse-astro-reports
+          path: |
+            ${{ needs.settings.outputs.directory }}/.lighthouseci
+          include-hidden-files: true # the directory name starts with a dot
+          retention-days: 7
+      - name: Stop the static server
+        if: always()
+        run: docker rm --force frontend-astro-lighthouse || true
+      - name: Warn that the job failed on a tool error
+        if: failure() && !inputs.required-lighthouse
+        run: |
+          echo '::warning title=Lighthouse (advisory)::Lighthouse CI hit a tool error (build, browser, collect or the budget check), so no budgets were checked. This job is advisory and does not block the merge.'
+          echo 'Lighthouse CI FAILED on a tool error (not blocking).' >> "$GITHUB_STEP_SUMMARY"
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # One result for each gate: the caller's final check reads this, not the result of the call.
+  report:
+    name: Gate report
+    needs: [settings, lint, unit, e2e, lighthouse]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - id: report
+        uses: $/.github/actions/report-gates
+        with:
+          needs: ${{ toJSON(needs) }}
+          gates: '{"lint": ["settings", "lint"], "unit-tests": ["settings", "unit"], "accessibility": ["settings", "e2e"], "lighthouse": ["settings", "lighthouse"]}'

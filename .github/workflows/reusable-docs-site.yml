@@ -1,0 +1,143 @@
+# The docs site's gate (docs) for the project that calls it: the strict build, the axe scan and the project's own
+# configuration guards. It uploads nothing to Pages: the project's deploy workflow does that, so this needs no right
+# to publish. Install scripts run in the checkout: no secret, a read-only token that no step keeps.
+name: Docs site
+
+on:
+  workflow_call:
+    inputs:
+      required:
+        description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      directory:
+        description: The folder of the docs site.
+        type: string
+        default: docs-site
+      python-version:
+        description: The Python of the guards.
+        type: string
+        default: "3.13"
+    outputs:
+      report:
+        description: One result for each gate, as JSON.
+        value: ${{ jobs.report.outputs.report }}
+
+permissions: {}
+
+jobs:
+  settings:
+    name: Settings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      directory: ${{ steps.settings.outputs.directory }}
+      python-version: ${{ steps.settings.outputs.python-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: settings
+        uses: $/.github/actions/check-frontend-settings
+        with:
+          directory: ${{ inputs.directory }}
+          python-version: ${{ inputs.python-version }}
+
+  build:
+    name: Docs site (build and axe)
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    env:
+      # The repository the site's links and its Pages base path come from.
+      SITE_REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-node
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      # Mermaid renders at build time in the same browser. The version comes from the lockfile because pnpm exec runs the locally installed Playwright.
+      - uses: $/.github/actions/install-playwright-deps
+        timeout-minutes: 22
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - uses: $/.github/actions/download-chromium
+        timeout-minutes: 5
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
+      - name: Resolver unit tests
+        timeout-minutes: 20
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm test
+      # Strict: a broken link or anchor, invalid front matter or a diagram that does not render fails the build.
+      - name: Build the site
+        timeout-minutes: 20
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run build
+      - name: axe accessibility scan
+        timeout-minutes: 20
+        working-directory: ${{ needs.settings.outputs.directory }}
+        run: pnpm run test:a11y
+      - name: Upload the test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site-a11y-reports
+          path: |
+            ${{ needs.settings.outputs.directory }}/test-results
+            ${{ needs.settings.outputs.directory }}/playwright-report
+          retention-days: 7
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  guards:
+    name: Docs site (configuration guards)
+    needs: [settings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: ${{ !inputs.required }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-python
+        with:
+          python-version: ${{ needs.settings.outputs.python-version }}
+      - name: Docs site guards
+        run: make ci-docs-guards
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  # One result for each gate: the caller's final check reads this, not the result of the call.
+  report:
+    name: Gate report
+    needs: [settings, build, guards]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - id: report
+        uses: $/.github/actions/report-gates
+        with:
+          needs: ${{ toJSON(needs) }}
+          gates: '{"docs": ["settings", "build", "guards"]}'
