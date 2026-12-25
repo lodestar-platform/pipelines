@@ -1,0 +1,26 @@
+name: The released images
+description: >-
+  JSON {"<id>": "repository@sha256:..."} of every image.
+inputs:
+  index-outputs:
+    description: toJSON of the outputs of the index job.
+    required: true
+  images:
+    description: The image matrix.
+    required: true
+outputs:
+  images:
+    description: See scripts/image_release.py.
+    value: ${{ steps.list.outputs.images }}
+runs:
+  using: composite
+  steps:
+    - name: List the images
+      id: list
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        IMAGES: ${{ inputs.images }}
+        INDEX_OUTPUTS: ${{ inputs.index-outputs }}
+      run: |
+        python3 "$OWN/scripts/image_release.py" images

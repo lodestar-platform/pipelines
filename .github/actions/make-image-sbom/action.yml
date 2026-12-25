@@ -1,0 +1,71 @@
+name: SBOM of one platform
+description: >-
+  The CycloneDX SBOM of one platform's pushed image, by digest, with this repository's sbom-generate.sh. It reads no
+  file of the project.
+inputs:
+  digest:
+    description: The platform's digest.
+    required: true
+  id:
+    description: The image's id.
+    required: true
+  slug:
+    description: The platform's slug.
+    required: true
+  repository:
+    description: The image's name.
+    required: true
+outputs:
+  artifact-id:
+    description: The artifact of this leg; empty when it left no file.
+    value: ${{ steps.upload.outputs.artifact-id }}
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned scanner
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only jq yq
+        version="$("$OWN/.tools/bin/yq" -r '.tools.syft' "$OWN/infra/security/config.yaml")"
+        bash "$OWN/infra/security/tools-install.sh" syft "$version" "$RUNNER_TEMP/scanner-bin"
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: Make the SBOM
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        ID: ${{ inputs.id }}
+        SLUG: ${{ inputs.slug }}
+        REPOSITORY: ${{ inputs.repository }}
+        DIGEST: ${{ inputs.digest }}
+      run: |
+        export PATH="$OWN/.tools/bin:$RUNNER_TEMP/scanner-bin:$PATH"
+        # A project of its own for the script: one service, this image.
+        work="$RUNNER_TEMP/sbom-project"
+        mkdir -p "$work/infra/security" "$RUNNER_TEMP/sbom"
+        printf 'image:\n  services:\n    - {name: img, env_var: IMG_IMAGE}\n' >"$work/infra/security/config.yaml"
+        printf 'IMG_IMAGE=%s:by-digest\n' "$REPOSITORY" >"$work/scan.env"
+        printf 'IMG_IMAGE_DIGEST=%s\n' "$DIGEST" >"$work/image-digests.env"
+        # The scanner lists no npm package from a lockfile by default; a static frontend carries its pruned lockfile.
+        PROJECT_ROOT="$work" SYFT_SELECT_CATALOGERS=+javascript-lock-cataloger \
+          bash "$OWN/infra/security/run.sh" sbom-generate.sh -q -O "$RUNNER_TEMP/sbom-out"
+        out="$RUNNER_TEMP/sbom/$ID.$SLUG.image.sbom.cdx.json"
+        mv "$RUNNER_TEMP/sbom-out/sbom/img.image.sbom.cdx.json" "$out"
+        # If syft stops reading that lockfile it only warns, and the SBOM would hold the Go modules alone: fail instead.
+        if [[ "$ID" == frontend-astro ]]; then
+          jq -e '[.components[]? | select((.purl // "") | startswith("pkg:npm/"))] | length > 0' "$out" >/dev/null || {
+            echo "::error::the SBOM of $ID lists no npm package: syft did not read its lockfile"
+            exit 1
+          }
+        fi
+    - id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: release-sbom-${{ inputs.id }}.${{ inputs.slug }}
+        path: ${{ runner.temp }}/sbom/
+        retention-days: 90

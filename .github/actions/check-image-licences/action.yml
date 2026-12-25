@@ -1,0 +1,84 @@
+name: Licence check of one image
+description: >-
+  grant check over the SBOM of each platform, with the project's infra/security/grant.yaml when it has one. Its JSON
+  is kept in a file of its own.
+inputs:
+  platforms:
+    description: The platform matrix.
+    required: true
+  sbom-outputs:
+    description: toJSON of the outputs of the sbom job.
+    required: true
+  id:
+    description: The image's id.
+    required: true
+  mode:
+    description: The gate's mode, required or advisory.
+    required: true
+outputs:
+  artifact-id:
+    description: The artifact of this leg; empty when it left no file.
+    value: ${{ steps.upload.outputs.artifact-id }}
+  failed:
+    description: true when the check failed.
+    value: ${{ steps.check.outputs.failed }}
+runs:
+  using: composite
+  steps:
+    - name: Take the SBOMs' artifact ids
+      id: refs
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.sbom-outputs }}
+        PLATFORMS: ${{ inputs.platforms }}
+        ID: ${{ inputs.id }}
+        NAME: sbom
+        KIND: artifact
+        AS: ids
+      run: |
+        python3 "$OWN/scripts/image_release.py" slots
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: steps.refs.outputs.ids != ''
+      with:
+        artifact-ids: ${{ steps.refs.outputs.ids }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/sboms
+    - name: Install the pinned scanner
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only jq yq
+        version="$("$OWN/.tools/bin/yq" -r '.tools.grant' "$OWN/infra/security/config.yaml")"
+        bash "$OWN/infra/security/tools-install.sh" grant "$version" "$RUNNER_TEMP/scanner-bin"
+    - name: Check the licences
+      id: check
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        ID: ${{ inputs.id }}
+        MODE: ${{ inputs.mode }}
+      run: |
+        export PATH="$OWN/.tools/bin:$RUNNER_TEMP/scanner-bin:$PATH"
+        policy="$OWN/infra/security/grant.yaml"
+        own_policy="$GITHUB_WORKSPACE/infra/security/grant.yaml"
+        if [[ -f "$own_policy" && ! -L "$own_policy" ]]; then policy="$own_policy"; fi
+        cp "$policy" "$RUNNER_TEMP/grant.yaml"
+        mkdir -p "$RUNNER_TEMP/licences"
+        cd "$RUNNER_TEMP" # grant reads a configuration of the folder it runs in
+        code=0
+        for sbom in "$RUNNER_TEMP/sboms/$ID".*.image.sbom.cdx.json; do
+          slug="${sbom##*/"$ID".}"
+          slug="${slug%.image.sbom.cdx.json}"
+          bash "$OWN/scripts/ci/gate-run.sh" "$MODE" \
+            grant check "$sbom" -c "$RUNNER_TEMP/grant.yaml" -o json >"$RUNNER_TEMP/licences/$slug.json" || code=$?
+        done
+        exit "$code"
+    - id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: always()
+      with:
+        name: release-licences-${{ inputs.id }}
+        path: ${{ runner.temp }}/licences/
+        retention-days: 90

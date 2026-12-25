@@ -1,0 +1,36 @@
+name: Take one output of a matrix job
+description: >-
+  The value that one leg of a matrix job put out for a slot (scripts/image_release.py slot). An empty or malformed value
+  is refused.
+inputs:
+  outputs:
+    description: toJSON of the job's outputs.
+    required: true
+  name:
+    description: The output's name without the slot.
+    required: true
+  slot:
+    description: The slot.
+    required: true
+  kind:
+    description: digest or artifact.
+    required: true
+outputs:
+  value:
+    description: The value.
+    value: ${{ steps.pick.outputs.value }}
+runs:
+  using: composite
+  steps:
+    - name: Take the value
+      id: pick
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.outputs }}
+        NAME: ${{ inputs.name }}
+        SLOT: ${{ inputs.slot }}
+        KIND: ${{ inputs.kind }}
+        AS: value
+      run: |
+        python3 "$OWN/scripts/image_release.py" slot

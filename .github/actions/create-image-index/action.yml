@@ -1,0 +1,70 @@
+name: Make the index of an image
+description: >-
+  The index of one image from the digests of its platforms, under the immutable tag. It does not move latest.
+inputs:
+  platforms:
+    description: The platform matrix.
+    required: true
+  build-outputs:
+    description: toJSON of the outputs of the build job.
+    required: true
+  id:
+    description: The image's id.
+    required: true
+  repository:
+    description: The image's name.
+    required: true
+  tag:
+    description: The release tag; the index gets it with this run's number, never the tag itself.
+    required: true
+outputs:
+  digest:
+    description: The index's digest.
+    value: ${{ steps.index.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - name: Take the platforms' digests
+      id: refs
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.build-outputs }}
+        PLATFORMS: ${{ inputs.platforms }}
+        ID: ${{ inputs.id }}
+        NAME: digest
+        KIND: digest
+        AS: digests
+      run: |
+        python3 "$OWN/scripts/image_release.py" slots
+    - name: Name the run's tag
+      id: run
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        TAG: ${{ inputs.tag }}
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        python3 "$OWN/scripts/image_release.py" run-tag
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        cache-binary: false # the default (true) would restore the buildx binary from the Actions cache
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: Make the index
+      id: index
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        REPOSITORY: ${{ inputs.repository }}
+        TAG: ${{ steps.run.outputs.tag }}
+        DIGESTS: ${{ steps.refs.outputs.digests }}
+      run: |
+        IFS=, read -ra digests <<<"$DIGESTS"
+        digest="$(bash "$OWN/scripts/ci/release-image.sh" index "$REPOSITORY" "$TAG" "${digests[@]}")"
+        echo "digest=$digest" >>"$GITHUB_OUTPUT"
+        printf -- '- `%s:%s` index of %s platform(s), digest `%s`\n' "$REPOSITORY" "$TAG" "${#digests[@]}" "$digest" >>"$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,67 @@
+name: Plan the release
+description: >-
+  The matrices of the images and platforms and the mode of each gate, all checked (scripts/image_release.py plan).
+inputs:
+  plan:
+    description: The plan of plan-gates.
+    required: true
+  images:
+    description: The images of plan-images.
+    required: true
+  platforms:
+    description: The platform matrix of plan-images.
+    required: true
+  prefix:
+    description: Every repository lies below it.
+    required: true
+outputs:
+  backend-slot:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.backend-slot }}
+  images:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.images }}
+  platforms:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.platforms }}
+  profile:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.profile }}
+  fail-level:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.fail-level }}
+  modes:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.modes }}
+  signed-images:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.signed-images }}
+  sbom:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.sbom }}
+  vulnerability:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.vulnerability }}
+  licences:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.licences }}
+  dast:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.dast }}
+  container-hardening:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.container-hardening }}
+runs:
+  using: composite
+  steps:
+    - name: Check the plan and the matrices
+      id: plan
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        PLAN: ${{ inputs.plan }}
+        IMAGES: ${{ inputs.images }}
+        PLATFORMS: ${{ inputs.platforms }}
+        PREFIX: ${{ inputs.prefix }}
+      run: |
+        python3 "$OWN/scripts/image_release.py" plan

@@ -1,0 +1,72 @@
+name: Tag a verified image
+description: >-
+  Puts the release tag on the verified index digest; a tag that names another digest is refused. Then `latest`, when the
+  ref is the highest final tag of the repository (scripts/image_release.py highest).
+inputs:
+  repository:
+    description: The image's name.
+    required: true
+  tag:
+    description: The release tag.
+    required: true
+  slot:
+    description: The image's slot.
+    required: true
+  index-outputs:
+    description: toJSON of the outputs of the index job.
+    required: true
+  final:
+    description: true when the run is of a final tag, called at a final release tag.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Take the index's digest
+      id: index
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        OUTPUTS: ${{ inputs.index-outputs }}
+        SLOT: ${{ inputs.slot }}
+        NAME: digest
+        KIND: digest
+        AS: digest
+      run: |
+        python3 "$OWN/scripts/image_release.py" slot
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        cache-binary: false # the default (true) would restore the buildx binary from the Actions cache
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: Set the release tag
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        REPOSITORY: ${{ inputs.repository }}
+        TAG: ${{ inputs.tag }}
+        DIGEST: ${{ steps.index.outputs.digest }}
+      run: |
+        bash "$OWN/scripts/ci/release-image.sh" release "$REPOSITORY" "$TAG" "$DIGEST"
+        printf -- '- `%s:%s` names the verified digest `%s`\n' "$REPOSITORY" "$TAG" "$DIGEST" >>"$GITHUB_STEP_SUMMARY"
+    - name: Move latest
+      if: inputs.final == 'true'
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        REPOSITORY: ${{ inputs.repository }}
+        DIGEST: ${{ steps.index.outputs.digest }}
+        GH_TOKEN: ${{ github.token }}
+        PROJECT: ${{ github.repository }}
+        REF: ${{ github.ref }}
+      run: |
+        bash "$OWN/scripts/ci/retry.sh" 3 5 120 gh api --paginate "repos/$PROJECT/tags?per_page=100" --jq '.[].name' \
+          >"$RUNNER_TEMP/tags"
+        TAGS_FILE="$RUNNER_TEMP/tags" GITHUB_OUTPUT="$RUNNER_TEMP/highest" python3 "$OWN/scripts/image_release.py" highest
+        if grep -qx 'latest=true' "$RUNNER_TEMP/highest"; then
+          bash "$OWN/scripts/ci/release-image.sh" latest "$REPOSITORY" "$DIGEST"
+        else
+          printf -- '- `%s`: latest stays, %s is not the highest final tag\n' "$REPOSITORY" "${REF#refs/tags/}" >>"$GITHUB_STEP_SUMMARY"
+        fi

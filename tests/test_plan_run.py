@@ -1236,3 +1236,23 @@ def test_only_head_decides_and_infrastructure_that_goes_is_named(project, tmp_pa
     plan, _ = run(project, tmp_path, base=base)
     assert reasons(plan, "iac-scan") == {"iac-scan": "no-iac"}
     assert "removes the infrastructure code" in (tmp_path / "summary").read_text()
+
+
+RELEASE = "lodestar-platform/pipelines/.github/workflows/reusable-build-sign-attest.yml@v1.0.0"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"jobs:\n  r:\n    uses: {RELEASE}\n", True),
+        (f"jobs:\n  r:\n    uses: Lodestar-Platform/{RELEASE.split('/', 1)[1]}\n", True),
+        (f"jobs:\n  r:\n    runs-on: x\n    steps: []\n# uses: {RELEASE}\n", False),
+        (f"jobs:\n  r:\n    steps:\n      - run: echo {RELEASE}\n", False),
+        (f"jobs:\n  r:\n    uses: someone/{RELEASE.split('/', 1)[1]}\n", False),
+        ("jobs: [\n", False),
+    ],
+)
+def test_the_plan_says_whether_a_job_calls_the_release(project, tmp_path, text, expected):
+    commit(project, {**BASE, ".github/workflows/release.yml": text})
+    plan, _ = run(project, tmp_path, event="push", at="refs/heads/main")
+    assert plan["release-caller"] is expected

@@ -1,0 +1,69 @@
+name: Vulnerability gate of one platform
+description: >-
+  scan-vulnerabilities.sh over one platform's SBOM, with the project's grype.yaml when it has one (run.sh). The JSON
+  of this run is the evidence.
+inputs:
+  sbom:
+    description: The artifact id of this platform's SBOM.
+    required: true
+  id:
+    description: The image's id.
+    required: true
+  slug:
+    description: The platform's slug.
+    required: true
+  fail-level:
+    description: The plan's level.
+    required: true
+  mode:
+    description: The gate's mode, required or advisory.
+    required: true
+outputs:
+  artifact-id:
+    description: The artifact of this leg; empty when it left no file.
+    value: ${{ steps.upload.outputs.artifact-id }}
+  failed:
+    description: true when the check failed.
+    value: ${{ steps.check.outputs.failed }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: inputs.sbom != ''
+      with:
+        artifact-ids: ${{ inputs.sbom }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/sbom
+    - name: Install the pinned scanner
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only jq yq
+        version="$("$OWN/.tools/bin/yq" -r '.tools.grype' "$OWN/infra/security/config.yaml")"
+        bash "$OWN/infra/security/tools-install.sh" grype "$version" "$RUNNER_TEMP/scanner-bin"
+    - name: Scan the SBOM
+      id: check
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        ID: ${{ inputs.id }}
+        SLUG: ${{ inputs.slug }}
+        FAIL_LEVEL: ${{ inputs.fail-level }}
+        MODE: ${{ inputs.mode }}
+      run: |
+        export PATH="$OWN/.tools/bin:$RUNNER_TEMP/scanner-bin:$PATH"
+        code=0
+        PROJECT_ROOT="$GITHUB_WORKSPACE" bash "$OWN/scripts/ci/gate-run.sh" "$MODE" \
+          bash "$OWN/infra/security/run.sh" scan-vulnerabilities.sh -q -l "$FAIL_LEVEL" -s "$RUNNER_TEMP/sbom" -O "$RUNNER_TEMP/scan" || code=$?
+        report="$RUNNER_TEMP/scan/grype/$ID.$SLUG.image.vuln.grype.json"
+        mkdir -p "$RUNNER_TEMP/vulnerability"
+        [[ ! -s "$report" ]] || cp "$report" "$RUNNER_TEMP/vulnerability/$SLUG.json"
+        exit "$code"
+    - id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: always()
+      with:
+        name: release-vulnerability-${{ inputs.id }}.${{ inputs.slug }}
+        path: ${{ runner.temp }}/vulnerability/
+        retention-days: 90

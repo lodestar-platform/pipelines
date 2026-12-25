@@ -2,6 +2,7 @@
 
 `scripts/evidence.py` turns the results of an image's checks into the documents that the workflow signs. A document
 says `passed` only for a check that finished and passed. Provenance and SBOM keep their standard types.
+`reusable-build-sign-attest.yml` writes and signs them ([README.md](README.md#release-the-images)).
 
 | Type | Schema in `policy/predicates/` | `summary` | Failed when |
 |---|---|---|---|
@@ -59,6 +60,11 @@ Files of an earlier call in `OUTDIR` are removed. It needs `gh` with a token tha
 
 Exit 0: written. Exit 1: no result in time, five failed rounds in a row, or an answer without one of its fields. Exit 2:
 misuse.
+
+## What each statement does not prove
+
+- `test-summary`: it relies on the workflow files of the project at that commit. A job that ends in `CI OK` counts, and
+  the project names its jobs itself: whoever can change the workflows on the default branch can make it say passed.
 
 ## Verifying an image
 

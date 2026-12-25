@@ -414,7 +414,13 @@ What these scans do not see:
 - Kubescape puts a finding of a rendered chart on its template at line 1, one for each control; the report in the
   artifact has each resource.
 
-`sbom`, `vulnerability`, `licences` and `signed-images` come with the build on the default branch.
+`sbom`, `vulnerability`, `licences` and `signed-images` come with the build on the default branch, not with `CI OK`
+(`workflow:` in `policy/gates.yaml`), which only names them when a job of a workflow file of the project, at that commit,
+calls `reusable-build-sign-attest.yml` of pipelines (`release-caller` in the plan). Without a caller a required one
+fails `CI OK` and an advisory one is a warning.
+`reusable-build-sign-attest.yml` ([README.md](README.md#release-the-images)) runs them, with `dast` for the backend image
+and the image checks of `container-hardening`. A check follows its gate's mode in the plan. The SBOM is always made,
+because an image without its SBOM statement does not verify.
 
 ### Findings in code scanning
 

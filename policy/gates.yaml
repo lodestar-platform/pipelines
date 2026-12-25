@@ -1,5 +1,6 @@
 # Every gate of the platform. floor: true means no profile, override or input can relax it.
 # only: the one context the gate can run in. max: the strictest mode it may ever have.
+# workflow: the release workflow that runs the gate, not reusable-ci; it stops the release itself.
 # not_applicable: the reasons of --not-applicable that may switch the gate off.
 gates:
   - id: secret-scan
@@ -20,6 +21,7 @@ gates:
     not_applicable: [no-images]
     floor: true
     only: main
+    workflow: reusable-build-sign-attest
   - id: lint
     description: "Lint, format and types."
     not_applicable: [paths-unchanged]
@@ -69,14 +71,17 @@ gates:
     description: "A software bill of materials per image."
     not_applicable: [no-images]
     only: main
+    workflow: reusable-build-sign-attest
   - id: vulnerability
     description: "The vulnerability gate on the images (grype)."
     not_applicable: [no-images]
     only: main
+    workflow: reusable-build-sign-attest
   - id: licences
     description: "Licence check (grant)."
     not_applicable: [no-images]
     only: main
+    workflow: reusable-build-sign-attest
   - id: dast
     description: "DAST (ZAP baseline)."
     not_applicable: [no-backend, no-chart, no-images, paths-unchanged]

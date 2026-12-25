@@ -3,7 +3,9 @@
 
 A call or a gate in it may be skipped only when the gate is off, or the plan's `parts` says that
 every part that starts it there is unchanged or absent (parts.py). A required gate that no part
-starts fails.
+starts fails. A gate that the policy gives to the release workflow is named, not judged: that
+workflow stops the release itself. That holds only when the project calls it (`release-caller`
+of the plan, on main); else no job runs the gate.
 
 Usage: final_check.py --plan FILE --needs FILE --jobs FILE
   --plan   the JSON of gate_planner.py plan
@@ -42,8 +44,8 @@ def read_json(path: Path) -> dict:
     return data
 
 
-def read_plan(path: Path) -> tuple[dict[str, str], dict]:
-    """The mode of every gate, and the state of each part."""
+def read_plan(path: Path) -> tuple[dict[str, str], dict, bool]:
+    """The mode of every gate, the state of each part, and whether the project releases images."""
     plan = read_json(path)
     missing = sorted({"profile", "context", "gates", "settings", "overrides"} - set(plan))
     need(not missing, f"{path}: missing {', '.join(missing)}")
@@ -73,7 +75,9 @@ def read_plan(path: Path) -> tuple[dict[str, str], dict]:
             )
     states = plan.get("parts")
     modes = {gate: cell["mode"] for gate, cell in gates.items()}
-    return modes, states if isinstance(states, dict) else {}
+    caller = plan.get("release-caller", False)  # a plan that does not say has no caller
+    need(type(caller) is bool, f"{path}: release-caller must be true or false")
+    return modes, states if isinstance(states, dict) else {}, caller
 
 
 def read_report(cell: dict) -> dict | None:
@@ -117,8 +121,19 @@ def check_report(
     return problems, warnings
 
 
+def elsewhere(modes: dict[str, str], jobs: dict) -> dict[str, str]:
+    """The gates that are on, have no job here and belong to the release workflow."""
+    here = {gate for gates in jobs.values() for gate in gates}
+    rules = load_gates()
+    return {
+        gate: rules[gate]["workflow"]
+        for gate, mode in sorted(modes.items())
+        if mode != "off" and gate not in here and rules.get(gate, {}).get("workflow")
+    }
+
+
 def check(
-    modes: dict[str, str], states: dict, needs: dict, jobs: dict
+    modes: dict[str, str], states: dict, needs: dict, jobs: dict, releases: bool
 ) -> tuple[list[str], list[str]]:
     problems, warnings = [], []
     for job in sorted(set(needs) - set(jobs)):
@@ -152,8 +167,15 @@ def check(
     problems += [
         f"gate {gate} ({mode}): no job runs it"
         for gate, mode in sorted(modes.items())
-        if mode != "off" and gate not in run_by
+        if mode != "off" and gate not in run_by and gate not in elsewhere(modes, jobs)
     ]
+    if not releases:
+        for gate in elsewhere(modes, jobs):
+            line = (
+                f"gate {gate} ({modes[gate]}): no workflow of the project calls "
+                "reusable-build-sign-attest.yml"
+            )
+            (problems if modes[gate] == "required" else warnings).append(line)
     for gate, mode in sorted(modes.items()):
         holding = [job for job, gates in jobs.items() if gate in gates]
         if mode == "off" or not holding:
@@ -170,12 +192,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument(f"--{name}", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        modes, states = read_plan(args.plan)
+        modes, states, releases = read_plan(args.plan)
         needs, jobs = read_json(args.needs), read_json(args.jobs)
         for job, gates in jobs.items():
             ok = isinstance(gates, list) and all(isinstance(g, str) for g in gates)
             need(ok and len(set(gates)) == len(gates), f"{args.jobs}: {job} needs a list of gates")
-        problems, warnings = check(modes, states, needs, jobs)
+        problems, warnings = check(modes, states, needs, jobs, releases)
     except Exception as error:  # anything that cannot be judged is a failure
         print(f"final_check: {clean(error)}", file=sys.stderr)
         return 2
@@ -183,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         print(clean(line))
     for line in warnings:
         print(clean(f"warning: {line}"))
+    for gate, workflow in elsewhere(modes, jobs).items() if releases else []:
+        print(clean(f"gate {gate} ({modes[gate]}): runs in {workflow}.yml, before the release"))
     if problems:
         return 1
     print(f"final_check: {len(jobs)} jobs, passed")

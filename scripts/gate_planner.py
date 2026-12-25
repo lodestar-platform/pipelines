@@ -27,6 +27,7 @@ from pathlib import Path
 import yaml
 
 POLICY = Path(__file__).resolve().parents[1] / "policy"
+RELEASE_WORKFLOW = "reusable-build-sign-attest"
 CONTEXTS = ("pull_request", "main")
 MODES = ("off", "advisory", "required")  # the weakest first
 PROFILES = ("lite", "standard", "production")  # the weakest first
@@ -95,11 +96,14 @@ def load_gates() -> dict[str, dict]:
         need(
             isinstance(item, dict)
             and {"id", "description", "not_applicable"} <= set(item)
-            and set(item) <= {"id", "description", "not_applicable", "floor", "only", "max"}
+            and set(item)
+            <= {"id", "description", "not_applicable", "floor", "only", "max", "workflow"}
             and isinstance(item["id"], str)
             and item["id"] not in gates
             and isinstance(item.get("floor", False), bool)
             and item.get("only", "main") in CONTEXTS
+            and ("workflow" not in item or item.get("only") == "main")
+            and item.get("workflow", RELEASE_WORKFLOW) == RELEASE_WORKFLOW
             and item.get("max", "required") in MODES,
             f"{path}: a bad or repeated gate",
         )
@@ -116,6 +120,7 @@ def load_gates() -> dict[str, dict]:
         need(not floor or most == "required", f"{path}: {gate}: a floor gate has no max")
         runs = (item["only"],) if "only" in item else CONTEXTS
         gates[gate] = {"floor": floor, "runs": runs, "max": most, "not_applicable": reasons}
+        gates[gate]["workflow"] = item.get("workflow")
     return gates
 
 
