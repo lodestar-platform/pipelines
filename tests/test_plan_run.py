@@ -422,7 +422,16 @@ WEB = {
 
 @pytest.mark.parametrize(
     ("changed", "part"),
-    [("web/a", "frontend"), ("src/a.py", "backend"), ("docs-site/a", "docs"), ("x/y.md", "docs")],
+    [
+        ("web/a", "frontend"),
+        ("src/a.py", "backend"),
+        ("alembic/env.py", "backend"),
+        ("tests/t.py", "backend"),
+        ("docs-site/a", "docs"),
+        ("x/y.md", "docs"),
+        ("lychee.toml", "docs"),
+        ("Makefile", "docs"),
+    ],
 )
 def test_unchanged_needs_git_to_see_no_change_either(project, tmp_path, changed, part):
     # Filters that name none of the real places answer false for every part.
@@ -444,7 +453,19 @@ def test_markdown_alone_is_a_docs_part_without_a_site(project, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ["package.json", "web/package.json", "worker/pyproject.toml", "a/tests/package.json"]
+    "name",
+    [
+        "package.json",
+        "web/package.json",
+        "worker/pyproject.toml",
+        "a/tests/package.json",
+        "src/x/pyproject.toml",
+        "alembic/package.json",
+        "tests/e2e/package.json",
+        "frontend-nextjs/sub/package.json",
+        "frontend-nextjs/pyproject.toml",
+        "docs-site/x/package.json",
+    ],
 )
 def test_a_manifest_outside_the_parts_stops_the_plan(project, tmp_path, name):
     commit(project, {**ALL, name: "{}\n"})
@@ -460,8 +481,6 @@ def test_a_manifest_outside_the_parts_stops_the_plan(project, tmp_path, name):
         "frontend-nextjs/package.json",
         "frontend-astro/package.json",
         "docs-site/package.json",
-        "src/x/pyproject.toml",
-        "tests/e2e/package.json",
     ],
 )
 def test_a_manifest_in_a_known_place_is_fine(project, tmp_path, name):
@@ -597,3 +616,50 @@ def test_the_only_part_cannot_be_removed(project, tmp_path):
     files = {"project.yaml": "name: x\n", "frontend-nextjs/a": "1\n", "keep": "1\n"}
     plan, _ = pr(project, tmp_path, files, {"frontend-nextjs/a": None})
     assert plan["parts"]["frontend"] == "run"
+
+
+MOVED = {"tests/web/a": "1\n", "tests/web/package.json": "{}\n"}
+
+
+def test_a_part_moved_below_tests_is_not_removed(project, tmp_path):
+    base = commit(project, WHOLE)
+    commit(project, {**GONE, **UNDECLARED, **MOVED})
+    assert "tests/web/package.json" in run(project, tmp_path, base=base, code=2).stderr
+
+
+def test_the_first_step_of_a_move_in_two_is_refused(project, tmp_path):
+    base = commit(project, WHOLE)
+    commit(project, MOVED)
+    assert "tests/web/package.json" in run(project, tmp_path, base=base, code=2).stderr
+
+
+def submodule(repo: Path, path: str) -> None:
+    """A submodule that is not checked out: its commit in the index and an empty folder."""
+    (repo / path).mkdir(parents=True)
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},{path}")
+
+
+@pytest.mark.parametrize("path", ["vendor", "tests/vendor", "frontend-nextjs/lib"])
+@pytest.mark.parametrize("folders", ["", "'.'", "other"])
+def test_a_submodule_stops_the_plan(project, tmp_path, path, folders):
+    commit(project, {**ALL, "project.yaml": listed(folders)})
+    submodule(project, path)
+    commit(project, {})
+    done = run(project, tmp_path, event="push", code=2)
+    assert path in done.stderr and "submodule" in done.stderr
+
+
+@pytest.mark.parametrize("folder", ["vendor", "vendor/lib"])
+def test_a_submodule_that_the_base_lists_is_accepted(project, tmp_path, folder):
+    commit(project, {**ALL, "project.yaml": listed(folder)})
+    submodule(project, "vendor/lib")
+    base = commit(project, {})
+    commit(project, {"src/a.py": "2\n"})
+    run(project, tmp_path, base=base)
+
+
+def test_a_file_name_that_is_no_text_does_not_stop_the_plan(project, tmp_path):
+    with open(os.fsencode(project) + b"/\xff", "wb"):
+        pass
+    commit(project, ALL)
+    run(project, tmp_path, event="push")

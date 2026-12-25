@@ -67,10 +67,11 @@ the gate. The guards of the frontends run with the frontends installed, and with
 the OpenAPI drift check, which needs a frontend. The next group brings oasdiff. A project with a frontend and no backend
 has the gate off (`no-backend`).
 
-**A `pyproject.toml` or `package.json` outside the parts' folders stops the plan.** The parts' folders are the three
-folder settings, `src`, `alembic`, `tests` and the `pyproject.toml` at the top. A project that has such a file on purpose
-lists its folder in `project.yaml` (`.` is the top folder alone), and merges that before the file is added, because the
-list is read from the base:
+**Another `pyproject.toml` or `package.json` than the parts' own stops the plan, and so does a submodule.** The parts'
+own are the `pyproject.toml` at the top and the `package.json` directly in each of the three folders. A project that has
+another one on purpose, also below `src`, `alembic`, `tests` or a part's folder, lists its folder in `project.yaml`
+(`.` is the files at the top alone), a submodule by its path or a folder above it. It merges that before the file is
+added, because the list is read from the base. A listed folder is not looked at: a part moved below it goes unseen.
 
 ```yaml
 manifest_folders: [tools/report, "."]

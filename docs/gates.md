@@ -195,14 +195,14 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 - `absent`: neither the pull request nor its base has it.
 - `unchanged`: only on a pull request to the default branch, when the base's filter file answers false for the part's
   name (`frontend_astro` for `frontend-astro`) **and** git shows no change there: the part's folder; for the backend its
-  four marks, `alembic` and `tests`; for `docs` the site's folder and every `.md` file.
+  four marks, `alembic` and `tests`; for `docs` the site's folder, every `.md` file, `lychee.toml` and `Makefile`.
 - `removed`: the pull request deletes the whole part, and the run's summary says so in bold. Only when all of this
   holds: the base has it; nothing is at its path any more, no file, link or submodule (for the backend all four marks);
   the folder setting of the callers is the same in base and pull request; `project.yaml` no longer declares it; another
   part with code stays. Else the part runs, and fails on what is missing. In such a pull request no part is `unchanged`.
-- A `pyproject.toml` or `package.json` outside the parts' folders stops the plan ([README.md](README.md)), and so does a
-  folder that `frontends` or `docs_site` of `project.yaml` declares and that is nowhere. A part moved to another place is
-  therefore found, not taken for removed.
+- Another `pyproject.toml` or `package.json` than the parts' own, or a submodule, stops the plan
+  ([README.md](README.md)), and so does a folder that `frontends` or `docs_site` of `project.yaml` declares and that is
+  nowhere. A part moved to another place is therefore found, not taken for removed, unless a listed folder holds it.
 - A gate is switched off only when every part that holds it is unchanged, absent or removed: `paths-unchanged` if one
   is unchanged, else `no-frontend`, `no-backend` or `no-docs` where the policy allows it. Without a backend,
   `api-compatibility` is `no-backend` and `migration-lint` is `no-database`. `lint` and `unit-tests` have no such reason:

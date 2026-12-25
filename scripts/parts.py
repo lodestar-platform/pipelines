@@ -21,9 +21,10 @@ FILTERS = {
 BACKEND_MARKS = ("src", "pyproject.toml", "uv.lock", "alembic.ini")
 # The backend is `unchanged` only when git shows no change here either.
 BACKEND_PATHS = (*BACKEND_MARKS, "alembic", "tests")
-# Such a file says that there is a part; MANIFEST_FOLDERS may hold one beside the parts' folders.
+# The docs checks read these too.
+DOCS_PATHS = ("lychee.toml", "Makefile", ":(glob)**/*.md")
+# Such a file says that there is a part.
 MANIFESTS = ("pyproject.toml", "package.json")
-MANIFEST_FOLDERS = ("src", "alembic", "tests")
 # The parts that hold `lint` and `unit-tests`.
 CODE_PARTS = ("backend", "frontend", "frontend-astro")
 # How the summary names what a pull request removes; `site` is the docs site's folder.

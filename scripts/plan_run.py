@@ -148,9 +148,9 @@ def changed_parts(base: str | None, filtered: bool) -> dict[str, bool]:
     return {name: value == "true" for name, _, value in (li.partition("=") for li in out.split())}
 
 
-def tracked(commit: str, *under: str) -> list[str]:
-    """The files of the commit, whatever bytes their names have."""
-    argv = ["git", "ls-tree", "-r", "-z", "--name-only", commit, "--", *under]
+def tracked(commit: str, *under: str, what: str = "--name-only") -> list[str]:
+    """One record for each file of the commit, whatever bytes its name has."""
+    argv = ["git", "ls-tree", "-r", "-z", what, commit, "--", *under]
     done = subprocess.run(argv, stdout=subprocess.PIPE, check=False)
     if done.returncode != 0:
         raise Refused(f"git ls-tree failed with {done.returncode}")
@@ -217,18 +217,25 @@ def base_listed(commit: str, folder: Path) -> list[str]:
         return []
 
 
-def check_manifests(folders: list[str], allowed: list[str]) -> None:
-    for name in tracked("HEAD"):
+def check_manifests(own: list[str], allowed: list[str]) -> None:
+    """Only a part's own manifest may be anywhere unlisted; a submodule hides what it holds."""
+    known = {"pyproject.toml", *(f"{name}/package.json" for name in own)}
+    for record in tracked("HEAD", what="--format=%(objectmode) %(path)"):
+        mode, _, name = record.partition(" ")
         above, _, last = name.rpartition("/")
-        if last not in project_parts.MANIFESTS or name == "pyproject.toml":
+        submodule = mode == "160000"
+        if not submodule and (last not in project_parts.MANIFESTS or name in known):
             continue
-        inside = any(name.startswith(f"{f}/") for f in [*folders, *allowed])
-        if not inside and not (not above and "." in allowed):
-            raise Refused(
-                f"{name}: a manifest outside the project's parts. Name its folder with "
-                "frontend-directory, astro-directory or docs-directory, or list it in "
-                f"manifest_folders of {PROJECT} on the default branch"
-            )
+        if any(name == f or name.startswith(f"{f}/") for f in allowed):
+            continue
+        # `.` is the files at the top, and a submodule is a folder.
+        if not submodule and not above and "." in allowed:
+            continue
+        what = "a submodule" if submodule else "a manifest outside the project's parts"
+        raise Refused(
+            f"{name}: {what}. Name the part's folder with frontend-directory, astro-directory or "
+            f"docs-directory, or list it in manifest_folders of {PROJECT} on the default branch"
+        )
 
 
 def settings_of(folder: Path, bases: list[str]) -> tuple[dict[str, str], set[str], set[str]]:
@@ -254,7 +261,7 @@ def settings_of(folder: Path, bases: list[str]) -> tuple[dict[str, str], set[str
     if bases:
         lists = [base_listed(base, folder) for base in bases]
         allowed = [name for name in lists[0] if all(name in other for other in lists)]
-    check_manifests([*own.values(), *project_parts.MANIFEST_FOLDERS], allowed)
+    check_manifests(list(own.values()), allowed)
     return own, changed, declared
 
 
@@ -288,7 +295,7 @@ def part_states(folder: Path, bases: list[str], filters: dict[str, bool]) -> dic
         if part == "site" or filters.get(project_parts.FILTERS[part]) is not False:
             return "run"
         look = list(project_parts.BACKEND_PATHS) if part == "backend" else list(paths[part])
-        look += [":(glob)**/*.md"] if part == "docs" else []
+        look += project_parts.DOCS_PATHS if part == "docs" else []
         return "unchanged" if untouched(bases[0], look) else "run"
 
     states = {part: state(part) for part in [*project_parts.FILTERS, "site"]}
