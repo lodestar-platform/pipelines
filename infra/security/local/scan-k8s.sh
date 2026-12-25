@@ -124,14 +124,18 @@ has_k8s=0
 # Code scanning closes its alerts when there is nothing, so this must not miss a manifest.
 _files=(\( -type f -o -type l \) \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \)
   -not -path '*/node_modules/*' -not -path '*/.git/*')
+# grep does not find a NUL byte in a binary file, not even with -P '\x00': count the bytes without them.
+_has_nul() { [[ -f "$1" && "$(tr -d '\0' <"$1" | wc -c)" != "$(wc -c <"$1")" ]]; }
 _key() { printf '(^|[{,[:space:]-])["'\'']?%s["'\'']?[[:space:]]*:' "$1"; }
 if [[ -n "$(find "${REPO_ROOT}" \( -name 'Chart.yaml' -o -name 'kustomization.yaml' -o -name 'kustomization.yml' -o -name 'Kustomization' \) \
   -not -path '*/node_modules/*' -not -path '*/.git/*' -print -quit 2>/dev/null)" ]]; then
   has_k8s=1
-elif [[ -n "$(find "${REPO_ROOT}" "${_files[@]}" -exec grep -lE -e '^kind:' -e '\\[xuU][0-9a-fA-F]{2}[^":]*"[[:space:]]*:' {} + 2>/dev/null)" ]] ||
-  [[ -n "$(find "${REPO_ROOT}" "${_files[@]}" -exec grep -lP '\x00' {} + 2>/dev/null)" ]]; then
+elif [[ -n "$(find "${REPO_ROOT}" "${_files[@]}" -exec grep -lE -e '^kind:' -e '\\[xuU][0-9a-fA-F]{2}[^":]*"[[:space:]]*:' {} + 2>/dev/null)" ]]; then
   has_k8s=1
 else
+  while IFS= read -r -d '' _f; do
+    if _has_nul "${_f}"; then has_k8s=1; fi
+  done < <(find "${REPO_ROOT}" "${_files[@]}" -print0)
   while IFS= read -r -d '' _f; do
     if grep -qE "$(_key kind)" "${_f}" 2>/dev/null; then has_k8s=1; fi
   done < <(find "${REPO_ROOT}" "${_files[@]}" -exec grep -lZE "$(_key apiVersion)" {} + 2>/dev/null)
@@ -200,8 +204,18 @@ if [[ "${#charts[@]}" -gt 0 && "${DRY_RUN}" != "true" ]]; then
   lib_cleanup_register "${stage}"
   scan_root="${stage}/project"
   mkdir -p "${scan_root}" "${stage}/home"
+  # The shared CI's own list of parts has a key `kind`, which Kubescape takes for a broken manifest. It is left out, and
+  # named, while it has no apiVersion, however written (an escaped key or a NUL byte could hide one).
+  _parts=.github/changes.yml
+  _leave=()
+  if [[ -f "${REPO_ROOT}/${_parts}" && ! -L "${REPO_ROOT}/${_parts}" ]] &&
+    ! grep -qE -e "$(_key apiVersion)" -e '\\[xuU][0-9a-fA-F]{2}[^":]*"[[:space:]]*:' "${REPO_ROOT}/${_parts}" &&
+    ! _has_nul "${REPO_ROOT}/${_parts}"; then
+    _leave=(-not -path "./${_parts}")
+    log "kubescape: ${_parts} is the shared CI's list of parts, no manifest: left out"
+  fi
   # Regular files, and the manifests behind a link (those lead into the project: checked above). No other link.
-  (CDPATH='' cd -- "${REPO_ROOT}" && find . \( -name node_modules -o -name .git \) -prune -o -type f -print0 |
+  (CDPATH='' cd -- "${REPO_ROOT}" && find . \( -name node_modules -o -name .git \) -prune -o -type f ${_leave[@]+"${_leave[@]}"} -print0 |
     xargs -0 -r cp --parents -t "${scan_root}")
   while IFS= read -r -d '' _l; do
     [[ -f "${REPO_ROOT}/${_l}" ]] || continue

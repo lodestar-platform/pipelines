@@ -885,6 +885,33 @@ _spy() {
   grep -qF '{{ required' "${root}/charts/app/templates/cm.yaml" # the project is not written to
 }
 
+@test "the shared CI's list of parts is left out of a chart project's scan, but not one that could be a manifest" {
+  root="$(_chart)"
+  mkdir -p "${root}/.github"
+  _one() {
+    export KUBESCAPE_SEEN="${BATS_TEST_TMPDIR}/seen-$1"
+    PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+    [ "${status}" -eq 0 ]
+  }
+  _spy
+  printf '%s\n' 'kind:' '  patterns:' "    - '^(charts/|Makefile\.x$)'" >"${root}/.github/changes.yml"
+  cp "${root}/.github/changes.yml" "${root}/.github/other.yml"
+  _one list
+  [ ! -e "${KUBESCAPE_SEEN}/.github/changes.yml" ]
+  [ -f "${KUBESCAPE_SEEN}/.github/other.yml" ]
+  [[ "${output}" == *".github/changes.yml is the shared CI's list of parts, no manifest: left out"* ]]
+  local i=0 text
+  for text in 'apiVersion: v1' '{"apiVersion": "v1", "kind": "Pod"}' '"\x61piVersion": v1'; do
+    i=$((i + 1))
+    printf 'kind: Pod\n%s\n' "${text}" >"${root}/.github/changes.yml"
+    _one "${i}"
+    [ -f "${KUBESCAPE_SEEN}/.github/changes.yml" ]
+  done
+  printf 'kind: Pod\n\0\n' >"${root}/.github/changes.yml"
+  _one nul
+  [ -f "${KUBESCAPE_SEEN}/.github/changes.yml" ]
+}
+
 @test "a chart that does not render is an incomplete scan, and its raw templates are not scanned" {
   _spy
   root="$(_chart)"
@@ -962,6 +989,15 @@ _spy() {
   [ "${status}" -eq 3 ]
   [ "$(jq -c '[.status, .nothing]' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = '["SKIPPED",null]' ]
   jq -e '.runs == []' "${BATS_TEST_TMPDIR}/out/k8s/k8s.sarif"
+}
+
+@test "a manifest in UTF-16 is something to scan" {
+  _stub_kubescape 0
+  mkdir -p "${BATS_TEST_TMPDIR}/repo" "${BATS_TEST_TMPDIR}/out"
+  printf 'apiVersion: v1\nkind: Pod\n' | sed 's/./&\x00/g' >"${BATS_TEST_TMPDIR}/repo/pod.yaml"
+  ln -s nowhere "${BATS_TEST_TMPDIR}/repo/dangling.yaml"
+  PROJECT_ROOT="${BATS_TEST_TMPDIR}/repo" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "$(jq -r '.nothing' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = null ]
 }
 
 # Every template of a chart is rendered, or named as not scanned.
