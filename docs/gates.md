@@ -209,10 +209,12 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
   `VERSION`. A manifest context of `.` adds nothing: **a folder at the top that a Dockerfile copies must be in the
   project's `images` filter**, else a change there leaves the images `unchanged`. For `kind` and `live` git looks at
   what it looks at for `images`, and `project.yaml`, `Makefile`, `deploy` and `infra`; for `kind` the chart's folder too.
-- `removed`: the pull request deletes the whole part, and the run's summary says so in bold. Only when all of this
+- `removed`: the pull request deletes the whole part, the run's summary says so in bold, and the pull request
+  shows a warning. Only when all of this
   holds: the base has it; nothing is at its path any more, no file, link or submodule (for the backend all four marks);
   the folder setting of the callers is the same in base and pull request; `project.yaml` no longer declares it; another
   part with code stays. Else the part runs, and fails on what is missing. In such a pull request no part is `unchanged`.
+  Ending the `kind_suites` or `live_suites` of a project that has no chart or no image is a removal too.
 - Another `pyproject.toml` or `package.json` than the parts' own, or a submodule, stops the plan
   ([README.md](README.md)), and so does a folder that `frontends` or `docs_site` of `project.yaml` declares and that is
   nowhere. A part moved to another place is therefore found, not taken for removed, unless a listed folder holds it.

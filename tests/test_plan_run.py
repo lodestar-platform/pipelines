@@ -75,6 +75,7 @@ def run(
     base="",
     ref="main",
     code=0,
+    printed=False,
     merged="false",
     at=None,
     **more,
@@ -101,6 +102,8 @@ def run(
     if code:
         assert found == {}
         return done
+    if printed:
+        return done.stdout
     return json.loads(found["plan"]), json.loads(found["changes"])
 
 
@@ -1101,6 +1104,30 @@ def test_an_empty_list_without_its_part_switches_the_gate_off(project, tmp_path,
     commit(project, {**ALL, "project.yaml": f"name: x\n{LISTED[part]}: []\n"})
     plan, _ = run(project, tmp_path, event="push")
     assert plan["parts"][part] == "absent"
+
+
+@pytest.mark.parametrize("part", list(LISTED))
+@pytest.mark.parametrize("left", ["", "KEY: []\n"])
+def test_a_removed_list_without_its_part_is_named(project, tmp_path, part, left):
+    files = {**ALL, "project.yaml": f"name: x\n{LISTED[part]}: {SOME}\n"}
+    head = {"project.yaml": "name: x\n" + left.replace("KEY", LISTED[part])}
+    plan, _ = pr(project, tmp_path, files, head)
+    assert plan["parts"][part] == "removed"
+    line = f"This pull request removes the {parts.NAMES[part]}"
+    assert line in (tmp_path / "summary").read_text()
+
+
+def test_a_broken_project_file_on_the_base_does_not_stop_the_plan(project, tmp_path):
+    files = {**ALL, "project.yaml": "a: [\n"}
+    plan, _ = pr(project, tmp_path, files, {"project.yaml": "name: x\n"})
+    assert plan["parts"]["live"] == plan["parts"]["kind"] == "absent"
+
+
+def test_a_removed_part_is_a_warning_on_the_pull_request(project, tmp_path):
+    base = commit(project, IMAGED)
+    commit(project, NO_IMAGE)
+    said = run(project, tmp_path, base=base, printed=True)
+    assert "::warning title=Checks removed::no more checks for: images" in said
 
 
 @pytest.mark.parametrize(("part", "gone"), [("kind", NO_CHART), ("live", NO_IMAGE)])
