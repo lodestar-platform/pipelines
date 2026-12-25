@@ -1077,3 +1077,37 @@ def test_the_project_file_may_list_the_suites(project, tmp_path):
     files = {**BASE, "project.yaml": "name: x\nkind_suites: []\nlive_suites: []\n"}
     commit(project, files)
     run(project, tmp_path, event="push")
+
+
+# A project that lists suites wants them run: a missing part must not switch the gate off.
+LISTED = {"kind": "kind_suites", "live": "live_suites"}
+GATE_OF = {"kind": "kind", "live": "live-suite"}
+SOME = "[{node: floor, targets: [a]}]"
+NO_IMAGE = {"Dockerfile.backend": None, MANIFEST: None}
+NO_CHART = {"charts/app/Chart.yaml": None, "charts/app/values.yaml": None}
+
+
+@pytest.mark.parametrize("part", list(LISTED))
+@pytest.mark.parametrize("value", [SOME, "3", "nonsense", "{}", ""])
+def test_a_list_without_its_part_keeps_the_gate_on(project, tmp_path, part, value):
+    commit(project, {**ALL, "project.yaml": f"name: x\n{LISTED[part]}: {value}\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"][part] == "run"
+    assert reasons(plan, GATE_OF[part]) == {GATE_OF[part]: ""}
+
+
+@pytest.mark.parametrize("part", list(LISTED))
+def test_an_empty_list_without_its_part_switches_the_gate_off(project, tmp_path, part):
+    commit(project, {**ALL, "project.yaml": f"name: x\n{LISTED[part]}: []\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"][part] == "absent"
+
+
+@pytest.mark.parametrize(("part", "gone"), [("kind", NO_CHART), ("live", NO_IMAGE)])
+def test_a_list_keeps_the_gate_of_a_removed_part_on(project, tmp_path, part, gone):
+    files = {**CLUSTERED, "project.yaml": f"name: x\n{LISTED[part]}: {SOME}\n"}
+    plan, _ = pr(project, tmp_path, files, gone)
+    assert plan["parts"][part] == "run"
+    assert reasons(plan, GATE_OF[part]) == {GATE_OF[part]: ""}
+    other = "chart" if part == "kind" else "images"
+    assert plan["parts"][other] == "removed"

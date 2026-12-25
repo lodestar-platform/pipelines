@@ -983,3 +983,84 @@ def test_no_cluster_or_live_job_is_given_a_secret_or_a_registry():
         text = (WORKFLOWS / workflow).read_text()
         for word in ("secrets.", "docker/login", "docker login", "docker.sock", "packages:"):
             assert word not in text, (workflow, word)
+
+
+def step_env(name: str, title: str) -> dict:
+    (step,) = [s for s in action(name) if s.get("name") == title]
+    return step["env"]
+
+
+OWN = "${{ github.action_path }}/../../.."
+
+
+def test_the_list_of_suites_gets_the_event_and_the_base_from_github():
+    assert step_env("plan-suites", "List the suites") == {
+        "OWN": OWN,
+        "GATE": "${{ inputs.gate }}",
+        "EVENT_NAME": "${{ github.event_name }}",
+        "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+        "BASE_REF": "${{ github.event.pull_request.base.ref }}",
+    }
+
+
+def test_the_targets_get_exactly_this_environment():
+    assert step_env("run-suites", "Run the targets") == {
+        "OWN": OWN,
+        "TARGETS": "${{ inputs.targets }}",
+        "REQUIRED": "${{ inputs.required }}",
+        "SUITE_LIMIT": "${{ inputs.limit }}",
+        "FRONTEND": "${{ inputs.frontend }}",
+        "CLUSTER": "${{ inputs.cluster }}",
+        "KIND_BASE": "${{ inputs.base }}",
+        "CHART_TOOLS": "${{ inputs.chart-tools }}",
+        "SOURCE_URL": "${{ github.server_url }}/${{ github.repository }}",
+        "VCS_REF": "${{ github.sha }}",
+        "VCS_BRANCH": "${{ github.ref_name }}",
+    }
+
+
+@pytest.mark.parametrize(("call", "gate"), [("kind", "kind"), ("live-suite", "live")])
+def test_each_workflow_lists_its_own_gate(call, gate):
+    jobs = load(RUNNERS[call])["jobs"]
+    (step,) = [s for s in steps(jobs["suites"]) if "plan-suites" in s.get("uses", "")]
+    assert step["with"] == {"gate": gate}
+    assert step["id"] == "suites" and "if" not in step
+
+
+CLUSTER_NAME = "${{ needs.settings.outputs.kind-cluster }}"
+EACH_RUN = {
+    "kind": [
+        {
+            "targets": "ci-kind-deploy",
+            "required": "${{ inputs.required }}",
+            "frontend": "${{ matrix.frontend }}",
+            "limit": "40m",
+            "cluster": CLUSTER_NAME,
+            "base": "${{ needs.suites.outputs.base }}",
+            "chart-tools": "true",
+        },
+        {
+            "targets": "${{ matrix.targets }}",
+            "required": "${{ inputs.required }}",
+            "frontend": "${{ matrix.frontend }}",
+            "limit": "25m",
+            "cluster": CLUSTER_NAME,
+        },
+    ],
+    "live-suite": [
+        {
+            "targets": "${{ matrix.targets }}",
+            "required": "${{ inputs.required }}",
+            "frontend": "${{ matrix.frontend }}",
+        }
+    ],
+}
+
+
+@pytest.mark.parametrize("call", list(RUNNERS))
+def test_each_run_of_targets_is_exactly_this_and_has_no_condition(call):
+    job = load(RUNNERS[call])["jobs"][RUN_JOB[call]]
+    found = [s for s in steps(job) if "run-suites" in s.get("uses", "")]
+    assert [s["with"] for s in found] == EACH_RUN[call]
+    for step in found:
+        assert set(step) == {"name", "uses", "with"}

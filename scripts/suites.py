@@ -10,7 +10,7 @@ project.yaml lists the jobs under `kind_suites` or `live_suites`. Each entry is 
   frontend   nextjs (default), astro or none; the targets get it as KIND_FRONTEND and FRONTEND_KIND
   browser    true installs that frontend's Playwright before the targets
 The list of the checkout runs. A target that only the base's list holds, for the same node and
-frontend, is named.
+frontend, is named, also in one warning.
 
 Writes `matrix` (for strategy.matrix) and `base` (the base commit, checked; empty outside a pull
 request) to GITHUB_OUTPUT. Exit codes: 0 done; 2 no list, a wrong one or a wrong base: nothing is
@@ -28,7 +28,7 @@ import tempfile
 from pathlib import Path
 
 from gate_planner import clean, read_yaml
-from plan_run import PROJECT, Refused, base_file, fetched, head_file
+from plan_run import EVENTS, PROJECT, Refused, base_file, fetched, head_file
 
 OWN = Path(__file__).resolve().parents[1]
 # No `=` (a make variable) and no leading `-` (an option of make).
@@ -88,7 +88,10 @@ def git_ok(*argv: str) -> bool:
 
 def base_commit() -> str:
     """The base of a pull request: a commit of its base branch that the checkout is built on."""
-    if os.environ.get("EVENT_NAME") != "pull_request":
+    event = os.environ.get("EVENT_NAME", "")
+    if event not in EVENTS:
+        raise Refused(f"no suites for the event {event!r}")
+    if event != "pull_request":
         return ""
     base = fetched(os.environ.get("BASE_SHA", ""))
     branch = f"refs/remotes/origin/{os.environ.get('BASE_REF', '')}"
@@ -112,6 +115,11 @@ def left_out(base: str, what: str, jobs: list[dict]) -> str:
     gone = [line for line in ran(old) if line not in ran(jobs)]
     if not gone:
         return ""
+    named = clean("; ".join(gone))
+    print(
+        "::warning title=Suites removed::This pull request no longer runs "
+        f"these {what} suites: {named}"
+    )
     listed = "".join(f"- `{clean(line)}`\n" for line in gone)
     return f"**This pull request no longer runs these {what} suites:**\n\n{listed}"
 

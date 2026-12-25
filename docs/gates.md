@@ -260,7 +260,10 @@ verdict is the exit status of the project's make targets, after the project's ow
 
 - **A target is only as good as its recipe.** A recipe that does nothing, or a test run that skips every test, passes.
   The shared job refuses a missing target and one with nothing to do, and does not count tests.
-- The list of the pull request runs, so it can shorten it. The summary names what it left out; review it.
+- The list of the pull request runs, so it can shorten it. The summary names what it left out, and a warning on the
+  run's checks does too; review it.
+- A list that is not empty keeps its gate on: without its chart or Dockerfile the jobs run and fail, and the part is
+  neither `absent` nor `removed`.
 - Code of the deploy or of a suite can replace the tools or scripts of the later steps. The list itself is read in a
   job of its own, before any of it, and the job's result comes from GitHub.
 
@@ -307,4 +310,5 @@ reader of the change sees them.
 
 A called workflow has one boolean input for each gate, `required-<gate id>` (`required` when it has one gate). Its
 jobs set `continue-on-error: ${{ !inputs.required... }}`, and GitHub then calls the call a success although a job
-failed. So each job notes its own failure and the workflow's last job reports it.
+failed. So each job notes its own failure and the workflow's last job reports it. An advisory job whose runner dies
+cannot note it, and counts as a success: this holds for every advisory gate, each leg of `kind` and `live-suite` too.

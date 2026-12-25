@@ -5,15 +5,18 @@
 # repository's pinned one, and the node image that of the leg in tools/kind-nodes.tsv, by digest.
 #
 # Usage: kind-cluster.sh create NAME LEG | state NAME | delete NAME
-#   create   create the cluster and wait until its nodes are Ready
+#   create   create the cluster and wait until its nodes are Ready; a name that exists is refused
 #   state    show nodes, Pods, Jobs and events (from inside the node, so the kubectl is the cluster's own)
-#   delete   delete the cluster
-# Exit codes: 0 done (state: always); 1 a kubeconfig is already there; 2 misuse; else kind's or docker's.
+#   delete   delete the cluster that create made (.local/kind/cluster.created holds its name); else nothing
+# Exit codes: 0 done (state: always); 1 the cluster, its kubeconfig or its marker is already there; 2 misuse;
+# else kind's or docker's.
 set -Eeuo pipefail
 
 own="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 kind="${own}/.tools/bin/kind"
 kubeconfig="${PWD}/.local/kind/kubeconfig"
+# Written before `kind create`, so a create that fails half-way is cleaned up too.
+marker="${PWD}/.local/kind/cluster.created"
 
 usage() {
   echo "usage: kind-cluster.sh create NAME LEG | state NAME | delete NAME" >&2
@@ -30,13 +33,21 @@ case "${action}:$#" in
   create:3)
     image="$(awk -F'\t' -v leg="$3" '!/^#/ && $1 == leg {print $2}' "${own}/tools/kind-nodes.tsv")"
     [[ -n "${image}" ]] || usage
-    # A file of the pull request there could hold another cluster's address.
-    [[ ! -e "${kubeconfig}" && ! -L "${kubeconfig}" ]] || {
-      echo "::error::the project already holds .local/kind/kubeconfig"
+    # A file of the pull request there could hold another cluster's address, or claim a cluster to delete.
+    for file in "${kubeconfig}" "${marker}"; do
+      [[ ! -e "${file}" && ! -L "${file}" ]] || {
+        echo "::error::the project already holds .local/kind/${file##*/}"
+        exit 1
+      }
+    done
+    clusters="$("${kind}" get clusters)"
+    if grep -qxF -- "${name}" <<<"${clusters}"; then
+      echo "::error::a cluster named ${name} already exists"
       exit 1
-    }
+    fi
     umask 077
     mkdir -p "$(dirname "${kubeconfig}")"
+    printf '%s\n' "${name}" >"${marker}"
     "${kind}" create cluster --name "${name}" --kubeconfig "${kubeconfig}" --image "${image}" --wait 300s
     # kind only warns when its wait runs out.
     in_node wait --for=condition=Ready nodes --all --timeout=120s
@@ -47,7 +58,12 @@ case "${action}:$#" in
     in_node get events -A --sort-by=.lastTimestamp | tail -n 60 || true
     ;;
   delete:2)
+    if [[ -L "${marker}" || ! -f "${marker}" || "$(<"${marker}")" != "${name}" ]]; then
+      echo "no cluster ${name} of this run: nothing to delete"
+      exit 0
+    fi
     "${kind}" delete cluster --name "${name}" --kubeconfig "${kubeconfig}"
+    rm -f -- "${marker}"
     ;;
   *) usage ;;
 esac

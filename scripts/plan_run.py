@@ -47,6 +47,8 @@ FILTERS = ".github/changes.yml"
 WORKFLOWS = ".github/workflows"
 CALLER = re.compile(r"(^|/)\.github/workflows/reusable-ci\.yml(@|$)")
 DATABASE = "alembic.ini"
+# The events a run is planned for.
+EVENTS = ("pull_request", "push", "schedule", "workflow_dispatch")
 
 
 class Refused(Exception):
@@ -363,16 +365,23 @@ def part_states(
     # A pull request may remove a part only while the project keeps another with code.
     keeps_code = any(there[part][0] for part in project_parts.CODE_PARTS)
 
+    project = read_yaml(Path(head_file(PROJECT)))
+
+    def listed_suites(part: str) -> bool:
+        """Anything but no list or an empty one: a wrong list must not switch the gate off."""
+        found = project.get(f"{part}_suites", []) if isinstance(project, dict) else []
+        return part in ("kind", "live") and found != []
+
     def state(part: str) -> str:
         head, base = there[part][0], any(there[part][1:])
         setting = {"site": "docs", "kind": "chart"}.get(part, part)
         if setting in changed or (part == "backend" and openapi[0] != openapi[1]):
             return "run"
         if not head and not base:
-            return "absent"
+            return "run" if listed_suites(part) else "absent"
         gone = not head and all(nothing_at("HEAD", name) for name in paths[part])
         if gone and keeps_code and not declared & set(paths[part]):
-            return "removed"
+            return "run" if listed_suites(part) else "removed"
         if part in ("site", *project_parts.ALWAYS):
             return "run"
         if filters.get(project_parts.FILTERS[part]) is not False:
@@ -434,7 +443,7 @@ def planned(folder: Path, base: str | None, off: dict[str, str]) -> dict:
 def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
     event = os.environ.get("EVENT_NAME", "")
     pull_request = event == "pull_request"
-    if not pull_request and event not in ("push", "schedule", "workflow_dispatch"):
+    if event not in EVENTS:
         raise Refused(f"no plan for the event {event!r}")
     default = os.environ.get("DEFAULT_BRANCH", "")
     # An event of a merged pull request checks out the base branch, but reports on the old head.

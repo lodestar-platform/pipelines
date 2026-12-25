@@ -166,6 +166,53 @@ def test_a_base_without_a_readable_list_is_said(repo, tmp_path, old):
     assert "nothing to compare" in summary
 
 
+@pytest.mark.parametrize("event", ["pull_request_target", "merge_group", "release", "Push", ""])
+def test_an_event_the_plan_does_not_accept_is_refused(repo, tmp_path, event):
+    commit(repo, KIND)
+    out = tmp_path / "out"
+    out.write_text("")
+    env = {**os.environ, "EVENT_NAME": event, "GITHUB_OUTPUT": str(out)}
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "summary")
+    if not event:
+        del env["EVENT_NAME"]
+    done = subprocess.run(
+        [sys.executable, str(SUITES), "kind"], cwd=repo, env=env, capture_output=True, text=True
+    )
+    assert done.returncode == 2 and "event" in done.stderr, done.stderr
+    assert out.read_text() == ""
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_the_other_events_of_the_plan_have_no_base(repo, tmp_path, event):
+    commit(repo, KIND)
+    assert suites(repo, tmp_path, event=event)[1] == ""
+
+
+def test_removed_suites_are_also_one_warning(repo, tmp_path):
+    base = based(repo, KIND, "name: x\nkind_suites: [{node: floor, targets: [kind-live]}]\n")
+    out = tmp_path / "out"
+    env = {**os.environ, "EVENT_NAME": "pull_request", "BASE_SHA": base, "BASE_REF": "main"}
+    env |= {"GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    done = subprocess.run(
+        [sys.executable, str(SUITES), "kind"], cwd=repo, env=env, capture_output=True, text=True
+    )
+    (line,) = [li for li in done.stdout.splitlines() if li.startswith("::warning")]
+    assert line == (
+        "::warning title=Suites removed::This pull request no longer runs these kind suites: "
+        "floor, nextjs: kind-smoke; newest, astro: kind-e2e"
+    )
+
+
+def test_nothing_removed_is_no_warning(repo, tmp_path):
+    base = based(repo, KIND, KIND)
+    env = {**os.environ, "EVENT_NAME": "pull_request", "BASE_SHA": base, "BASE_REF": "main"}
+    env |= {"GITHUB_OUTPUT": str(tmp_path / "o"), "GITHUB_STEP_SUMMARY": str(tmp_path / "s")}
+    done = subprocess.run(
+        [sys.executable, str(SUITES), "kind"], cwd=repo, env=env, capture_output=True, text=True
+    )
+    assert done.returncode == 0 and "::warning" not in done.stdout
+
+
 def test_the_base_must_be_a_commit_of_the_base_branch(repo, tmp_path):
     base = based(repo, KIND, KIND)
     head = git(repo, "rev-parse", "HEAD")
@@ -271,16 +318,22 @@ def cluster(tmp_path):
     shutil.copy(CLUSTER, own / "scripts" / "ci")
     shutil.copy(ROOT / "tools" / "kind-nodes.tsv", own / "tools")
     fake = '#!/bin/sh\necho "{name} $*" >>"{log}"\n[ "$FAIL" != "{name} $1" ] || exit 7\n'
+    fake += '[ "{name} $1 $2" != "kind get clusters" ] || printf "%s\\n" $CLUSTERS\n'
     for where, name in ((own / ".tools" / "bin", "kind"), (own / ".tools" / "bin", "docker")):
         path = where / name
         path.write_text(fake.format(name=name, log=tmp_path / "log"))
         path.chmod(0o755)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "kind").write_text(f'#!/bin/sh\necho "other kind $*" >>"{tmp_path}/log"\nexit 99\n')
+    (other / "kind").chmod(0o755)
     project = tmp_path / "project"
     project.mkdir()
     (tmp_path / "log").write_text("")
 
-    def call(*args, fail=""):
-        env = {"PATH": f"{own}/.tools/bin:/usr/bin:/bin", "FAIL": fail}
+    def call(*args, fail="", clusters=""):
+        env = {"PATH": f"{other}:{own}/.tools/bin:/usr/bin:/bin", "FAIL": fail}
+        env["CLUSTERS"] = clusters
         done = subprocess.run(
             ["bash", str(own / "scripts/ci/kind-cluster.sh"), *args],
             cwd=project,
@@ -340,10 +393,65 @@ def test_the_cluster_script_refuses_what_it_does_not_know(cluster, args):
     assert code == 2 and log == ""
 
 
-def test_delete_deletes_that_cluster_only(cluster):
+def marker(cluster) -> Path:
+    return cluster.project / ".local/kind/cluster.created"
+
+
+def test_delete_deletes_the_cluster_that_create_made(cluster):
+    assert cluster("create", "fst", "floor")[0] == 0
     code, log, out = cluster("delete", "fst")
     assert code == 0, out
-    assert log.startswith("kind delete cluster --name fst --kubeconfig ")
+    assert "kind delete cluster --name fst --kubeconfig " in log
+    assert not marker(cluster).exists()
+    assert cluster("delete", "fst")[1].count("kind delete") == 1
+
+
+@pytest.mark.parametrize("fail", ["kind create", "docker exec"])
+def test_a_create_that_fails_half_way_is_still_cleaned_up(cluster, fail):
+    assert cluster("create", "fst", "floor", fail=fail)[0] != 0
+    code, log, out = cluster("delete", "fst")
+    assert code == 0 and "kind delete cluster --name fst" in log, out
+
+
+def test_a_name_that_exists_is_refused_and_never_deleted(cluster):
+    code, log, out = cluster("create", "fst", "floor", clusters="lab fst")
+    assert code == 1, out
+    assert "kind create" not in log and not (cluster.project / ".local").exists()
+    code, log, out = cluster("delete", "fst", clusters="lab fst")
+    assert code == 0 and "kind delete" not in log, out
+
+
+def test_a_name_that_only_contains_the_name_is_another_cluster(cluster):
+    assert cluster("create", "fst", "floor", clusters="fst2 afst")[0] == 0
+
+
+def test_a_list_of_clusters_that_cannot_be_read_fails(cluster):
+    code, log, _ = cluster("create", "fst", "floor", fail="kind get")
+    assert code != 0 and "kind create" not in log
+
+
+def test_the_marker_of_another_name_deletes_nothing(cluster):
+    assert cluster("create", "fst", "floor")[0] == 0
+    assert "kind delete" not in cluster("delete", "other")[1]
+
+
+@pytest.mark.parametrize("name", ["kubeconfig", "cluster.created"])
+@pytest.mark.parametrize("target", ["outside", "nothing-there"])
+def test_a_link_where_the_cluster_s_files_go_is_refused(cluster, tmp_path, name, target):
+    (tmp_path / "outside").write_text("fst\n")
+    path = cluster.project / ".local/kind" / name
+    path.parent.mkdir(parents=True)
+    path.symlink_to(tmp_path / target)
+    code, log, _ = cluster("create", "fst", "floor")
+    assert code == 1 and "kind create" not in log
+    assert (tmp_path / "outside").read_text() == "fst\n"
+    assert not (tmp_path / "nothing-there").exists()
+    assert "kind delete" not in cluster("delete", "fst")[1]
+
+
+def test_the_pinned_kind_is_used(cluster):
+    assert cluster("create", "fst", "floor")[0] == 0
+    assert "other kind" not in cluster("delete", "fst")[1]
 
 
 def test_the_state_is_shown_even_when_parts_of_it_fail(cluster):
