@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
-# lighthouse-assert.sh — check the Lighthouse CI budgets (advisory).
+# lighthouse-assert.sh — check the Lighthouse CI budgets.
 #
 #   scripts/ci/lighthouse-assert.sh [CONFIG]    after `lhci collect` in PROJECT_ROOT; CONFIG defaults to lighthouserc.json
 #   scripts/ci/lighthouse-assert.sh -h | --help print the usage
 #
 # PROJECT_ROOT (default: the current folder) is the frontend folder: it holds .lighthouseci and CONFIG.
 # LIGHTHOUSE_REPORTS_ARTIFACT names the artifact the summary points to (default lighthouse-reports).
+# LIGHTHOUSE_REQUIRED (1, true, yes or on): the gate blocks, so a budget finding is an error. Off when unset or empty.
 #
 # `lhci assert` exits 1 both for a failed budget and for a tool error, and exits 0 when only budgets of level `warn`
 # failed or when there is no report at all. So the script reads .lighthouseci/assertion-results.json itself:
 #   - no .lighthouseci/lhr-*.json report: a tool error (exit 1, lhci does not run), "all budgets met" would be false;
-#   - failed entries (passed: false), whatever lhci's code: ::warning annotations and a step-summary line, exit 0;
+#   - failed entries (passed: false), whatever lhci's code: annotations and a step-summary line; advisory: ::warning
+#     and exit 0; required: ::error and exit 1;
 #   - no failed entry and lhci's code 0: "all budgets met" in the step summary, exit 0;
 #   - anything else (no failed entry, lhci failed): a tool error, the script exits with lhci's code;
 #   - a results file jq cannot read: exit 1 when lhci ended with 0, lhci's code otherwise.
 # The annotation text is escaped as GitHub asks (percent, carriage return, line break).
-# Exit codes: 0 the budgets are met, or only advisory findings; 1 no report, or an unreadable results file when lhci ended
-# with 0; 2 more than one argument or a
+# Exit codes: 0 the budgets are met, or only advisory findings; 1 a finding when required, no report, or an unreadable
+# results file when lhci ended
+# with 0; 2 more than one argument, a mode it cannot read or a
 # PROJECT_ROOT that is no folder; 127 jq or pnpm is missing; otherwise lhci's own code.
 set -Eeuo pipefail
 set -o errtrace
@@ -36,6 +39,15 @@ if (($# > 1)); then
   fail "lighthouse-assert.sh takes at most one argument (CONFIG), not $#"
   exit 2
 fi
+
+case "${LIGHTHOUSE_REQUIRED:-}" in
+  1 | true | yes | on) level=error title='Lighthouse' kind='required' verdict=1 ;;
+  0 | false | no | off | '') level=warning title='Lighthouse (advisory)' kind='advisory' verdict=0 ;;
+  *)
+    fail "LIGHTHOUSE_REQUIRED is 1, true, yes, on, 0, false, no, off or empty"
+    exit 2
+    ;;
+esac
 
 PROJECT_ROOT="${PROJECT_ROOT:-.}"
 if [[ ! -d "${PROJECT_ROOT}" ]]; then
@@ -77,11 +89,11 @@ if [[ -n "${reason}" ]]; then
 fi
 
 if ((failed > 0)); then
-  jq -r 'def esc: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+  jq -r --arg head "::${level} title=${title}::" 'def esc: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
     .[] | select(.passed == false)
-    | "::warning title=Lighthouse (advisory)::" + ("\(.url) \(.auditId) \(.auditProperty // "") \(.name): expected \(.operator) \(.expected), found \(.actual)" | esc)' "${results}"
-  echo "Lighthouse CI (advisory): ${failed} budget finding(s); see the ${LIGHTHOUSE_REPORTS_ARTIFACT:-lighthouse-reports} artifact" >>"${summary}"
-  exit 0
+    | $head + ("\(.url) \(.auditId) \(.auditProperty // "") \(.name): expected \(.operator) \(.expected), found \(.actual)" | esc)' "${results}"
+  echo "Lighthouse CI (${kind}): ${failed} budget finding(s); see the ${LIGHTHOUSE_REPORTS_ARTIFACT:-lighthouse-reports} artifact" >>"${summary}"
+  exit "${verdict}"
 fi
 
 if ((code == 0)); then

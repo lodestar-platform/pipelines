@@ -511,3 +511,12 @@ def test_no_shared_workflow_names_a_module_of_the_project(call):
 )
 def test_a_frontend_action_runs_the_script_of_its_own_commit(name, script):
     test_an_action_runs_the_script_of_its_own_commit(name, script)
+
+
+@pytest.mark.parametrize("call", ["frontend", "frontend-astro"])
+def test_the_budget_check_gets_the_mode_of_the_gate(call):
+    job = load(CALLED[call])["jobs"]["lighthouse"]
+    (step,) = [s for s in steps(job) if "check-lighthouse-budgets" in s.get("uses", "")]
+    assert step["with"]["required"] == "${{ inputs.required-lighthouse }}"
+    (check,) = [s for s in action("check-lighthouse-budgets") if "PROJECT_ROOT" in s.get("env", {})]
+    assert check["env"]["LIGHTHOUSE_REQUIRED"] == "${{ inputs.required }}"

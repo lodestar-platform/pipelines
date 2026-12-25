@@ -1,6 +1,7 @@
 name: Check the Lighthouse budgets
 description: >-
-  After `lhci collect`: budget misses are warnings, no report or a tool error fails
+  After `lhci collect`: a budget miss fails a required gate and warns in an advisory one; no report or a tool
+  error fails
   (scripts/ci/lighthouse-assert.sh, with this repository's jq). The budgets are the project's.
 inputs:
   directory:
@@ -8,6 +9,9 @@ inputs:
     required: true
   artifact:
     description: The artifact that the summary names.
+    required: true
+  required:
+    description: The mode of the gate; `true` makes a budget miss a failure.
     required: true
 runs:
   using: composite
@@ -23,4 +27,5 @@ runs:
         OWN: ${{ github.action_path }}/../../..
         PROJECT_ROOT: ${{ inputs.directory }}
         LIGHTHOUSE_REPORTS_ARTIFACT: ${{ inputs.artifact }}
+        LIGHTHOUSE_REQUIRED: ${{ inputs.required }}
       run: bash "$OWN/scripts/ci/lighthouse-assert.sh"

@@ -437,11 +437,12 @@ jobs:
           CHROME_PATH="$(node -p "require('@playwright/test').chromium.executablePath()")"
           export CHROME_PATH
           pnpm exec lhci collect --config=lighthouserc.json
-      # A budget miss becomes ::warning annotations and a summary line (exit 0); anything else is a tool error.
+      # A budget miss fails a required gate; in an advisory one it is a warning. Anything else is a tool error.
       - uses: $/.github/actions/check-lighthouse-budgets
         with:
           directory: ${{ needs.settings.outputs.directory }}
           artifact: lighthouse-reports
+          required: ${{ inputs.required-lighthouse }}
       - name: Upload the Lighthouse reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
