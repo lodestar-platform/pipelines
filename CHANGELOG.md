@@ -8,6 +8,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- A Renovate preset, `renovate/default.json5`: grouped updates, 7 days of release age, our own releases at once and by
+  final tag, no automerge (`docs/renovate.md`).
 - `reusable-build-sign-attest.yml`: on a push to the default branch or of a `v*` tag it builds each image by digest,
   runs the image gates on it, and signs, attests and verifies only what passed; `latest` moves at a final tag alone
   (`docs/README.md`, "Release the images"). A caller grants `actions: read`, `packages`, `id-token` and
