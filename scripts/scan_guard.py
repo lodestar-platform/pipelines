@@ -430,13 +430,12 @@ def skips(args: list[str]) -> None:
         )
 
 
-def status_of(report: Path) -> tuple[str, str]:
-    """The status and the reason of a scanner script's report."""
+def status_of(report: Path) -> str:
+    """The status of a scanner script's report."""
     try:
-        data = json.loads(report.read_text(encoding="utf-8"))
-        return str(data["status"]), str(data.get("reason", ""))
+        return str(json.loads(report.read_text(encoding="utf-8"))["status"])
     except (OSError, ValueError, KeyError, TypeError):
-        return "no report", ""
+        return "no report"
 
 
 def sarif(args: list[str]) -> None:
@@ -448,8 +447,7 @@ def sarif(args: list[str]) -> None:
     if runs:
         shutil.copyfile(source, target)
         return
-    nothing = status_of(source.parent / "report.json")[0] == "SKIPPED"
-    if outcome == "success" and not nothing:
+    if outcome == "success":
         raise Refused(f"the scan is green and left no findings file: {shown(source.name)}")
     (target.parent / "incomplete").write_text("", encoding="utf-8")
     summary(f"{shown(source.name)}: no upload to code scanning: the scan was not complete")
@@ -490,11 +488,15 @@ def upload(args: list[str]) -> None:
 
 def verdict(args: list[str]) -> int:
     name, report, code = args[0], Path(args[1]), int(args[2])
-    status, reason = status_of(report)
-    # A project with neither chart nor manifests has nothing for Kubescape: that gate part is off.
+    status = status_of(report)
+    # A project with neither chart nor manifest has nothing for Kubescape: that gate part is off.
     if name == "kubescape" and status == "SKIPPED" and code == 3:
-        summary(f"kubescape: off: {shown(reason)}")
-        return 0
+        if json.loads(report.read_text(encoding="utf-8")).get("nothing") is True:
+            summary(
+                "kubescape: off: nothing to scan, no chart and no manifest; an empty run is "
+                "uploaded, which closes this category's old alerts"
+            )
+            return 0
     if name in REPORTED and status == "RED" and code in (0, 1):
         line = "findings, which are only reported; the artifact holds them"
         print(f"::warning title={shown(name)}::{line}")

@@ -15,6 +15,10 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   `security-events: write`, and a project with a chart and a backend needs the make target `ci-kind-dast`. Without a chart
   `dast` is off (`no-chart`).
 - Kubescape in the gate `advisory-scanners`; `scan-k8s.sh` scans each chart as it renders with its `ci/scan-iac.yaml`.
+  It is off only with neither a chart nor a manifest (also JSON, or with quoted or indented keys), and then uploads an
+  empty run that closes the old alerts.
+- `scan-k8s.sh` and `scan-iac.sh` name every template that no render has, or that the scanner does not read, and end
+  INCOMPLETE: also a chart below a library chart, and for Kubescape a chart whose name starts with a dot.
 - The findings of pip-audit, OSV-Scanner, Checkov and Kubescape go to code scanning, from complete scans only, under the
   categories of the template. Where code scanning is not enabled, the uploads (CodeQL's too) warn and pass. The workflow check also reads `.github/dependabot.yml` with zizmor and checks the nested
   actions after a red lint; the versions of Checkov and GuardDog are printed.

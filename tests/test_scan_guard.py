@@ -495,24 +495,26 @@ def test_only_the_findings_of_a_complete_scan_are_kept_for_code_scanning(
         assert "no upload" in done.summary
 
 
-def test_a_scan_with_nothing_to_check_leaves_no_upload_and_passes(repo, tmp_path):
+@pytest.mark.parametrize(
+    ("name", "report", "expected"),
+    [
+        ("kubescape", {"status": "SKIPPED", "nothing": True, "reason": "none"}, 0),
+        ("kubescape", {"status": "SKIPPED", "reason": "no resource"}, 3),
+        ("kubescape", {"status": "SKIPPED", "nothing": "true", "reason": "x"}, 3),
+        ("kubescape", {"status": "INCOMPLETE", "nothing": True}, 3),
+        ("osv-scanner", {"status": "SKIPPED", "nothing": True}, 3),
+    ],
+)
+def test_only_kubescape_with_neither_chart_nor_manifest_is_off(
+    repo, tmp_path, name, report, expected
+):
     repo.commit()
-    (tmp_path / "in.sarif").write_text(NO_RUNS)
-    (tmp_path / "report.json").write_text('{"status": "SKIPPED"}')
-    args = str(tmp_path / "in.sarif"), str(tmp_path / "keep/x.sarif"), "success"
-    done = guard(repo, repo.main(), "sarif", *args)
-    assert done.returncode == 0, done.said
-    assert (tmp_path / "keep/incomplete").exists()
-
-
-@pytest.mark.parametrize(("name", "expected"), [("kubescape", 0), ("osv-scanner", 3)])
-def test_only_kubescape_is_off_when_there_is_nothing_to_check(repo, tmp_path, name, expected):
-    repo.commit()
-    report = tmp_path / "report.json"
-    report.write_text('{"status": "SKIPPED", "reason": "no K8s/Helm manifests found"}')
-    done = guard(repo, repo.main(), "verdict", name, str(report), "3")
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    done = guard(repo, repo.main(), "verdict", name, str(path), "3")
     assert done.returncode == expected, done.said
-    assert ("no K8s/Helm manifests found" in done.summary) is (expected == 0)
+    assert ("nothing to scan" in done.summary) is (expected == 0)
+    assert ("closes" in done.summary) is (expected == 0)
 
 
 def test_kubescape_s_render_values_and_ignore_file_are_the_base_s(repo):
@@ -608,6 +610,9 @@ def test_without_code_scanning_the_upload_is_left_out_with_one_warning(repo, tmp
         (403, "<html>"),
         (404, '{"message": "Not Found"}'),
         (401, '{"message": "Bad credentials"}'),
+        # The words alone are not the answer: only with 403.
+        (401, json.dumps({"message": NOT_ENABLED[0]})),
+        (404, json.dumps({"message": NOT_ENABLED[2]})),
     ],
 )
 def test_any_other_answer_of_github_is_red(repo, tmp_path, code, body):

@@ -119,21 +119,33 @@ cfg '.exceptions.kubescape // [] | .[].id' | jq -Rn '[inputs | {name: "exception
 # Kubescape is a K8s/Helm scanner; a repo with no manifests has nothing for it to
 # read. Detect that up front (cheap: a find + a grep) and say SKIPPED. Excludes node_modules + .git.
 has_k8s=0
-# Each test reads a captured value, never a pipe: a reader that stops early could kill a still-
-# writing find with SIGPIPE under pipefail. The first find stops at its first hit (-print -quit);
-# the fallback greps the files in batches (-exec ... {} +) and its whole output is captured.
+# A manifest: a YAML or JSON file with the keys apiVersion and kind, however written (quoted, indented, in a flow or a
+# JSON object). A key written with escapes, or a NUL byte (UTF-16), could hide either: in doubt there is something.
+# Code scanning closes its alerts when there is nothing, so this must not miss a manifest.
+_files=(\( -type f -o -type l \) \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \)
+  -not -path '*/node_modules/*' -not -path '*/.git/*')
+_key() { printf '(^|[{,[:space:]-])["'\'']?%s["'\'']?[[:space:]]*:' "$1"; }
 if [[ -n "$(find "${REPO_ROOT}" \( -name 'Chart.yaml' -o -name 'kustomization.yaml' -o -name 'kustomization.yml' -o -name 'Kustomization' \) \
   -not -path '*/node_modules/*' -not -path '*/.git/*' -print -quit 2>/dev/null)" ]]; then
   has_k8s=1
-elif [[ -n "$(find "${REPO_ROOT}" -type f -not -path '*/node_modules/*' -not -path '*/.git/*' \
-  -exec grep -lE '^kind:' {} + 2>/dev/null)" ]]; then
+elif [[ -n "$(find "${REPO_ROOT}" "${_files[@]}" -exec grep -lE -e '^kind:' -e '\\[xuU][0-9a-fA-F]{2}[^":]*"[[:space:]]*:' {} + 2>/dev/null)" ]] ||
+  [[ -n "$(find "${REPO_ROOT}" "${_files[@]}" -exec grep -lP '\x00' {} + 2>/dev/null)" ]]; then
   has_k8s=1
+else
+  while IFS= read -r -d '' _f; do
+    if grep -qE "$(_key kind)" "${_f}" 2>/dev/null; then has_k8s=1; fi
+  done < <(find "${REPO_ROOT}" "${_files[@]}" -exec grep -lZE "$(_key apiVersion)" {} + 2>/dev/null)
 fi
 if [[ "${has_k8s}" -eq 0 ]]; then
   [[ "${DRY_RUN}" != "true" ]] || {
     warn "dry run: no manifests under ${REPO_ROOT}, nothing scanned"; exit 0
   }
   _skipped_scan "${OUT_DIR}" "Kubescape" "no K8s/Helm manifests found under ${REPO_ROOT}"
+  # Neither chart nor manifest, the one case that is no gap: marked for the caller, and a complete run without findings,
+  # whose upload closes the alerts of manifests that are gone.
+  jq '. + {nothing: true}' "${report}" >"${report}.tmp"
+  mv "${report}.tmp" "${report}"
+  echo '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"kubescape"}},"results":[]}]}' >"${merged_sarif}"
   scan_exit SKIPPED
 fi
 # Kubescape reads what a link leads to.
@@ -167,6 +179,8 @@ done
 jq -e '.settings.postureControlInputs | objects' "${artifacts}/inputs.json" >"${artifacts}/controls-inputs.json" ||
   die "the pinned kubescape-inputs has no control inputs"
 
+jq_clean='def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f]"; "") | gsub("::"; " ") | gsub("##\\["; " ");'
+
 # ---------- The charts -------------------------------------------------------
 # A chart is scanned as it renders (lib/chart.sh, as scan-iac.sh does), not by Kubescape's own Helm with the default
 # values. With charts, Kubescape reads a copy of the project in which each chart's Chart.yaml and templates/ are gone
@@ -199,35 +213,62 @@ if [[ "${#charts[@]}" -gt 0 && "${DRY_RUN}" != "true" ]]; then
   for _c in "${charts[@]}"; do
     rm -rf -- "${scan_root:?}/${_c}templates" "${scan_root:?}/${_c}Chart.yaml"
   done
+  declare -A CHART_COVERED=()
+  roots=()
+  failed=()
+  while IFS= read -r -d '' _c; do roots+=("${_c}"); done < <(chart::roots "${REPO_ROOT}" "${charts[@]}")
+  : >"${stage}/skips" # path and reason, each ended by a NUL
   _i=0
-  for _c in "${charts[@]}"; do
-    # A subchart is rendered with its parent; a library chart by those that use it.
-    _sub=0
-    for _o in "${charts[@]}"; do [[ "${_c}" != "${_o}charts/"* ]] || _sub=1; done
-    [[ "${_sub}" == 0 && "$(yq -r '.type // ""' "${REPO_ROOT}/${_c}Chart.yaml" 2>/dev/null || true)" != library ]] || continue
+  for _c in ${roots[@]+"${roots[@]}"}; do
     _i=$((_i + 1))
+    _out="${stage}/render/${_i}"
+    mkdir -p "${_out}"
     _why=""
     if ! command -v helm >/dev/null 2>&1; then
       _why="there is no helm to render it"
-    elif ! chart::render kubescape "${REPO_ROOT}" "${_c}" "${stage}/render/${_i}" "${stage}/home"; then
+    elif ! chart::render kubescape "${REPO_ROOT}" "${_c}" "${_out}" "${stage}/home"; then
       _why="it does not render, so it was not scanned"
     fi
     if [[ -n "${_why}" ]]; then
-      _c="${_c%/}"
-      warn "kubescape: $(clean_log <<<"${_c:-.}: ${_why}")"
-      chart_skips="$(jq -c --arg p "${_c:-.}" --arg r "${_why}" '. + [{path: ($p | gsub("[\u0000-\u001f]"; "") | gsub("::"; " ") | gsub("##\\["; " ")), reason: $r}]' <<<"${chart_skips}")"
+      failed+=("${_c}")
+      _p="${_c%/}"
+      printf '%s\0%s\0' "${_p:-.}" "${_why}" >>"${stage}/skips"
       continue
     fi
-    for _d in "${stage}/render/${_i}"/*/; do
-      [[ -d "${_d}" ]] || continue
-      # A rendered Chart.yaml would make Kubescape render again.
-      find "${_d}" -name Chart.yaml -delete
-      rendered="$(CDPATH='' cd -- "${_d}" && find . -type f -print0 |
-        jq -Rsc --arg at "${_c}" --argjson have "${rendered}" '$have + (split("\u0000")[:-1] | map($at + ltrimstr("./")))')"
-      mkdir -p "${scan_root}/${_c}"
-      cp -R -- "${_d}." "${scan_root}/${_c}"
-    done
+    chart::cover "${REPO_ROOT}" "${_c}" "${_out}" "${stage}/pack/${_i}" "${stage}/home"
+    # What Kubescape would not read, and a rendered Chart.yaml, which would make it render again, is named and does not
+    # go into the folder that it reads.
+    declare -A _not=()
+    while IFS= read -r -d '' _f; do _not["${_f}"]=1; done < <(
+      chart::unread "${_out}"
+      CDPATH='' cd -- "${_out}" && find . \( -name Chart.yaml -o -path '*/node_modules/*' \) -type f -print0 | sed -z 's|^\./||'
+    )
+    _took=()
+    while IFS= read -r -d '' _f; do
+      _f="${_f#./}" # the chart's name, then the path below the chart
+      if [[ -n "${_not["${_f}"]:-}" ]]; then
+        printf '%s\0%s\0' "${_c}${_f#*/}" "a rendered file that Kubescape does not read" >>"${stage}/skips"
+      else
+        _took+=("${_c}${_f#*/}")
+        mkdir -p "$(dirname "${scan_root}/${_c}${_f#*/}")"
+        cp -- "${_out}/${_f}" "${scan_root}/${_c}${_f#*/}"
+      fi
+    done < <(CDPATH='' cd -- "${_out}" && find . -type f -print0)
+    rendered="$(jq -nc --argjson have "${rendered}" '$have + $ARGS.positional' --args -- ${_took[@]+"${_took[@]}"})"
   done
+  # The templates that were taken out and that no render has (a chart that did not render is named already).
+  _left=()
+  for _c in "${charts[@]}"; do
+    _sub=0
+    for _o in ${failed[@]+"${failed[@]}"}; do [[ "${_c}" != "${_o}" && "${_c}" != "${_o}charts/"* ]] || _sub=1; done
+    ((_sub)) || _left+=("${_c}")
+  done
+  while IFS= read -r -d '' _f; do
+    printf '%s\0%s\0' "${_f}" "no render has this template, so it was not scanned" >>"${stage}/skips"
+  done < <(chart::missed "${REPO_ROOT}" ${_left[@]+"${_left[@]}"})
+  chart_skips="$(jq -Rsc "${jq_clean}"'split("\u0000")[:-1] | [range(0; length; 2) as $i | {path: (.[$i] | clean), reason: .[$i + 1]}]
+    | unique_by(.path)' "${stage}/skips")"
+  while IFS= read -r _p; do warn "kubescape: ${_p}"; done < <(jq -r '.[] | "\(.path): \(.reason)"' <<<"${chart_skips}")
   # A rendered file can be a kustomization too.
   if ! _why="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/kustomization_paths.py" "${scan_root}")"; then
     die "refused, a rendered chart holds a kustomization that leads out: $(clean_log <<<"${_why:-the kustomizations cannot be checked}")"
@@ -305,7 +346,6 @@ fi
 # report: control characters are removed, and the sequences GitHub Actions reads as a command are
 # replaced by a space (removing one could join its neighbours into a new one). A path
 # is shown relative to the scanned root, a reason cut to 120 characters.
-jq_clean='def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f]"; "") | gsub("::"; " ") | gsub("##\\["; " ");'
 # What the JSON report says: failed controls, excepted ones, and what the scan left out.
 if ! facts="$(jq -c --arg root "${scan_root%/}/" "${jq_clean}"'
   def ctl: .results[]?.controls[]?;
