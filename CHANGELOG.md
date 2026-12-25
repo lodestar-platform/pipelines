@@ -11,6 +11,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 - The evidence of an image: `scripts/evidence.py` writes the predicates for the vulnerability scan, the licences,
   DAST and the test summary, checked against `policy/predicates/` (`docs/evidence.md`). A required check that failed
   or did not finish leaves no file.
+- `scripts/verify-image.sh` checks an image's signature, provenance, SBOM and statements, and `scripts/ci-runs.sh`
+  waits for the CI results of a commit that the test summary reads (`docs/evidence.md`).
 - CodeQL, Scorecard and ZAP in the shared CI, the gates `sast`, `scorecard` and `dast`. In `production` a new high or
   critical CodeQL finding blocks, compared with the default branch, and Scorecard needs 6.0 in total and 10 in four
   checks. ZAP's findings are only reported. A scan that did not finish is red in every profile, and so is a changed file
