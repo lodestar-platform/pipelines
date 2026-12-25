@@ -42,6 +42,8 @@ def planned(context):
 def make_plan(context="main", **modes):
     """A real plan: the floor as planned, every other gate off but the ones named (`_` for `-`)."""
     plan = json.loads(planned(context))
+    if context == "main":
+        plan["release-caller"] = True
     for gate, cell in plan["gates"].items():
         if gate not in FLOOR[context] and cell["reason"] not in gate_planner.RUNS_ON.values():
             plan["gates"][gate] = {"mode": "off", "reason": "why"}
@@ -300,6 +302,7 @@ def test_a_floor_gate_that_runs_here_must_be_required(run, context, gate, mode, 
 @pytest.mark.parametrize("context", list(FLOOR))
 def test_the_planner_s_own_plan_passes_with_a_job_for_each_gate(run, context):
     plan = json.loads(planned(context))
+    plan["release-caller"] = True  # plan_run.py adds it
     jobs = {f"j-{g}": [g] for g in plan["gates"]}
     needs = {
         f"j-{g}": {"result": "skipped" if c["mode"] == "off" else "success"}
@@ -514,3 +517,31 @@ def test_with_the_static_frontend_alone_the_drift_check_still_runs(run):
     states = {"backend": "run", "frontend": "absent", "frontend-astro": "unchanged"}
     code, out, _ = of(run, states, frontend=SKIPPED)
     assert code == 1 and "api-compatibility" in out
+
+
+@pytest.mark.parametrize(("mode", "status"), [("required", 1), ("advisory", 0)])
+def test_without_a_caller_of_the_release_its_gates_have_no_job(run, mode, status):
+    plan = make_plan(sbom=mode)
+    plan["gates"]["signed-images"] = {"mode": "off", "reason": "no-images"}
+    plan["release-caller"] = False
+    jobs = {"a": ["secret-scan", "workflow-hardening"]}
+    code, out, err = run(plan, results(a="success"), jobs, floor=False)
+    assert code == status, out + err
+    line = f"gate sbom ({mode}): no workflow of the project calls reusable-build-sign-attest.yml"
+    assert line in out and "runs in" not in out
+
+
+@pytest.mark.parametrize("value", ["true", 1, None])
+def test_whether_the_project_releases_is_read_strictly(run, value):
+    plan = make_plan()
+    plan["release-caller"] = value
+    code, _, err = run(plan, results(a="success"), {"a": []})
+    assert code == 2 and "release-caller" in err
+
+
+def test_a_plan_that_does_not_say_has_no_caller(run):
+    plan = make_plan(sbom="required")
+    del plan["release-caller"]
+    jobs = {"a": ["secret-scan", "workflow-hardening"]}
+    code, out, _ = run(plan, results(a="success"), jobs, floor=False)
+    assert code == 1 and "no workflow of the project calls" in out

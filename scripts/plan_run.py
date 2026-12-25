@@ -15,8 +15,9 @@ Usage: plan_run.py, with
   OPENAPI_FILE     the committed OpenAPI file (default: parts.py)
 
 Writes `plan` (the JSON of gate_planner.py, with `parts`: each part of parts.py, and `site` for the
-docs site's folder, as run, unchanged, absent or removed; and `openapi_base`, the OpenAPI file's
-path as the base's callers passed it) and `changes` (`{"<name>": true|false}` for each name of
+docs site's folder, as run, unchanged, absent or removed; `openapi_base`, the OpenAPI file's
+path as the base's callers passed it; and `release-caller`, whether a workflow of the project
+calls reusable-build-sign-attest.yml) and `changes` (`{"<name>": true|false}` for each name of
 .github/changes.yml) to GITHUB_OUTPUT, and the plan to GITHUB_STEP_SUMMARY. A
 gate is switched off here only for what this job sees itself: the parts and alembic.ini. A project
 with a manifest outside its parts, or without a part that its project.yaml declares, is refused.
@@ -46,6 +47,10 @@ OVERRIDES = ".github/gate-overrides.yaml"
 FILTERS = ".github/changes.yml"
 WORKFLOWS = ".github/workflows"
 CALLER = re.compile(r"(^|/)\.github/workflows/reusable-ci\.yml(@|$)")
+# The release of the images is pipelines' own; GitHub reads the owner and the name in any case.
+RELEASER = re.compile(
+    r"(?i:lodestar-platform/pipelines)/\.github/workflows/reusable-build-sign-attest\.yml@.+"
+)
 DATABASE = "alembic.ini"
 # The events a run is planned for.
 EVENTS = ("pull_request", "push", "schedule", "workflow_dispatch")
@@ -195,6 +200,20 @@ def passed_to_ci(commit: str, setting: str, default: str, none: str | None = Non
         except (yaml.YAMLError, UnicodeError, AttributeError, KeyError, TypeError):
             continue
     return found or {default if none is None else none}
+
+
+def release_caller(commit: str) -> bool:
+    """Whether a job of a workflow of the commit calls the release of the images."""
+    for name in tracked(commit, WORKFLOWS):
+        if not re.fullmatch(rf"{re.escape(WORKFLOWS)}/[^/]+\.ya?ml", name):
+            continue
+        try:
+            jobs = yaml.safe_load(command("git", "cat-file", "blob", f"{commit}:{name}"))["jobs"]
+            if any(RELEASER.fullmatch(str(job.get("uses", ""))) for job in jobs.values()):
+                return True
+        except (yaml.YAMLError, UnicodeError, AttributeError, KeyError, TypeError):
+            continue
+    return False
 
 
 def openapi_of(bases: list[str]) -> tuple[str, str]:
@@ -514,6 +533,7 @@ def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
     if len(bases) > 1:
         plan = both(plan, planned(folder, bases[1], off))
     plan["parts"], plan["openapi_base"] = states, openapi[1]
+    plan["release-caller"] = release_caller("HEAD")
     # The runner reads "##[" anywhere in a log line; escaped, the JSON means the same.
     return json.dumps(plan, sort_keys=True).replace("#[", "#\\u005b"), changes
 
