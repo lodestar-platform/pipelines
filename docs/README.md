@@ -59,7 +59,7 @@ starts. The required check is `ci / CI OK`. `edited` covers a new title and a ne
 | `reusable-frontend-astro.yml` | `lint`, `unit-tests`, `accessibility` (all browser tests and axe), `lighthouse` | the same files in its folder, the scripts `lint`, `format-check`, `typecheck`, `test:unit`, `build`, `test:e2e`; a Dockerfile whose server takes `PORT` and answers `/healthz` |
 | `reusable-docs-site.yml` | `docs` | `mise.toml`, `scripts/tools.sh` with `lychee`, the make targets `docs-links` and `docs-shell-lint`; with a docs site also its scripts `test`, `build`, `test:a11y` and the make target `ci-docs-guards`. It uploads nothing to Pages |
 | `reusable-pr-title.yml` | `pr-title` | nothing |
-| `reusable-chart.yml` | `chart` | the chart (`charts/app`) with `ci/identity.yaml`, `ci/crds/sources.tsv`, a `values.<env>.yaml` and `tests/rules`; `.github/ct.yaml`; the make target `ci-chart-tests` |
+| `reusable-chart.yml` | `chart` | the chart (`charts/app`) with `ci/identity.yaml`, `ci/crds/sources.tsv`, a `values.<env>.yaml` and `tests/rules`; `.github/ct.yaml` with `lint-conf` and `chart-yaml-schema`; the make target `ci-chart-tests` |
 | `reusable-container-hardening.yml` | `container-hardening` | `.github/container-images.yml` when it has Dockerfiles; its `.hadolint.yaml` if any |
 | `reusable-shell-policy-tests.yml` | `shell-policy-tests` | what its tests need: `scripts/tools.sh` for the names of `bats-tools`; with policies, a `kyverno-test.yaml` below them |
 | `reusable-kind.yml` | `kind` | `kind_suites` in `project.yaml`, the make target `ci-kind-deploy` and the listed ones; `mise.toml`, `scripts/tools.sh`; a chart |

@@ -680,11 +680,11 @@ def test_the_chart_gate_runs_today_s_checks_in_today_s_order():
         'scripts/tools.sh" k8s-openapi',
         "scripts/ci/release-name.sh",
         'scripts/config_guard.py" ct',
+        "ct lint --config .github/ct.yaml --charts",  # it also fetches the chart's dependencies
         "scripts/ci/chart-values.sh",
         'scripts/ci/kube_schemas.py" crds fetch',
         'scripts/ci/kube_schemas.py" crds check',
         "scripts/ci/rules-test.sh",
-        "ct lint --config .github/ct.yaml --charts",
         "scripts/ci/kubeconform.sh",
         "make ci-chart-tests",
     ]
@@ -807,6 +807,19 @@ AFTER_PROJECT_CODE = {
     ("check-shell", "The project's bats files"),  # the project's own tests
 }
 
+# The same for whole jobs: the shared actions that come after project code, also in docs/gates.md.
+BROWSER = {"download-chromium", "install-playwright-deps"}
+LATE_IN_A_JOB = {
+    ("reusable-backend.yml", "migration-lint"): {"lint-migrations"},
+    ("reusable-docs-site.yml", "build"): BROWSER,
+    ("reusable-frontend-astro.yml", "e2e"): BROWSER,
+    ("reusable-frontend-astro.yml", "lighthouse"): {*BROWSER, "check-lighthouse-budgets"},
+    ("reusable-frontend.yml", "a11y"): BROWSER,
+    ("reusable-frontend.yml", "guards"): {"setup-node"},
+    ("reusable-frontend.yml", "lighthouse"): {*BROWSER, "check-lighthouse-budgets"},
+    ("reusable-frontend.yml", "openapi-drift"): {"setup-node"},
+}
+
 
 def runs_project_code(step: dict) -> bool:
     uses = step.get("uses", "")
@@ -828,6 +841,31 @@ def test_no_shared_script_follows_project_code(name):
         if ran and shared_check(step):
             assert (name, step.get("name")) in AFTER_PROJECT_CODE, step.get("name")
         ran = ran or runs_project_code(step)
+
+
+JOBS = [
+    (path.name, job)
+    for path in sorted(WORKFLOWS.glob("reusable-*.yml"))
+    for job, body in load(path.name)["jobs"].items()
+    if "steps" in body
+]
+
+
+def judges(step: dict) -> bool:
+    uses = step.get("uses", "")
+    if uses.startswith("$/.github/actions/"):
+        return any(judges(s) for s in action(uses.rsplit("/", 1)[1]))
+    return shared_check(step)
+
+
+@pytest.mark.parametrize(("workflow", "job"), JOBS)
+def test_no_shared_check_follows_project_code_in_a_job(workflow, job):
+    ran, late = False, set()
+    for step in load(workflow)["jobs"][job]["steps"]:
+        if ran and judges(step):
+            late.add(step.get("uses", step.get("name", "")).rsplit("/", 1)[-1])
+        ran = ran or runs_project_code(step)
+    assert late == LATE_IN_A_JOB.get((workflow, job), set())
 
 
 def test_the_rule_about_project_code_sees_it():
