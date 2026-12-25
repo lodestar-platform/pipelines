@@ -192,7 +192,8 @@ The table of which gate belongs to which part is `scripts/parts.py`.
 | `docs` | the docs site's folder is there | `docs` |
 
 - `absent`: neither the pull request nor its base has it. A folder that the pull request removes still counts, so its
-  jobs run and fail until the removal is merged with an override or by someone who may bypass the check.
+  jobs run and fail: an override does not help, because the folder is not there. Someone who may bypass the required
+  check merges the removal; from then on the part is `absent`.
 - `unchanged`: only on a pull request to the default branch, when the base's filter file answers false for the part's
   name (`frontend_astro` for `frontend-astro`). Everything else is `run`.
 - A gate is switched off only when every part that holds it is unchanged or absent: `paths-unchanged` if one is
