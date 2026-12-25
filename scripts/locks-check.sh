@@ -16,7 +16,7 @@ ON_PYTHON3=pyyaml.txt
   echo "usage: locks-check.sh" >&2
   exit 2
 }
-for tool in uv python3 awk mktemp; do
+for tool in uv python3 awk grep mktemp; do
   command -v "${tool}" >/dev/null || {
     echo "locks-check: ${tool} is missing" >&2
     exit 127
@@ -38,6 +38,12 @@ work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 status=0 count=0
 for lock in "${locks[@]}"; do
+  # Without a pinned row uv resolves nothing and succeeds.
+  grep -Eq '^[A-Za-z0-9][^#]*==' "${lock}" || {
+    echo "locks-check: ${lock##*/} has no '==' row" >&2
+    status=1
+    continue
+  }
   versions=("${pinned}")
   if [[ "${lock##*/}" == "${ON_PYTHON3}" ]]; then
     versions+=("$(python3 -I -c 'import sys; print("%d.%d" % sys.version_info[:2])')")

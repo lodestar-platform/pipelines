@@ -80,6 +80,14 @@ def test_a_lock_that_cannot_be_resolved_fails_after_the_others_were_tried(tree):
     assert len(installs(calls)) == 2
 
 
+@pytest.mark.parametrize("text", ["", "# x==1\n", "-r other.txt\n", "x>=1\n"])
+def test_a_lock_without_a_pinned_row_fails(tree, text):
+    (tree / "tools/requirements/empty.txt").write_text(text)
+    done, calls = run(tree, "one", code=1)
+    assert "empty.txt" in done.stderr and "==" in done.stderr
+    assert len(installs(calls)) == 1
+
+
 def test_no_lock_at_all_is_a_failure(tree):
     done, calls = run(tree, code=1)
     assert "no lock" in done.stderr and calls == []
