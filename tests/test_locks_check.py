@@ -121,3 +121,64 @@ def test_the_pins_job_resolves_the_locks(workflow):
     (step,) = [s for s in job["steps"] if "locks-check.sh" in s.get("run", "")]
     assert step["run"].split("\n")[:2] == ["scripts/tools.sh only uv", "scripts/locks-check.sh"]
     assert "if" not in step
+
+
+def test_project_root_names_whose_locks_are_resolved(tree, tmp_path):
+    project = tmp_path / "project"
+    (project / "tools/requirements").mkdir(parents=True)
+    (project / "tools/requirements/theirs.txt").write_text("x==1\n")
+    (tree / "tools/requirements/ours.txt").write_text("x==1\n")
+    env = {"PATH": "/usr/bin:/bin", "PROJECT_ROOT": str(project), "HOME": str(tmp_path)}
+    argv = ["bash", str(tree / "scripts/locks-check.sh")]
+    done = subprocess.run(argv, env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    calls = (tree / "log").read_text().splitlines()
+    assert [c.rsplit("/", 1)[1] for c in installs(calls)] == ["theirs.txt"]
+    # Without a python row of the project, ours; and no uv configuration of the project is read.
+    assert versions_of(calls) == ["3.13"]
+    assert all("--no-config" in call for call in calls)
+    (project / "tools/pins.tsv").write_text("python\t3.98\n")
+    (tree / "log").unlink()
+    subprocess.run(argv, env=env, check=True, capture_output=True)
+    assert versions_of((tree / "log").read_text().splitlines()) == ["3.98"]
+
+
+@pytest.mark.parametrize("value", ["/tmp/x/python3", "./python3", "3", "pypy@3.13", "3.13;id"])
+def test_a_python_row_that_is_no_version_never_reaches_uv(tree, value):
+    project = tree / "project"
+    (project / "tools/requirements").mkdir(parents=True)
+    (project / "tools/requirements/theirs.txt").write_text("x==1\n")
+    (project / "tools/pins.tsv").write_text(f"python\t{value}\n")
+    env = {"PATH": "/usr/bin:/bin", "PROJECT_ROOT": str(project), "HOME": str(tree)}
+    argv = ["bash", str(tree / "scripts/locks-check.sh")]
+    done = subprocess.run(argv, env=env, capture_output=True, text=True)
+    assert done.returncode == 1 and "python" in done.stderr, done.stdout
+    assert not (tree / "log").exists()
+
+
+def test_uv_does_not_run_in_the_project(tree):
+    uv = tree / ".tools/bin/uv"
+    uv.write_text(f'#!/bin/sh\npwd >>"{tree}/cwd"\n')
+    (tree / "tools/requirements/one.txt").write_text("x==1\n")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tree)}
+    argv = ["bash", str(tree / "scripts/locks-check.sh")]
+    subprocess.run(argv, env=env, check=True, capture_output=True, cwd=tree / "tools")
+    assert all(
+        line.startswith("/") and line != str(tree / "tools")
+        for line in (tree / "cwd").read_text().splitlines()
+    )
+
+
+def test_no_uv_or_pip_variable_of_the_caller_reaches_uv(tree):
+    uv = tree / ".tools/bin/uv"
+    uv.write_text(f'#!/bin/sh\nenv >>"{tree}/env"\n')
+    (tree / "tools/requirements/one.txt").write_text("x==1\n")
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tree),
+        "UV_INDEX_URL": "planted",
+        "PIP_X": "planted",
+    }
+    argv = ["bash", str(tree / "scripts/locks-check.sh")]
+    subprocess.run(argv, env=env, check=True, capture_output=True)
+    assert "planted" not in (tree / "env").read_text()

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the pinned toolchain into ./.tools (never system-wide, never through a piped installer).
 #
-# Usage: scripts/tools.sh [--dry-run] install|checkov|guarddog|kubescape
+# Usage: scripts/tools.sh [--dry-run] install|checkov|guarddog|pip-audit|kubescape
 #        scripts/tools.sh [--dry-run] k8s-openapi
 #        scripts/tools.sh [--dry-run] only TOOL...  (mise and these of mise.toml, by the first name in MISE_TOOLS)
 #        scripts/tools.sh mise ARG...   (the pinned mise, with the settings below; pins-refresh.sh runs `mise lock`)
@@ -12,7 +12,7 @@
 #    then linked into .tools/bin.
 # 3. Python (tools/pins.tsv) through uv, and a venv with tools/requirements/dev.txt, installed with --require-hashes.
 # 4. The data file of tools/pins.tsv (k8s-openapi), checked against its sha256, into .tools/opt.
-# checkov, guarddog: that scanner, after install: a venv of its own from tools/requirements/<name>.txt (--require-hashes),
+# checkov, guarddog, pip-audit: that scanner, after install: a venv of its own from tools/requirements/<name>.txt (--require-hashes),
 #    linked into .tools/bin.
 # k8s-openapi: the data file alone, for a job that installs single tools with `only`.
 # kubescape: the framework files that scan-k8s.sh uses (tools/pins.tsv), checked against their sha256, into .tools/opt.
@@ -65,7 +65,7 @@ if [[ "${1:-}" == --dry-run ]]; then
   shift
 fi
 case "$#:${1:-}" in
-  1:install | 1:checkov | 1:guarddog | 1:kubescape | 1:k8s-openapi | *:mise) ;;
+  1:install | 1:checkov | 1:guarddog | 1:pip-audit | 1:kubescape | 1:k8s-openapi | *:mise) ;;
   [2-9]:only | [1-9][0-9]:only)
     rows=()
     for name in "${@:2}"; do
@@ -84,7 +84,7 @@ case "$#:${1:-}" in
     MISE_TOOLS=("${rows[@]}")
     ;;
   *)
-    echo "usage: tools.sh [--dry-run] install|checkov|guarddog|kubescape|k8s-openapi|only TOOL..." >&2
+    echo "usage: tools.sh [--dry-run] install|checkov|guarddog|pip-audit|kubescape|k8s-openapi|only TOOL..." >&2
     exit 2
     ;;
 esac
@@ -104,8 +104,9 @@ export MISE_GLOBAL_CONFIG_FILE="${TOOLS_DIR}/mise/no-global.toml" MISE_SYSTEM_CO
 MISE_CEILING_PATHS="$(dirname "${REPO_ROOT}")"
 export MISE_CEILING_PATHS MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml
 export MISE_TRUSTED_CONFIG_PATHS="${REPO_ROOT}" MISE_GITHUB_GH_CLI_TOKENS=false
+# No UV_ or PIP_ variable of the caller gets through either; every uv call also gets --no-config and runs here.
+for v in $(compgen -e | grep -E '^(UV|PIP)_' || true); do unset "${v}"; done
 export UV_CACHE_DIR="${TOOLS_DIR}/uv/cache" UV_PYTHON_INSTALL_DIR="${TOOLS_DIR}/uv/python"
-unset UV_PYTHON UV_PYTHON_PREFERENCE UV_PYTHON_DOWNLOADS
 unset GITHUB_TOKEN GITHUB_API_TOKEN GH_TOKEN MISE_GITHUB_TOKEN MISE_GITHUB_ENTERPRISE_TOKEN
 
 pin() { # name platform column
@@ -153,6 +154,7 @@ install_mise() {
 }
 
 mise_run() { (cd "${REPO_ROOT}" && "${TOOLS_DIR}/bin/mise" "$@"); }
+uv_run() { (cd "${REPO_ROOT}" && "${TOOLS_DIR}/bin/uv" "$@" --no-config); }
 
 install_tools() {
   local row key exes exe bp found dir keys=() dirs=()
@@ -203,10 +205,10 @@ install_python() { # VENV REQUIREMENTS
   if [[ "${dry_run}" == true ]]; then
     return
   fi
-  "${TOOLS_DIR}/bin/uv" python install --no-bin "${version}"
+  uv_run python install --no-bin "${version}"
   rm -rf "${venv}"
-  "${TOOLS_DIR}/bin/uv" venv --quiet --managed-python --python "${version}" "${venv}"
-  "${TOOLS_DIR}/bin/uv" pip install --quiet --python "${venv}/bin/python" --require-hashes --no-deps \
+  uv_run venv --quiet --managed-python --python "${version}" "${venv}"
+  uv_run pip install --quiet --python "${venv}/bin/python" --require-hashes --no-deps \
     -r "${REPO_ROOT}/$2"
 }
 

@@ -626,3 +626,70 @@ def test_d_the_input_of_a_gate_must_be_declared_for_every_event(tmp_path):
     text = step(advisory_by("required-lint"), named("required-lint"))
     text = text.replace("  workflow_call:\n", "  push:\n  workflow_call:\n")
     refused(one(tmp_path, text), "d")
+
+
+# --project: a project's own workflows, where `./` is local and other repositories are called
+PROJECT_WORKFLOW = f"""\
+name: P
+on: push
+permissions: {{}}
+jobs:
+  shared:
+    permissions:
+      contents: read
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-ci.yml@{SHA} # v1.0.0
+  own:
+    uses: ./.github/workflows/other.yml
+  one:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {{}}
+    continue-on-error: true
+    steps:
+      - uses: ./tools/act
+      - uses: {PINNED}
+"""
+
+
+def project(root: Path, text: str) -> subprocess.CompletedProcess[str]:
+    (root / "tools/act").mkdir(parents=True, exist_ok=True)
+    (root / "tools/act/action.yml").write_text("runs: {using: composite, steps: []}\n")
+    for name, body in (("t.yml", text), ("other.yml", OTHER)):
+        path = root / ".github/workflows" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+    argv = [sys.executable, str(SCRIPT), "--root", str(root), "--project"]
+    return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+
+def test_a_project_s_workflow_passes(tmp_path):
+    passed(project(tmp_path, PROJECT_WORKFLOW))
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "rule"),
+    [
+        (f"@{SHA} # v1.0.0", "@v1", "b"),
+        ("./tools/act", "./tools/none", "a"),
+        ("./tools/act", "./tools/../tools/act", "a"),
+        (PINNED, "actions/checkout@v7", "a"),
+        ("    permissions: {}\n    continue", "    continue", "e"),
+        ("permissions: {}\njobs", "jobs", "e"),
+        ("      - uses: ./tools/act", "      - run: echo ${{ github.head_ref }}", "f"),
+    ],
+)
+def test_a_project_s_workflow_is_still_held_to_the_rules(tmp_path, old, new, rule):
+    assert old in PROJECT_WORKFLOW
+    refused(project(tmp_path, PROJECT_WORKFLOW.replace(old, new, 1)), rule)
+
+
+def test_an_action_anywhere_is_checked_when_it_is_listed(tmp_path):
+    action = tmp_path / "tools/act/action.yml"
+    action.parent.mkdir(parents=True)
+    action.write_text("runs:\n  using: composite\n  steps: [{uses: a/b@v1}]\n")
+    listing = tmp_path / "list"
+    listing.write_text("tools/act/action.yml\0")
+    argv = [sys.executable, str(SCRIPT), "--root", str(tmp_path), "--project"]
+    argv += ["--files", str(listing)]
+    done = subprocess.run(argv, capture_output=True, text=True)
+    assert done.returncode == 1 and "tools/act/action.yml:3: rule a:" in done.stdout, done.stdout

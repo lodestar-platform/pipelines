@@ -341,9 +341,11 @@ fi
 # Earlier output goes first: a directory from an older invocation (a single
 # --output-file-path made checkov.json a directory) would break the file below, and a
 # stale report must not outlive a run that dies early.
-for _f in iac.sarif.json iac-charts.sarif.json checkov.json checkov-charts.json report.json; do
+for _f in iac.sarif.json iac-charts.sarif.json checkov.json checkov-charts.json report.json charts; do
   rm -rf "${out_abs:?}/${_f:?}"
 done
+# The charts in the order of their render folders, so that a rendered file's record can be told apart.
+for _d in ${charts[@]+"${charts[@]}"}; do printf '%s\0' "${_d}"; done >"${out_abs}/charts"
 # ---------- What Checkov drops without a word --------------------------------
 # $tmp/unscanned holds what was not scanned, as path and reason, each ended by a NUL. Checkov
 # leaves out a manifest it cannot read (a parse error, a `{{`, a custom tag) and says nothing: a

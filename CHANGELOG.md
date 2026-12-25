@@ -8,6 +8,11 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- The security scans that only read code in the shared CI: `reusable-security.yml` with `secret-scan`,
+  `workflow-hardening`, `dependency-review`, `pins`, `iac-scan` and `advisory-scanners`. A pull request cannot silence
+  its own scan: exceptions are read from the default branch, and a skip that Checkov does not make on the base is refused
+  (`docs/gates.md`). Without infrastructure code `iac-scan` is off (`no-iac`). A
+  project needs `.github/allowed-actions.txt`.
 - The kind and live-suite gates in the shared CI: `reusable-kind.yml` and `reusable-live-suite.yml`. A project lists
   its jobs in `project.yaml` (`kind_suites`, `live_suites`), has a make target `ci-kind-deploy` and may name `kind` and
   `live` in `.github/changes.yml`. A missing or empty list, or a target with nothing to do, fails.
@@ -63,3 +68,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 - `scripts/pins-refresh.sh`: a project's pinned checksums against the vendors. This repository checks its own pins with
   it, in CI and weekly. A url must be exactly the vendor's address for its version, and every entry and platform of
   `mise.lock` is checked.
+
+### Fixed
+
+- `nested-actions-check.sh` reads `$/PATH` in another repository's workflow or action as that repository at the
+  same commit; it refused it.

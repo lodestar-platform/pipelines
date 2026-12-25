@@ -506,7 +506,7 @@ def test_the_check_runs_the_lock_check_and_fails_closed(
 
 def test_the_regeneration_command_is_the_documented_one_with_a_cutoff() -> None:
     documented = (
-        "uv pip compile --generate-hashes --no-header --python-version 3.13"
+        "uv pip compile --no-config --generate-hashes --no-header --python-version 3.13"
         " --python-platform x86_64-unknown-linux-gnu"
     )
     cmd = pr.compile_command(Path("lock.txt"), Path("c.txt"), NOW)

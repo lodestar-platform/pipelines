@@ -174,6 +174,7 @@ reasons for each gate (`not_applicable`); any other pair is refused. `paths-unch
 | `no-chart` | `chart`, `kind` |
 | `no-images` | `signed-images`, `container-hardening`, `live-suite`, `sbom`, `vulnerability`, `licences`, `dast` |
 | `no-docs` | `docs` |
+| `no-iac` | `iac-scan` |
 | `paths-unchanged` | `lint`, `unit-tests`, `container-hardening`, `shell-policy-tests`, `migration-lint`, `api-compatibility`, `accessibility`, `lighthouse`, `integration-tests`, `chart`, `kind`, `live-suite`, `iac-scan`, `dast`, `docs` |
 
 `gate_planner.py summary` turns the plan on stdin into Markdown for the run's summary. Text from the project is
@@ -220,7 +221,11 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
   nowhere. A part moved to another place is therefore found, not taken for removed, unless a listed folder holds it.
 - A gate is switched off only when every part that holds it is unchanged, absent or removed: `paths-unchanged` if one
   is unchanged, else `no-frontend`, `no-backend`, `no-docs`, `no-chart` or `no-images` where the policy allows it. `shell-policy-tests`
-  is never switched off by a part: its call always runs. Without a backend,
+  is never switched off by a part: its call always runs, as does the call of the security scans. `iac-scan` is `no-iac`
+  when the checkout has nothing Checkov reads here: no chart, `.tf`, `.tofu` or `.template` file, no
+  Kubernetes manifest and no CloudFormation template. Dockerfiles and compose files do not count (`container-hardening`
+  checks Dockerfiles). Only the checkout decides; when the base had such a file, the summary says so in bold and the
+  pull request shows a warning. A `.yaml`, `.yml` or `.json` file with a NUL byte counts, and in doubt the scan runs. Without a backend,
   `api-compatibility` is `no-backend` and `migration-lint` is `no-database`. `lint` and `unit-tests` have no such reason:
   in a project without any part they stay required and fail.
 - A call of `reusable-ci.yml` runs when a part of one of its gates is `run` (the shell call: always). The frontend's call also runs for a change
@@ -307,6 +312,70 @@ and applies no `.editorconfig` ignore rule to the files it is given; `kubeconfor
 configuration file. `kyverno test` fails when the policy tests hold no result at all. Comments that switch a rule off
 inside a checked file (`# shellcheck disable=...`, `# hadolint ignore=...`, `# yamllint disable...`) stay allowed: a
 reader of the change sees them.
+
+## The security scans
+
+`reusable-security.yml` runs whatever changed, one job for each scanner, each with `contents: read`, the whole history
+and no code of the project. A gate's verdict is its scanner's own result; SARIF uploads are not here yet.
+
+| Gate | What runs | Green means |
+|---|---|---|
+| `secret-scan` | gitleaks (`scripts/secret_scan.py`): base..head of a pull request, every commit of the checkout else | gitleaks counted exactly the commits that change a line of a file that stays, and found nothing |
+| `workflow-hardening` | `check_workflows.py --project`, the hardening lint without `osv-coverage`, actionlint (workflows), zizmor with its online audits (workflows and actions), `nested-actions-check.sh` | no finding; a missing file list, token or `.github/allowed-actions.txt` fails |
+| `dependency-review` | the dependency review action, pull requests only: from `high`, licences of `grant.yaml` | the action passed; where GitHub refuses it (no dependency graph, no paid feature on a private repository) the gate fails |
+| `pins` | `pins-refresh.sh --check` (changed rows towards the default branch, else all) and `locks-check.sh` over the project's `tools/requirements` | every vendor answered and agreed |
+| `iac-scan` | Checkov (`scan-iac.sh`) over the files and rendered charts, the bootstrap chart among them; on a pull request over the base too | report `GREEN` and exit 0, and no skipped check that the base does not have |
+| `advisory-scanners` | pip-audit (from every tracked `uv.lock`), OSV-Scanner, GuardDog | each audited everything; exit 1, 2, 3 and 127 all fail the job |
+
+No variable switches a scan off: `CODE_SECURITY` of today's workflows is not read. The dependency graph is free on
+public repositories; a private one needs the paid feature, or the floor gate fails.
+
+A scan reads from the **base** what a pull request could use against it: from the base commit towards the default
+branch, else from the default branch. On other events the checkout is the base. An input the pull request removes (a
+pin file, a lockfile, a chart) is named in the summary with a warning.
+
+| What could silence a scan | What happens to it |
+|---|---|
+| `.gitleaks.toml` | not read: the scan reads commits through a bare repository, with this repository's configuration |
+| `.gitleaksignore` | the base's, and only fingerprints of one commit (`commit:file:rule:line`); others are dropped and named |
+| `gitleaks:allow` comments | not honoured |
+| `.gitattributes` (`-diff`, `binary`) | not read; binary files are scanned as text |
+| `.github/zizmor.yml`, `zizmor.yml` | the base's; a change is named |
+| `# zizmor: ignore` comments | a new one is refused; those of the base stay and hold |
+| `.github/actionlint.yaml` | not read, and named (self-hosted labels are therefore unknown) |
+| `# shellcheck disable` in a `run:` block | allowed: a reader of the change sees it (actionlint runs shellcheck with `--norc`) |
+| `.checkov.yaml`, `.checkov.yml` at the top | refused |
+| `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused; a plain new comment is refused before the scan |
+| `<chart>/ci/scan-iac.yaml` (the render's values) | the base's |
+| `infra/security/config.yaml` (exceptions of Checkov and OSV) | the base's, printed |
+| `infra/security/grant.yaml`, `.github/dependency-review-exceptions.txt` | the base's, printed |
+| `osv-scanner.toml` | refused |
+| pip and uv configuration (`pip.conf`, `uv.toml`, `UV_*`, `PIP_*`) | not used: every uv call of ours has `--no-config`, `tools.sh` and `locks-check.sh` run uv outside the project and drop the variables; pip-audit reads uv's export alone |
+| environment markers in `uv.lock` | taken off before pip-audit: every `name==version` of the export must be in a report |
+| a `python` row in `tools/pins.tsv` that is a path | refused: `3.N` or `3.N.N` only |
+| a local action outside `.github/actions` | found through its `uses:`, and checked by every rule |
+| `mise.toml` settings that send downloads elsewhere | refused by `pins_refresh.py` |
+
+To accept a finding of the pull request itself, merge the fingerprint, comment or exception to the default branch
+first.
+
+What these scans do not see:
+
+- `secret-scan` is not a proof that no secret was committed. gitleaks reads the added lines of each commit's diff, not
+  the whole files: a secret of several lines of which a commit changes only some is not seen as one. Its own path
+  allow-list (`node_modules`, `vendor`, lock files, images and the like) holds; commit messages, archives and what a
+  submodule holds are not read. The count of commits is compared; gitleaks does not say which it read.
+- A skip that the base has holds for whatever now has the same file, check and resource name. A file or resource with
+  such a skip cannot be renamed in a pull request: rename it on the default branch.
+- pip-audit audits the lock. A `requirements*.txt` beside it must hold rows of its export only, and each direct
+  dependency of a manifest must be in it by name; a version range that the lock no longer meets is not seen.
+- A workspace member named with `**` is not recognised: its manifest fails as one without a lock.
+- `.github/allowed-actions.txt` is the pull request's own: it mirrors the repository's setting, which GitHub enforces.
+- The dependency review blocks in the `runtime` scope only, the action's default, as today (decided).
+- Kubescape stays with the template for now.
+
+`sbom`, `vulnerability`, `licences` and `signed-images` come with the build on the default branch. `sast`,
+`scorecard` and `dast` have no job yet.
 
 ## Modes inside a called workflow
 

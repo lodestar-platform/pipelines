@@ -18,3 +18,5 @@ kubescape-inputs	v2.0.39	any	https://github.com/kubescape/regolibrary/releases/d
 # What `ct lint` of the chart gate calls (uv: rows have a hashed lock in tools/requirements/).
 yamale	6.1.0	any	uv:yamale	-
 yamllint	1.38.0	any	uv:yamllint	-
+# The audit of the advisory scanners (scripts/pip_audit.py).
+pip-audit	2.10.1	any	uv:pip-audit	-

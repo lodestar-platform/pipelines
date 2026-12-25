@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Check this repository's workflows and composite actions.
 
-Usage: check_workflows.py [--root DIR]
+Usage: check_workflows.py [--root DIR] [--project] [--files LIST]
+--project checks another repository's workflows: rules a and b take `./` for what lies in it, b also
+another repository's workflow at a full commit with its version comment; rules c and d, which are
+about this repository, are off.
 
 Rules (docs/README.md says them in plain words):
   a  a step's `uses:` is a full commit with a `# vX.Y.Z` comment, or `$/.github/actions/<name>`
@@ -136,8 +139,9 @@ def mappings(node: yaml.Node, seen: set[int]):
 
 
 class File:
-    def __init__(self, root: Path, path: Path) -> None:
+    def __init__(self, root: Path, path: Path, project: bool = False) -> None:
         self.root = root
+        self.project = project
         self.name = path.relative_to(root).as_posix()
         self.is_workflow = self.name.startswith(".github/workflows/")
         self.problems: list[tuple[int, str, str]] = []
@@ -153,7 +157,7 @@ class File:
 
     def check(self) -> list[tuple[int, str, str]]:
         top = pairs(self.top)
-        declared = self.check_inputs(top)
+        declared = set() if self.project else self.check_inputs(top)
         if self.is_workflow:
             jobs = pairs(top.get("jobs"))
             if not jobs:
@@ -171,7 +175,8 @@ class File:
             steps = items(pairs(top.get("runs")).get("steps"))
         for step in steps:
             self.check_step(pairs(step), declared)
-        self.check_own_repository()
+        if not self.project:
+            self.check_own_repository()
         return sorted(self.problems)
 
     def check_inputs(self, top: dict[str, yaml.Node]) -> set[str]:
@@ -222,11 +227,15 @@ class File:
     def check_job(
         self, name: str, node: yaml.Node, job: dict[str, yaml.Node], declared: set[str]
     ) -> None:
-        self.check_continue(job, declared)
+        if not self.project:
+            self.check_continue(job, declared)
         uses = job.get("uses")
         if uses is not None:
             target = text_of(uses)
-            if not LOCAL_WORKFLOW.fullmatch(target):
+            if self.project and "/.github/workflows/" in target and not target.startswith("./"):
+                if not self.pinned(uses):
+                    self.add(uses, "b", f"job `{name}`: pin `{target}` to a commit, `# vX.Y.Z`")
+            elif not LOCAL_WORKFLOW.fullmatch(target):
                 self.add(uses, "b", f"job `{name}` may only call `./.github/workflows/<file>`")
             elif not (self.root / target).is_file():
                 self.add(uses, "b", f"job `{name}` calls a file that is not here: {target}")
@@ -237,7 +246,8 @@ class File:
             self.add(node, "e", f"job `{name}` needs `timeout-minutes`")
 
     def check_step(self, step: dict[str, yaml.Node], declared: set[str]) -> None:
-        self.check_continue(step, declared)
+        if not self.project:
+            self.check_continue(step, declared)
         uses = step.get("uses")
         if uses is not None:
             self.check_pin(uses)
@@ -253,12 +263,26 @@ class File:
                 message = f"`{target}` is not an action under `.github/actions` of this repository"
                 self.add(uses, "a", message)
             return
+        if self.project and target.startswith("./"):
+            if not self.is_action_in_project(target):
+                self.add(uses, "a", f"`{target}` is no action of this project")
+            return
         if PINNED_IMAGE.fullmatch(target):
             return
-        rest = self.source[uses.end_mark.index :].split("\n", 1)[0]
-        if not (PINNED_USES.fullmatch(target) and VERSION_COMMENT.match(rest)):
+        if not self.pinned(uses):
             message = f"pin `{target}` to a full commit with a `# vX.Y.Z` comment, or use `$/`"
             self.add(uses, "a", message)
+
+    def pinned(self, uses: yaml.Node) -> bool:
+        rest = self.source[uses.end_mark.index :].split("\n", 1)[0]
+        return bool(PINNED_USES.fullmatch(text_of(uses)) and VERSION_COMMENT.match(rest))
+
+    def is_action_in_project(self, target: str) -> bool:
+        parts = target[2:].rstrip("/").split("/")
+        folder = self.root.joinpath(*parts)
+        return ".." not in parts and any(
+            (folder / name).is_file() for name in ("action.yml", "action.yaml")
+        )
 
     def is_action_here(self, target: str) -> bool:
         match = SELF_ACTION.fullmatch(target)
@@ -284,19 +308,25 @@ class File:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
-    root = parser.parse_args().root.resolve()
+    parser.add_argument("--project", action="store_true", help="check another repository")
+    parser.add_argument("--files", type=Path, help="check the files of this NUL-ended list")
+    args = parser.parse_args()
+    root = args.root.resolve()
     github = root / ".github"
     paths = sorted(
         [*github.glob("workflows/*.yml"), *github.glob("workflows/*.yaml")]
         + [*github.glob("actions/**/action.yml"), *github.glob("actions/**/action.yaml")]
     )
+    if args.files:
+        listed = args.files.read_text(encoding="utf-8", errors="surrogateescape")
+        paths = [root / name for name in listed.split("\0") if name]
     if not paths:
         print(f"check_workflows: no workflow or action under {github}", file=sys.stderr)
         return 2
     found = unreadable = 0
     for path in paths:
         try:
-            file = File(root, path)
+            file = File(root, path, args.project)
             problems = file.check()
         except (OSError, UnicodeError, yaml.YAMLError, UnreadableError, RecursionError) as error:
             name = path.relative_to(root).as_posix()

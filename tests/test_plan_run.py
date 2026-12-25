@@ -1138,3 +1138,68 @@ def test_a_list_keeps_the_gate_of_a_removed_part_on(project, tmp_path, part, gon
     assert reasons(plan, GATE_OF[part]) == {GATE_OF[part]: ""}
     other = "chart" if part == "kind" else "images"
     assert plan["parts"][other] == "removed"
+
+
+# iac-scan is off only in a project that has nothing for Checkov, on either side.
+
+POD = "apiVersion: v1\nkind: Pod\n"
+NOTHING = {"project.yaml": "name: x\n", "src/a.py": "1\n", "a.yaml": "a: 1\n"}
+
+
+@pytest.mark.parametrize(
+    "name", ["charts/app/Chart.yaml", "infra/main.tf", "x.tf.json", "x.tofu", "t.template"]
+)
+def test_a_file_checkov_could_read_keeps_the_iac_scan(project, tmp_path, name):
+    plan, _ = pr(project, tmp_path, NOTHING, {name: "x\n"})
+    assert reasons(plan, "iac-scan") == {"iac-scan": ""}
+
+
+@pytest.mark.parametrize(
+    "name", ["Dockerfile", "docker/api.Dockerfile", "compose.yaml", "docker-compose.dev.yml"]
+)
+def test_what_checkov_never_reads_does_not_switch_the_scan_on(project, tmp_path, name):
+    plan, _ = pr(project, tmp_path, NOTHING, {name: "x\n"})
+    assert reasons(plan, "iac-scan") == {"iac-scan": "no-iac"}
+
+
+@pytest.mark.parametrize("name", ["p.yaml", "d/p.yml", "p.json"])
+def test_a_utf_16_file_counts_as_infrastructure(project, tmp_path, name):
+    commit(project, NOTHING)
+    (project / name).parent.mkdir(exist_ok=True)
+    (project / name).write_bytes(POD.encode("utf-16"))
+    (project / ".gitattributes").write_text("* diff\n")
+    commit(project, {})
+    plan, _ = run(project, tmp_path, event="push")
+    assert reasons(plan, "iac-scan") == {"iac-scan": ""}
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("deploy/p.yaml", POD),
+        ("p.json", '{"apiVersion": "v1", "kind": "Pod"}'),
+        ("p.yml", '"api\\u0056ersion": v1\n'),
+        ("t.yaml", "AWSTemplateFormatVersion: 1\n"),
+        ("t.template", "Resources: {b: {Type: 'AWS::S3::Bucket'}}\n"),
+    ],
+)
+def test_a_manifest_or_a_template_keeps_the_iac_scan(project, tmp_path, name, text):
+    plan, _ = pr(project, tmp_path, NOTHING, {name: text})
+    assert reasons(plan, "iac-scan") == {"iac-scan": ""}
+
+
+def test_without_infrastructure_code_the_iac_scan_is_off(project, tmp_path):
+    plan, _ = pr(project, tmp_path, NOTHING, {"src/a.py": "2\n"})
+    assert reasons(plan, "iac-scan") == {"iac-scan": "no-iac"}
+    plan, _ = run(project, tmp_path, event="push")
+    assert reasons(plan, "iac-scan") == {"iac-scan": "no-iac"}
+
+
+def test_only_head_decides_and_infrastructure_that_goes_is_named(project, tmp_path, capsys):
+    base = commit(project, {**NOTHING, "p.yaml": POD})
+    commit(project, {"p.yaml": None})
+    said = run(project, tmp_path, base=base, printed=True)
+    assert said.count("::warning title=Checks removed::no more checks for: infrastructure") == 1
+    plan, _ = run(project, tmp_path, base=base)
+    assert reasons(plan, "iac-scan") == {"iac-scan": "no-iac"}
+    assert "removes the infrastructure code" in (tmp_path / "summary").read_text()

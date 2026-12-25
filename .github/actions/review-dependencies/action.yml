@@ -1,0 +1,33 @@
+name: Review the new dependencies
+description: >-
+    The pull request's new dependencies: advisories from high, and licences outside the base's grant.yaml. Needs the
+    repository's dependency graph (free on public repositories); where GitHub refuses it, the step fails.
+runs:
+  using: composite
+  steps:
+    - name: Install PyYAML
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/pyyaml"
+    - name: The licences and exceptions of the base
+      id: licences
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        "$RUNNER_TEMP/pyyaml/bin/python" "$OWN/scripts/scan_guard.py" licences
+    - name: Dependency review
+      uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+      with:
+        fail-on-severity: high
+        allow-licenses: ${{ steps.licences.outputs.allow }}
+        allow-dependencies-licenses: ${{ steps.licences.outputs.exceptions }}
+        base-ref: ${{ steps.licences.outputs.base }}
+        head-ref: ${{ github.event.pull_request.head.sha }}
+        comment-summary-in-pr: never
