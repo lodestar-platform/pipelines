@@ -9,9 +9,13 @@ Usage: plan_run.py, with
   BASE_REF         the pull request's base branch
   DEFAULT_BRANCH   the repository's default branch
 
-Writes `plan` (the JSON of gate_planner.py) and `changes` (`{"<name>": true|false}` for each name of
-.github/changes.yml) to GITHUB_OUTPUT, and the plan to GITHUB_STEP_SUMMARY. A gate is switched off
-here only for what this job sees itself (NEEDS_PARTS). docs/gates.md says the rules.
+  FRONTEND_DIRECTORY, ASTRO_DIRECTORY, DOCS_DIRECTORY
+                   the folders of those parts (default: parts.py); another one must be there
+
+Writes `plan` (the JSON of gate_planner.py, with `parts`: each part of parts.py as run, unchanged
+or absent) and `changes` (`{"<name>": true|false}` for each name of .github/changes.yml) to
+GITHUB_OUTPUT, and the plan to GITHUB_STEP_SUMMARY. A gate is switched off here only for what this
+job sees itself: the parts and alembic.ini. docs/gates.md says the rules.
 
 Exit codes: 0 done, 2 refused: nothing is written to GITHUB_OUTPUT.
 """
@@ -27,17 +31,14 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from gate_planner import MODES, PROFILES, clean, stricter_settings
+import parts as project_parts
+from gate_planner import MODES, PROFILES, clean, load_gates, stricter_settings
 
 OWN = Path(__file__).resolve().parents[1]
 PROJECT = "project.yaml"
 OVERRIDES = ".github/gate-overrides.yaml"
 FILTERS = ".github/changes.yml"
 DATABASE = "alembic.ini"
-# A gate is `paths-unchanged` when every name of the filter file listed for it is false.
-NEEDS_PARTS = dict.fromkeys(
-    ("lint", "unit-tests", "migration-lint", "integration-tests"), ("backend",)
-)
 
 
 class Refused(Exception):
@@ -142,6 +143,45 @@ def changed_parts(base: str | None, filtered: bool) -> dict[str, bool]:
     return {name: value == "true" for name, _, value in (li.partition("=") for li in out.split())}
 
 
+def part_states(bases: list[str], unchanged: dict[str, bool]) -> dict[str, str]:
+    """`absent` when neither the checkout nor a base has it; `unchanged` only by the filters."""
+    commits = ["HEAD", *bases]
+
+    def there(name: str) -> bool:
+        return any(entry(commit, name) for commit in commits)
+
+    states = {}
+    for part, name in project_parts.FILTERS.items():
+        if part in project_parts.FOLDERS:
+            variable, default = project_parts.FOLDERS[part]
+            own = project_parts.folder(os.environ.get(variable) or default, variable)
+            present = there(own)
+            # A wrong name must not switch a part off.
+            if not present and own != default:
+                raise Refused(f"{variable}: {own!r} is not in the project")
+        else:
+            present = any(there(mark) for mark in project_parts.BACKEND_MARKS)
+        state = "unchanged" if unchanged.get(name) is False else "run"
+        states[part] = state if present else "absent"
+    return states
+
+
+def not_needed(states: dict[str, str]) -> dict[str, str]:
+    """The gates that no part has to run, each with a reason its policy allows. Else it stays on."""
+    off, rules = {}, load_gates()
+    for gate, holders in project_parts.gate_parts().items():
+        if project_parts.runs(states, holders):
+            continue
+        if any(states[part] == "unchanged" for part in holders):
+            off[gate] = "paths-unchanged"
+            continue
+        reasons = [project_parts.NO_PART.get(part) for part in holders]
+        allowed = [r for r in reasons if r in rules[gate]["not_applicable"]]
+        if allowed:
+            off[gate] = allowed[0]
+    return off
+
+
 def planned(folder: Path, base: str | None, off: dict[str, str]) -> dict:
     """The plan of gate_planner.py for the checkout, on a pull request against one base commit."""
     argv = ["--context", "pull_request" if base else "main", "--project", head_file(PROJECT)]
@@ -174,20 +214,17 @@ def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
     filtered = bool(default) and os.environ.get("BASE_REF", "") == default
     changes = changed_parts(base, filtered)
 
-    off = {}
-    if pull_request and filtered:
-        off = {
-            gate: "paths-unchanged"
-            for gate, parts in NEEDS_PARTS.items()
-            if all(changes.get(part) is False for part in parts)
-        }
     # Towards another branch the default branch's bar holds too, for the same reason.
     bases = [base] if filtered or not base else [base, default_tip(default)]
+    unchanged = changes if pull_request and filtered else {}
+    states = part_states([b for b in bases if b], unchanged)
+    off = not_needed(states)
     if not os.path.lexists(DATABASE) and not any(b and entry(b, DATABASE) for b in bases):
         off["migration-lint"] = "no-database"
     plan = planned(folder, bases[0], off)
     if len(bases) > 1:
         plan = both(plan, planned(folder, bases[1], off))
+    plan["parts"] = states
     # The runner reads "##[" anywhere in a log line; escaped, the JSON means the same.
     return json.dumps(plan, sort_keys=True).replace("#[", "#\\u005b"), changes
 
@@ -203,6 +240,8 @@ def main() -> int:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
             out.write(summary)
             out.writelines(f"- changed `{name}`: `{value}`\n" for name, value in changes.items())
+            found = json.loads(plan)["parts"]
+            out.writelines(f"- part `{name}`: `{state}`\n" for name, state in found.items())
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write(f"plan={plan}\nchanges={json.dumps(changes)}\n")
     except Exception as error:  # never a partial plan

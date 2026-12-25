@@ -47,14 +47,17 @@ jobs:
       - id: plan
         uses: $/.github/actions/plan-gates
 
+  # A call is skipped only when its part is unchanged or absent, or its gates are off (scripts/parts.py).
   backend:
     name: Backend
     needs: [plan]
     if: >-
-      fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).parts.backend != 'unchanged' &&
+      fromJSON(needs.plan.outputs.plan).parts.backend != 'absent' &&
+      (fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.migration-lint.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' ||
-      fromJSON(needs.plan.outputs.plan).gates.integration-tests.mode != 'off'
+      fromJSON(needs.plan.outputs.plan).gates.integration-tests.mode != 'off')
     permissions:
       contents: read
     uses: ./.github/workflows/reusable-backend.yml

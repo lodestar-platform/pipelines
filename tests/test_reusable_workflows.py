@@ -1,5 +1,6 @@
 """reusable-ci and the workflows it calls: gates, inputs, reports and permissions."""
 
+import itertools
 import json
 import re
 import subprocess
@@ -10,6 +11,9 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import parts  # noqa: E402
+
 WORKFLOWS = ROOT / ".github" / "workflows"
 ACTIONS = ROOT / ".github" / "actions"
 SETTINGS = {
@@ -88,7 +92,6 @@ def test_a_call_takes_each_mode_from_the_plan_and_runs_unless_all_are_off(call):
     for gate in gates:
         name = f"required-{gate}" if prefixed else "required"
         assert job["with"][name] == "${{ " + f"{plan}.{gate}.mode == 'required'" + " }}"
-    assert job["if"].split(" || ") == [f"{plan}.{g}.mode != 'off'" for g in gates]
     modes = {name for name in job["with"] if name.startswith("required")}
     assert len(modes) == len(gates)
 
@@ -121,6 +124,35 @@ def test_every_gate_job_says_when_it_failed_and_follows_its_gate_s_mode(call):
             last = steps(job)[-1]
             assert last["id"] == "result" and last["if"] == "always() && job.status != 'success'"
             assert last["run"] == 'echo "failed=true" >> "$GITHUB_OUTPUT"'
+
+
+def condition(call: str, states: dict, modes: dict) -> bool:
+    """The `if:` of a call as GitHub reads it: names, `==`, `!=`, `&&`, `||` and brackets."""
+    text = CI["jobs"][call]["if"]
+    plan = "fromJSON(needs.plan.outputs.plan)"
+    text = re.sub(re.escape(plan) + r"\.parts\.([\w-]+)", lambda m: repr(states.get(m[1])), text)
+    text = re.sub(re.escape(plan) + r"\.gates\.([\w-]+)\.mode", lambda m: repr(modes[m[1]]), text)
+    return eval(text.replace("&&", " and ").replace("||", " or "), {"__builtins__": {}})
+
+
+@pytest.mark.parametrize("call", list(CALLED))
+def test_a_call_runs_exactly_when_the_table_says_so(call):
+    held = parts.CALLS[call]
+    assert sorted(held) == sorted(job_map()[call])
+    names = sorted({part for holders in held.values() for part in holders})
+    states = ("run", "unchanged", "absent", None)
+    for found in itertools.product(states, repeat=len(names)):
+        state = dict(zip(names, found, strict=True))
+        for one in (None, *held):
+            modes = {gate: "required" if gate == one else "off" for gate in held}
+            wanted = one is not None and parts.runs(state, held[one])
+            assert condition(call, state, modes) is wanted, (state, one)
+
+
+def test_every_call_has_a_row_in_the_table_of_parts():
+    assert set(CALLED) <= set(parts.CALLS)
+    for call in CALLED:
+        assert sorted(parts.CALLS[call]) == sorted(job_map()[call])
 
 
 def test_the_advisory_versions_never_fail_and_never_count():

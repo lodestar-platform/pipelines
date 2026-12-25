@@ -61,7 +61,17 @@ def project(tmp_path):
     return repo
 
 
-def run(repo, tmp_path, event="pull_request", base="", ref="main", code=0, merged="false", at=None):
+def run(
+    repo,
+    tmp_path,
+    event="pull_request",
+    base="",
+    ref="main",
+    code=0,
+    merged="false",
+    at=None,
+    **more,
+):
     out, summary = tmp_path / "out", tmp_path / "summary"
     out.write_text("")
     env = {
@@ -74,6 +84,7 @@ def run(repo, tmp_path, event="pull_request", base="", ref="main", code=0, merge
         "DEFAULT_BRANCH": "main",
         "GITHUB_OUTPUT": str(out),
         "GITHUB_STEP_SUMMARY": str(summary),
+        **more,
     }
     done = subprocess.run(
         [sys.executable, str(SCRIPT)], cwd=repo, env=env, capture_output=True, text=True
@@ -279,3 +290,94 @@ def test_a_base_file_that_is_no_text_counts_as_broken(project, tmp_path):
     commit(project, {"project.yaml": "name: x\n"})
     plan, _ = run(project, tmp_path, base=base)
     assert plan["profile"] == "production"
+
+
+FOUR = (
+    "backend:\n  patterns: ['^src/']\nfrontend:\n  patterns: ['^frontend-nextjs/']\n"
+    "frontend_astro:\n  patterns: ['^frontend-astro/']\ndocs:\n  patterns: ['^docs-site/']\n"
+)
+ALL = {
+    **BASE,
+    ".github/changes.yml": FOUR,
+    "frontend-nextjs/a": "1\n",
+    "frontend-astro/a": "1\n",
+    "docs-site/a": "1\n",
+}
+PARTS = ("backend", "frontend", "frontend-astro", "docs")
+
+
+def reasons(plan, *gates):
+    return {
+        g: plan["gates"][g]["reason"] if plan["gates"][g]["mode"] == "off" else "" for g in gates
+    }
+
+
+HELD = ("lint", "unit-tests", "api-compatibility", "accessibility", "integration-tests", "docs")
+
+
+def test_a_backend_change_leaves_the_frontends_unchanged(project, tmp_path):
+    plan, _ = pr(project, tmp_path, ALL, {"src/a.py": "2\n"})
+    assert plan["parts"] == dict(zip(PARTS, ("run", *["unchanged"] * 3), strict=True))
+    found = reasons(plan, *HELD)
+    assert found.pop("accessibility") == found.pop("docs") == "paths-unchanged"
+    assert set(found.values()) == {""}
+    assert "part `frontend`: `unchanged`" in (tmp_path / "summary").read_text()
+
+
+def test_a_frontend_change_keeps_the_gates_the_backend_shares(project, tmp_path):
+    plan, _ = pr(project, tmp_path, ALL, {"frontend-nextjs/a": "2\n"})
+    assert plan["parts"]["backend"] == "unchanged" and plan["parts"]["frontend"] == "run"
+    found = reasons(plan, *HELD)
+    assert found["integration-tests"] == "paths-unchanged"
+    assert found["lint"] == found["unit-tests"] == found["api-compatibility"] == ""
+    assert found["accessibility"] == ""
+
+
+def test_with_every_part_unchanged_the_held_gates_are_off(project, tmp_path):
+    plan, _ = pr(project, tmp_path, ALL, {"README": "x\n"})
+    assert set(reasons(plan, *HELD).values()) == {"paths-unchanged"}
+
+
+def test_filters_that_name_no_frontend_keep_it_running(project, tmp_path):
+    files = {**ALL, ".github/changes.yml": "backend:\n  patterns: ['^src/']\n"}
+    plan, _ = pr(project, tmp_path, files, {"src/a.py": "2\n"})
+    assert set(plan["parts"].values()) == {"run"}
+
+
+@pytest.mark.parametrize("folder", ["frontend-nextjs", "frontend-astro", "docs-site"])
+def test_a_folder_removed_in_the_pull_request_still_runs(project, tmp_path, folder):
+    plan, _ = pr(project, tmp_path, ALL, {f"{folder}/a": None})
+    part = {"frontend-nextjs": "frontend", "docs-site": "docs"}.get(folder, folder)
+    assert plan["parts"][part] == "run"
+
+
+def test_on_main_a_missing_part_is_absent_and_names_the_reason(project, tmp_path):
+    commit(project, BASE)
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"] == dict(zip(PARTS, ("run", *["absent"] * 3), strict=True))
+    found = reasons(plan, "accessibility", "lighthouse", "docs", "lint")
+    assert found["accessibility"] == "no-frontend" and found["docs"] == "no-docs"
+    assert found["lint"] == ""
+
+
+def test_a_frontend_alone_has_no_backend(project, tmp_path):
+    commit(project, {"project.yaml": "name: x\n", "frontend-nextjs/a": "1\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["backend"] == "absent"
+    assert reasons(plan, "integration-tests")["integration-tests"] == "no-backend"
+    # The frontend still holds it, and the policy has no reason for it then.
+    assert reasons(plan, "api-compatibility")["api-compatibility"] == ""
+
+
+def test_a_part_in_another_folder_is_found_there(project, tmp_path):
+    commit(project, {**BASE, "web/ui/a": "1\n"})
+    plan, _ = run(project, tmp_path, event="push", FRONTEND_DIRECTORY="web/ui")
+    assert plan["parts"]["frontend"] == "run"
+
+
+@pytest.mark.parametrize("value", ["nowhere", "..", "../x", "/tmp", "web/../..", "-x", "a b"])
+@pytest.mark.parametrize("name", ["FRONTEND_DIRECTORY", "ASTRO_DIRECTORY", "DOCS_DIRECTORY"])
+def test_a_folder_setting_cannot_switch_a_part_off(project, tmp_path, name, value):
+    commit(project, ALL)
+    done = run(project, tmp_path, event="push", code=2, **{name: value})
+    assert name in done.stderr

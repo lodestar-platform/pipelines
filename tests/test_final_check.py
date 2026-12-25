@@ -379,3 +379,88 @@ def test_a_required_failure_in_a_report_fails_although_the_call_succeeded(run):
     found = {"lint": "failure", "unit-tests": "success"}
     code, out, _ = run(two(), call(report=found), JOBS)
     assert code == 1 and "lint" in out
+
+
+# The calls of reusable-ci, with the parts of the plan (scripts/parts.py).
+CALL_JOBS = {
+    "backend": ["lint", "unit-tests"],
+    "frontend": ["lint", "unit-tests", "api-compatibility"],
+}
+
+
+def project(states, lint="required", drift="required"):
+    plan = make_plan(lint=lint, unit_tests=lint, api_compatibility=drift)
+    return {**plan, "parts": states}
+
+
+def part_call(job, result="success", **found):
+    report = {gate: found.get(gate.replace("-", "_"), "success") for gate in CALL_JOBS[job]}
+    if result == "skipped":
+        return {"result": "skipped", "outputs": {}}
+    return {"result": result, "outputs": {"report": json.dumps(report)}}
+
+
+def of(run, states, backend=None, frontend=None, **modes):
+    needs = {
+        "backend": backend or part_call("backend"),
+        "frontend": frontend or part_call("frontend"),
+    }
+    return run(project(states, **modes), needs, CALL_JOBS)
+
+
+BOTH = {"backend": "run", "frontend": "run"}
+SKIPPED = {"result": "skipped", "outputs": {}}
+
+
+@pytest.mark.parametrize("job", ["backend", "frontend"])
+@pytest.mark.parametrize("states", [BOTH, {}, {"backend": "gone", "frontend": "gone"}])
+def test_a_call_skipped_although_its_part_runs_fails(run, job, states):
+    code, out, _ = of(run, states, **{job: SKIPPED})
+    assert code == 1 and job in out and "skipped" in out
+
+
+def test_a_frontend_that_fails_while_the_backend_passes_fails(run):
+    code, out, _ = of(run, BOTH, frontend=part_call("frontend", unit_tests="failure"))
+    assert code == 1 and "`frontend`" in out and "unit-tests" in out and "`backend`" not in out
+
+
+@pytest.mark.parametrize("state", ["unchanged", "absent"])
+def test_an_unchanged_backend_may_skip_its_call_while_the_frontend_runs(run, state):
+    code, out, _ = of(run, {"backend": state, "frontend": "run"}, backend=SKIPPED)
+    assert code == 0, out
+
+
+def test_a_changed_backend_runs_the_drift_check_of_an_unchanged_frontend(run):
+    states = {"backend": "run", "frontend": "unchanged"}
+    skipped = {"lint": "skipped", "unit_tests": "skipped"}
+    code, out, _ = of(run, states, frontend=part_call("frontend", **skipped))
+    assert code == 0, out
+    code, out, _ = of(run, states, frontend=SKIPPED)
+    assert code == 1 and "api-compatibility" in out
+    drift = part_call("frontend", **skipped, api_compatibility="skipped")
+    code, out, _ = of(run, states, frontend=drift)
+    assert code == 1 and "api-compatibility" in out
+
+
+def test_a_gate_skipped_in_a_changed_part_fails_although_another_part_passed(run):
+    code, out, _ = of(run, BOTH, frontend=part_call("frontend", lint="skipped"))
+    assert code == 1 and "lint" in out
+
+
+def test_a_failure_in_an_unchanged_part_still_fails(run):
+    states = {"backend": "run", "frontend": "unchanged"}
+    code, _, _ = of(run, states, frontend=part_call("frontend", lint="failure"))
+    assert code == 1
+
+
+def test_both_parts_unchanged_with_the_gates_off_may_skip_both(run):
+    states = {"backend": "unchanged", "frontend": "unchanged"}
+    code, out, _ = of(run, states, SKIPPED, SKIPPED, lint="off", drift="off")
+    assert code == 0, out
+
+
+@pytest.mark.parametrize(("mode", "code"), [("required", 1), ("advisory", 0)])
+def test_a_gate_that_no_part_runs_is_not_passed_in_silence(run, mode, code):
+    states = {"backend": "absent", "frontend": "absent"}
+    found, out, _ = of(run, states, SKIPPED, SKIPPED, lint=mode, drift="off")
+    assert found == code and "no part" in out
