@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lodestar-platform.github.io/attestations/licences/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "result",
+    "mode",
+    "profile",
+    "commit",
+    "finishedAt",
+    "tool",
+    "summary"
+  ],
+  "properties": {
+    "result": {
+      "enum": [
+        "passed",
+        "failed"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "required",
+        "advisory"
+      ]
+    },
+    "profile": {
+      "enum": [
+        "lite",
+        "standard",
+        "production"
+      ]
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "[0-9a-f]{40}"
+    },
+    "finishedAt": {
+      "type": "string",
+      "pattern": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "pattern": ".+"
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packages",
+        "denied",
+        "unlicensed"
+      ],
+      "properties": {
+        "packages": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "denied": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unlicensed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
