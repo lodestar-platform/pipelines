@@ -351,3 +351,38 @@ def test_the_state_is_shown_even_when_parts_of_it_fail(cluster):
     assert code == 0, out
     for word in ("get nodes", "get pods,jobs -A", "get events -A"):
         assert word in log
+
+
+def release_name(tmp_path, text: str):
+    """The shared chart gate reads project.yaml with bash (scripts/lib/common.sh)."""
+    (tmp_path / "project.yaml").write_text(text)
+    script = str(ROOT / "scripts/ci/release-name.sh")
+    env = {"PATH": "/usr/bin:/bin"}
+    return subprocess.run(["bash", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize(
+    "lists",
+    [
+        KIND.removeprefix("name: x\n"),
+        "kind_suites:\n- node: floor\n  targets: [a]\n\n# c\nlive_suites: []\n",
+        "kind_suites: [{node: floor, targets: [a]}]\n",
+    ],
+)
+def test_the_suite_lists_do_not_break_the_shared_reader(tmp_path, lists):
+    done = release_name(tmp_path, "name: before\n" + lists + "profile: lite\n")
+    assert done.returncode == 0 and done.stdout == "before\n", done.stderr
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "name: a\n  - x\n",
+        "name: a\n- x\n",
+        "kind_suites:\n  - a\nother: 1\nname: a\n",
+        "name: a\nkind_suites: x\n  - y\n",
+        "name: a\nkind_suites:\nkind_suites:\n",
+    ],
+)
+def test_the_shared_reader_still_refuses_what_it_does_not_know(tmp_path, text):
+    assert release_name(tmp_path, text).returncode == 2

@@ -94,7 +94,8 @@ profile: production
 ```
 
 Without the line, the profile is `standard`. The planner reads only `profile`. It accepts the keys `name`,
-`frontends`, `dockerfiles`, `docs_site` and `manifest_folders` and refuses any other key.
+`frontends`, `dockerfiles`, `docs_site`, `manifest_folders`, `kind_suites` and `live_suites` and refuses any other
+key.
 
 ## Write an override
 
