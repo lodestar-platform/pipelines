@@ -195,6 +195,8 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 | `images` | a tracked Dockerfile or `.github/container-images.yml` is there | `container-hardening` |
 | `shell` | a tracked `.sh` or `.bats` file is there; never `unchanged` | `shell-policy-tests` |
 | `policies` | the policy folder is there; never `unchanged` | `shell-policy-tests` (its Kyverno tests) |
+| `kind` | the chart's folder is there | `kind` |
+| `live` | a tracked Dockerfile or `.github/container-images.yml` is there | `live-suite` |
 
 - `absent`: neither the pull request nor its base has it.
 - `unchanged`: only on a pull request to the default branch, when the base's filter file answers false for the part's
@@ -204,7 +206,8 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
   `images` the Dockerfiles, the manifest and its contexts, both frontends' folders, the backend's paths, `.github`,
   `scripts`, `tools`, the mise files, `.dockerignore`, `.hadolint.yaml`, `.hadolint.yml`, `README.md`, `LICENSE` and
   `VERSION`. A manifest context of `.` adds nothing: **a folder at the top that a Dockerfile copies must be in the
-  project's `images` filter**, else a change there leaves the images `unchanged`.
+  project's `images` filter**, else a change there leaves the images `unchanged`. For `kind` and `live` git looks at
+  what it looks at for `images`, and `project.yaml`, `Makefile`, `deploy` and `infra`; for `kind` the chart's folder too.
 - `removed`: the pull request deletes the whole part, and the run's summary says so in bold. Only when all of this
   holds: the base has it; nothing is at its path any more, no file, link or submodule (for the backend all four marks);
   the folder setting of the callers is the same in base and pull request; `project.yaml` no longer declares it; another
@@ -249,6 +252,17 @@ JSON object with each of its gates and the real result of that gate's jobs (`suc
 An advisory or off gate that reports `failure` or `cancelled` is a warning. Everything else fails. Exit 1 on a
 problem, 2 on a file that cannot be read.
 
+## The cluster tests and the live suite
+
+`kind` and `live-suite` run what the project lists ([README.md](README.md#the-cluster-tests-and-the-live-suite)). Their
+verdict is the exit status of the project's make targets, after the project's own code ran in the same job. So:
+
+- **A target is only as good as its recipe.** A recipe that does nothing, or a test run that skips every test, passes.
+  The shared job refuses a missing target and one with nothing to do, and does not count tests.
+- The list of the pull request runs, so it can shorten it. The summary names what it left out; review it.
+- Code of the deploy or of a suite can replace the tools or scripts of the later steps. The list itself is read in a
+  job of its own, before any of it, and the job's result comes from GitHub.
+
 ## Shared checks and the project's code
 
 A job's steps share the machine: the project's code (its make targets, scripts, tests, package installs) could replace
@@ -265,6 +279,8 @@ Where this cannot hold, the check is only as good as the project's code is hones
 - `setup-node` checks the pnpm version after the project's script installed it, and Playwright's system packages and
   browser come from the project's own Playwright.
 - The image checks run what the project's Dockerfile built, in containers.
+- `kind` and `live-suite`: every target after the first, the state of the cluster on failure and its deletion run
+  behind project code.
 
 ## Configuration files
 
