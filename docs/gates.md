@@ -383,7 +383,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `.checkov.yaml`, `.checkov.yml` at the top | refused |
 | `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused; a plain new comment is refused before the scan |
 | `<chart>/ci/scan-iac.yaml` (the render's values) | the base's |
-| `.kubescapeignore` | the base's; a change is named |
+| `.kubescapeignore` | the base's; a change is named. `.github/changes.yml` needs no entry: in a project with a chart it is left out while it holds no `apiVersion` |
 | `infra/security/config.yaml` (exceptions of Checkov and OSV) | the base's, printed |
 | `infra/security/grant.yaml`, `.github/dependency-review-exceptions.txt` | the base's, printed |
 | `osv-scanner.toml` | refused |
