@@ -8,6 +8,9 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- `make candidate-run` tries the commit of a release pull request on a project before the release: a draft pull
+  request there names the commit, the result is the commit status `candidate`, and the draft and its branch are
+  removed (`docs/README.md`, "Before a release: the candidate run").
 - A gate that is `off` runs no job, also inside a shared workflow that runs for another gate: each job follows a
   `run-<gate>` input that `reusable-ci.yml` sets from the plan (`docs/gates.md`, "Modes inside a called workflow").
 - `policy/caller-actions.txt` lists every workflow and action behind the shared workflows, for a project's

@@ -5,7 +5,7 @@ SHELL := /bin/bash
 export PATH := $(CURDIR)/.tools/bin:$(PATH)
 PYTHON ?= $(CURDIR)/.tools/venv/bin/python
 
-.PHONY: help tools check workflows-check scripts-check python-check secrets-check
+.PHONY: help tools check workflows-check scripts-check python-check secrets-check candidate-run
 
 help: ## List these commands
 	@awk -F':.*## ' '/^[a-z-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -32,3 +32,6 @@ python-check: ## ruff and pytest
 
 secrets-check: ## gitleaks over the whole history
 	@gitleaks git --redact --no-banner .
+
+candidate-run: ## scripts/candidate-run.sh: try the release PR on a project before the release (PR=N, PROJECT=OWNER/REPO)
+	@scripts/candidate-run.sh $(if $(PROJECT),--project "$(PROJECT)") $(PR)
