@@ -33,6 +33,7 @@ import json
 import os
 import re
 import sys
+import uuid
 from pathlib import Path
 
 WORKFLOWS = "lodestar-platform/pipelines/.github/workflows/"
@@ -382,6 +383,8 @@ def merged_sbom(documents: list[dict], digest: str) -> dict:
             key = tuple(str(component.get(k)) for k in ("type", "name", "version", "purl"))
             components.setdefault(key, component)
     merged = {k: v for k, v in first.items() if k not in ("dependencies", "serialNumber")}
+    # A document of its own needs a serial of its own, and actions/attest refuses one without.
+    merged["serialNumber"] = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, digest)}"
     merged["components"] = list(components.values())
     subject = (merged.get("metadata") or {}).get("component")
     if isinstance(subject, dict):
@@ -424,6 +427,8 @@ def sign_inputs() -> None:
         path = source / "sbom" / f"{image}.{slug}.image.sbom.cdx.json"
         document = read_file(path)
         need(document.get("bomFormat") == "CycloneDX", f"{path.name}: not a CycloneDX SBOM")
+        for field in ("specVersion", "serialNumber"):  # actions/attest refuses one without
+            need(document.get(field), f"{path.name}: a CycloneDX SBOM without {field}")
         documents.append(document)
         outputs[f"{arch}_sbom"] = str(path)
     merged = out / "index.sbom.cdx.json"
