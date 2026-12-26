@@ -561,3 +561,45 @@ def test_the_documented_release_passes_the_nested_actions_check(tmp_path, ref):
     done = nested_project(tmp_path, caller)
     assert done.returncode == 0, done.stdout + done.stderr
     assert "all 2 pinned actions" in done.stdout
+
+
+# Block scalars: in a plain `run:` YAML itself drops what follows a `#`.
+COMMENTED = {
+    "block": """      - run: |
+          # cosign sign "$C"
+      - run: |
+          # cosign verify "$C"
+""",
+    "trailing": """      - run: |
+          true # cosign sign x
+      - run: |
+          true;# cosign verify x
+""",
+    "verify": """      - run: cosign sign "$C"
+      - run: |
+          true # then cosign verify "$C"
+""",
+    "sign": """      - run: |
+          true # cosign sign "$C"
+      - run: cosign verify "$C"
+""",
+}
+CHART_JOB = "reusable-chart-release.yml"
+
+
+@pytest.mark.parametrize("steps", COMMENTED.values(), ids=COMMENTED.keys())
+def test_a_shell_comment_signs_and_verifies_nothing(tmp_path, steps):
+    text = job('      - run: oras push "$C"\n' + steps, perms=CHART_PERMS)
+    assert "provenance" in beside(tmp_path, CHART_JOB, text)
+
+
+@pytest.mark.parametrize("sign", ['cosign sign "${C#oci://}"', "# first\n          cosign sign x"])
+def test_a_command_beside_a_comment_still_counts(tmp_path, sign):
+    steps = f'      - run: |\n          {sign}\n      - run: cosign verify "$C" # done\n'
+    text = job(steps, perms=CHART_PERMS)
+    assert "provenance" not in beside(tmp_path, CHART_JOB, text)
+
+
+def test_every_proof_is_read_without_the_comments():
+    text = Path(lint.__file__).read_text(encoding="utf-8")
+    assert "_COSIGN_SIGN.search" not in text and "_COSIGN_VERIFY.search" not in text

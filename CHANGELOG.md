@@ -132,6 +132,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- The hardening lint takes no shell comment for a proof of signing or verifying, and the nested-actions check fetches a
+  shared workflow's tag as a tag, so a branch of the same name is not taken.
 - The nested-actions check retries a failed fetch 7 times, not 3 (about two minutes in all): GitHub's file server can
   answer 503 for longer than a few seconds.
 - The download of the CRD sources waits longer for a busy server: five attempts over about two minutes, not three over
