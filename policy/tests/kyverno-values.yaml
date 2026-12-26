@@ -1,0 +1,32 @@
+# Helm values of the Kyverno that kind-proof.sh installs, chart kyverno-chart of tools/pins.tsv. Test only.
+# Admission controller alone, its images by digest from ghcr.io, and no verification cache.
+admissionController:
+  initContainer:
+    image:
+      registry: ghcr.io
+      tag: "v1.20.0@sha256:339067e083430e0c97007541bef9cfdbac89bee13f7228772c77ae8aead14b8b"
+  container:
+    image:
+      registry: ghcr.io
+      tag: "v1.20.0@sha256:9de49c5416ea536f00a205527197ac048abdf32c5a75d633cd9afff8928f359d"
+    extraArgs:
+      imageVerifyCacheEnabled: false
+backgroundController:
+  enabled: false
+cleanupController:
+  enabled: false
+reportsController:
+  enabled: false
+features:
+  admissionReports:
+    enabled: false
+  policyReports:
+    enabled: false
+crds:
+  migration:
+    enabled: false
+upgrade:
+  legacyPolicyCheck:
+    enabled: false
+webhooksCleanup:
+  enabled: false

@@ -1,0 +1,87 @@
+# Offline test of the alias policy, the golden one of the profile standard (kyverno test policy/tests/kyverno).
+# The signature policy cannot be judged offline: kind-proof.sh does that.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: deny-image-aliases
+policies:
+  - ../golden/standard/deny-image-aliases.yaml
+resources:
+  - resources.yaml
+results:
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - canonical
+    kind: Pod
+    result: pass
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - foreign
+    kind: Pod
+    result: pass
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - other-repo
+    kind: Pod
+    result: pass
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - port-443
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - upper-host
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - mixed-path
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - mixed-path-port-443
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - init-alias
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - ephemeral-alias
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - port-0443
+      - trailing-dot
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - port-80
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - old-address
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - volume-canonical
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - volume-alias
+    kind: Pod
+    result: fail
+  - policy: deny-image-aliases-acme-shop-d21b2cdf
+    resources:
+      - volume-foreign
+    kind: Pod
+    result: pass
