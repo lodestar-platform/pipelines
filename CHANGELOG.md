@@ -141,6 +141,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- `nested-actions-check.sh` reads through `api.github.com` when `raw.githubusercontent.com` is busy. That file server
+  answered 503 for longer than nine minutes, and the workflow gate of every caller was red with it.
 - The image workflow reads the digest of a new index where `docker buildx imagetools create` writes it, and its SBOM
   step works on a runner. The licence check names every package it refuses.
 - The release's DAST scans the backend image. It got an empty name, so it failed at once and scanned nothing.

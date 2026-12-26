@@ -25,14 +25,15 @@
 # docker:// is skipped; any other value
 # that is not OWNER/REPO[/PATH]@REF, or not a string, is an error naming the file. A file that yq cannot read, or
 # that holds several YAML documents, a link or a control character in a name under .github, or a fetch that fails after
-# its retries, is an error, never a pass. A redirect is not followed, so the token reaches no other host.
+# its retries from both of GitHub's servers (raw.githubusercontent.com, then api.github.com), is an error, never a pass.
+# A redirect is not followed, so the token reaches no other host.
 #
 # Usage: nested-actions-check.sh [-h|--help]
 # Env:   ALLOWED_ACTIONS_FILE      required: the allow-list, one pattern a line in GitHub's form; an action is allowed
 #                                  only by a line OWNER/REPO[/PATH]@* (other forms allow nothing). A relative path counts
 #                                  from PROJECT_ROOT.
 #        PROJECT_ROOT              the project whose .github is scanned (default: the current folder).
-#        GITHUB_TOKEN              optional, read-only; lifts the rate limit only; sent as a header to raw.githubusercontent.com.
+#        GITHUB_TOKEN              optional, read-only; lifts the rate limit only; sent as a header to raw.githubusercontent.com and api.github.com.
 #        NESTED_ACTIONS_FIXTURES   a directory of <owner>/<repo>[/<subpath>]/action.yml files read instead of the network (tests).
 # Needs: the pinned yq (make tools), and curl unless NESTED_ACTIONS_FIXTURES is set.
 # Exit codes: 0 covered; 1 a nested action is missing from the allow-list, the list is missing or empty, a file cannot be
@@ -107,23 +108,41 @@ fetch_file() {
     cp "${FIXTURES}/${o}/${r}/${path}" "${TMP}/body"
     return 0
   fi
-  local at="${ref}" code
+  local at="${ref}" raw api
   # A shared workflow's tag as a tag: a branch of the same name is not taken.
   [[ "${o}/${r}" != "${SHARED_REPOSITORY}" || ! "${ref}" =~ ^${FINAL_TAG}$ ]] || at="refs/tags/${ref}"
-  local url="https://raw.githubusercontent.com/${o}/${r}/${at}/${path}"
-  # The repo's download convention (scripts/tools.sh): bounded retries, a connect timeout and a stall limit. No -f, so a
-  # 404 (try action.yaml) is told apart from an outage; curl retries 429 and 5xx itself; --max-time bounds each attempt.
-  # -q: no curlrc. No -L: a redirect is a failed fetch, so the header goes to this host only.
-  # 7 retries wait about two minutes in all: the file server has answered 503 for longer than a few seconds.
-  code="$(curl -q -sS --proto '=https' --tlsv1.2 --retry 7 --retry-connrefused --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 60 \
-    "${HDR[@]}" -o "${TMP}/body" -w '%{http_code}' "${url}")" || return 1
-  case "${code}" in
-    200) ;;
+  raw="https://raw.githubusercontent.com/${o}/${r}/${at}/${path}"
+  api="https://api.github.com/repos/${o}/${r}/contents/${path}?ref=${at}"
+  # The file server first: its answers count for no API limit. It has answered 503 for minutes, so the API, which
+  # serves the same commit, is asked next and stays first from then on. The last try waits about two minutes.
+  if ((RAW_BUSY == 0)); then
+    get "${raw}" 2
+    case "${CODE}" in 200) return 0 ;; 404) return 44 ;; esac
+    RAW_BUSY=1
+    say "note: raw.githubusercontent.com does not answer (HTTP ${CODE}); reading through api.github.com"
+  fi
+  get "${api}" 3 -H 'Accept: application/vnd.github.raw+json'
+  case "${CODE}" in 200) return 0 ;; 404) return 44 ;; esac
+  local first="${CODE}"
+  get "${raw}" 7
+  case "${CODE}" in
+    200) return 0 ;;
     404) return 44 ;;
-    *)
-      say "error: fetching ${o}/${r}/${path} at ${ref} failed (HTTP ${code})"; return 1
-      ;;
   esac
+  say "error: fetching ${o}/${r}/${path} at ${ref} failed (HTTP ${CODE}; api.github.com: HTTP ${first})"
+  return 1
+}
+
+# get URL RETRIES [CURL_ARGUMENT...] -> the body in $TMP/body and the status in CODE (000: no answer).
+# The repo's download convention (scripts/tools.sh): bounded retries, a connect timeout and a stall limit. No -f, so a
+# 404 (try action.yaml) is told apart from an outage; curl retries 429 and 5xx itself; --max-time bounds each attempt.
+# -q: no curlrc. No -L: a redirect is a failed fetch, so the header goes to these two hosts of GitHub only.
+RAW_BUSY=0
+get() {
+  local url="$1" retries="$2"
+  shift 2
+  CODE="$(curl -q -sS --proto '=https' --tlsv1.2 --retry "${retries}" --retry-connrefused --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 60 \
+    "${HDR[@]}" "$@" -o "${TMP}/body" -w '%{http_code}' "${url}")" || CODE=000
 }
 
 # A file name follows `--`: a folder of the project can be named like an option of yq.
