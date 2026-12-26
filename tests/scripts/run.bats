@@ -67,7 +67,7 @@ project_config() { cat >"${P}/infra/security/config.yaml"; }
 no_temp_left() { [ -z "$(ls -A "${TMPDIR}")" ]; }
 
 @test "it takes one of the twelve script names and nothing else" {
-  for bad in _helpers.sh ./sbom-generate.sh "${SEC}/sbom-generate.sh" ../security/sbom-generate.sh sbom-generate run.sh local/scan-osv.sh scan_common.sh verify-base-images.sh ""; do
+  for bad in _helpers.sh ./sbom-generate.sh "${SEC}/sbom-generate.sh" ../security/sbom-generate.sh sbom-generate run.sh local/scan-osv.sh scan-common.sh verify-base-images.sh ""; do
     run_sh "${bad}"
     [ "${status}" -eq 2 ]
     [[ "${stderr}" == *"unknown script"* ]]

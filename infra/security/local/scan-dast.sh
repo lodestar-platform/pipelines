@@ -36,8 +36,8 @@ USAGE
   exit 0
 }
 case "${1:-}" in -h | --help) usage ;; esac
-# shellcheck source=infra/security/local/scan_common.sh
-source "$(dirname "${BASH_SOURCE[0]}")/scan_common.sh"
+# shellcheck source=infra/security/local/scan-common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/scan-common.sh"
 assert_non_root # ZAP would run as uid 0; ALLOW_ROOT=1 overrides
 
 # ---------- Defaults ----------

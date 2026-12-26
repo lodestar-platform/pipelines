@@ -316,7 +316,7 @@ jobs:
       python-version: ${{ inputs.python-version }}
 
   live-suite:
-    name: Live suites
+    name: Live suite
     needs: [plan]
     if: >-
       fromJSON(needs.plan.outputs.plan).parts.live != 'unchanged' &&

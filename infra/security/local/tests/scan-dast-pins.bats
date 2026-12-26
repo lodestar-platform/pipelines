@@ -103,8 +103,8 @@ _marked_copy() {
   sec="$(dirname "${SCRIPT}")/.."
   ln -s "${sec}/_helpers.sh" "${c}/_helpers.sh"
   ln -s "${sec}/config.yaml" "${c}/config.yaml"
-  # scan_common.sh finds scripts/lib from its own folder
-  printf 'source "%s"\n' "${sec}/local/scan_common.sh" >"${c}/local/scan_common.sh"
+  # scan-common.sh finds scripts/lib from its own folder
+  printf 'source "%s"\n' "${sec}/local/scan-common.sh" >"${c}/local/scan-common.sh"
   MARK="${BATS_TEST_TMPDIR}/marker"
   : >"${MARK}"
   sed "s#^trap 'trap_err' ERR\$#&\nlib_cleanup_register \"${MARK}\"#" "${SCRIPT}" >"${c}/local/scan-dast.sh"

@@ -22,7 +22,7 @@ workflows-check: ## actionlint, zizmor (offline) and scripts/check_workflows.py
 
 scripts-check: ## shellcheck, shfmt -d and bats
 	@shellcheck -x policy/tests/*.sh scripts/*.sh scripts/ci/*.sh scripts/release/*.sh scripts/lib/*.sh infra/security/*.sh infra/security/local/*.sh infra/security/local/tests/*.bats tests/scripts/fixtures/*.sh tests/*.bats tests/scripts/*.bats tests/scripts/lib/*.bash
-	@shfmt -d -i 2 -ci policy/tests/*.sh scripts/*.sh scripts/ci/*.sh scripts/release/*.sh scripts/lib/*.sh infra/security/local/*.sh infra/security/run.sh infra/security/project_checks.sh # not the frozen eight
+	@shfmt -d -i 2 -ci policy/tests/*.sh scripts/*.sh scripts/ci/*.sh scripts/release/*.sh scripts/lib/*.sh infra/security/local/*.sh infra/security/run.sh infra/security/project-checks.sh # not the frozen eight
 	@bats tests/ tests/scripts/ infra/security/local/tests/
 
 python-check: ## ruff and pytest

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# project_checks.sh — sourced by run.sh: the checks of what a project's files may say. A pull request controls every
+# project-checks.sh — sourced by run.sh: the checks of what a project's files may say. A pull request controls every
 # one of them. Every message that holds text of the project quotes it (q), so it stays on its line.
 
 # shellcheck disable=SC2154 # root, work, sec and own are run.sh's
