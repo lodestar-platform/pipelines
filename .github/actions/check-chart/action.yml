@@ -70,7 +70,7 @@ runs:
         if [[ "$CT" == project ]]; then
           set -- --config .github/ct.yaml
         else
-          set -- --config "$OWN/policy/ct/ct.yaml" --lint-conf "$OWN/policy/ct/lintconf.yaml" --chart-yaml-schema "$OWN/policy/ct/chart_schema.yaml"
+          set -- --config "$OWN/policy/ct/ct.yaml" --lint-conf "$OWN/policy/ct/lintconf.yaml" --chart-yaml-schema "$OWN/policy/ct/chart-schema.yaml"
         fi
         PATH="$OWN/.tools/bin:$RUNNER_TEMP/yamllint/bin:$RUNNER_TEMP/yamale/bin:$PATH" ct lint "$@" --charts "$CHART" --validate-chart-schema=true --validate-yaml=true --exclude-deprecated=false
     - name: Lint and render every values file

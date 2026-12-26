@@ -15,7 +15,7 @@ from test_plan_run import commit, git
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "chart_settings.py"
-MINIMAL = ROOT / "tests" / "scripts" / "fixtures" / "minimal-chart"
+MINIMAL = ROOT / "tests" / "scripts" / "fixtures" / "chart-gate" / "pass-minimal"
 ACTION = ROOT / ".github" / "actions" / "check-chart" / "action.yml"
 
 # What the template adds to its project.yaml.
@@ -722,7 +722,7 @@ def test_the_gate_passes_the_template_s_declaration(repo, tmp_path):
             "validate-maintainers: false\n"
         ),
         ".github/l.yaml": (CT_DEFAULT / "lintconf.yaml").read_text(),
-        ".github/s.yaml": (CT_DEFAULT / "chart_schema.yaml").read_text(),
+        ".github/s.yaml": (CT_DEFAULT / "chart-schema.yaml").read_text(),
     }
     values = {
         "charts/app/values.yaml": TEMPLATE["charts/app/values.yaml"],
