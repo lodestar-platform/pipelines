@@ -630,8 +630,7 @@ def _attests_sbom(step: LDict) -> bool:
 def _sbom_attested(doc: Doc) -> bool:
     """Some job of the file attests the SBOM with push-to-registry and the exact guard."""
     return any(
-        _step_index(list(j.get("steps", [])), _attests_sbom) is not None
-        for _, j in doc.jobs()
+        _step_index(list(j.get("steps", [])), _attests_sbom) is not None for _, j in doc.jobs()
     )
 
 
