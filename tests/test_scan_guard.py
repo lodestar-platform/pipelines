@@ -218,6 +218,40 @@ def test_the_identity_of_a_chart_is_the_base_s_unless_the_change_adds_the_chart(
         assert not (repo.path / gone).exists(), gone
         assert f"`{gone}` differs" in done.summary
     assert "`new/ci/identity.yaml` belongs to a new chart" in done.summary
+    assert "::warning" in done.stdout and "new/ci/identity.yaml" in done.stdout
+
+
+@pytest.mark.parametrize("scan", ["iac", "k8s"])
+def test_a_moved_chart_does_not_bring_its_own_identity(repo, scan):
+    base = repo.commit({"charts/app/Chart.yaml": "name: a\n", CONFIG: "exceptions: {}\n"})
+    repo.commit(
+        {
+            "charts/app/Chart.yaml": None,
+            "charts/api/Chart.yaml": "name: a\n",
+            "charts/api/ci/identity.yaml": "scan: true\n",
+        }
+    )
+    done = guard(repo, repo.pull_request(base), scan, work(repo))
+    assert done.returncode == 0, done.said
+    assert not (repo.path / "charts/api/ci/identity.yaml").exists()
+    assert "`charts/api/ci/identity.yaml` differs" in done.summary
+
+
+@pytest.mark.parametrize("scan", ["iac", "k8s"])
+@pytest.mark.parametrize("parent", ["", "umbrella/"])
+def test_a_new_parent_cannot_take_a_chart_of_the_base_over(repo, scan, parent):
+    child = f"{parent}charts/app/Chart.yaml"
+    base = repo.commit({child: "name: a\n", CONFIG: "exceptions: {}\n"})
+    repo.commit({f"{parent}Chart.yaml": "name: p\n", f"{parent}ci/identity.yaml": "app: {}\n"})
+    done = guard(repo, repo.pull_request(base), scan, work(repo))
+    assert done.returncode == 1
+    assert f"{parent}Chart.yaml" in done.said and child in done.said
+
+
+def test_a_new_subchart_of_an_old_chart_is_no_new_parent(repo):
+    base = repo.commit({"c/Chart.yaml": "name: c\n", CONFIG: "exceptions: {}\n"})
+    repo.commit({"c/charts/sub/Chart.yaml": "name: s\n", "d/Chart.yaml": "name: d\n"})
+    assert guard(repo, repo.pull_request(base), "iac", work(repo)).returncode == 0
 
 
 def test_a_removed_chart_is_named(repo):

@@ -384,7 +384,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `# shellcheck disable` in a `run:` block | allowed: a reader of the change sees it (actionlint runs shellcheck with `--norc`) |
 | `.checkov.yaml`, `.checkov.yml` at the top | refused |
 | `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused; a plain new comment is refused before the scan |
-| `<chart>/ci/identity.yaml`, then `<chart>/ci/scan-iac.yaml` (the render's values) | the base's. A chart that the change adds brings its own `ci/identity.yaml`, which is named. In a chart that is there already, add that file in one pull request and the value it is needed for in the next |
+| `<chart>/ci/identity.yaml`, then `<chart>/ci/scan-iac.yaml` (the render's values) | the base's. A chart that the change adds brings its own `ci/identity.yaml`, which is named, unless the change also removes or moves a chart: move it in one pull request, and add the file in the next. A new chart above a chart of the base (`charts/` in it) is refused. In a chart that is there already, add that file in one pull request and the value it is needed for in the next |
 | `.kubescapeignore` | the base's; a change is named. `.github/changes.yml` needs no entry: in a project with a chart it is left out while it holds no `apiVersion` |
 | `infra/security/config.yaml` (exceptions of Checkov and OSV) | the base's, printed |
 | `infra/security/grant.yaml`, `.github/dependency-review-exceptions.txt` | the base's, printed |

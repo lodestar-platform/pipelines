@@ -635,7 +635,7 @@ _SHELL_COMMENT = re.compile(r"(?<![^\s;&|()])#.*")
 def _proves(step: LDict, pattern: re.Pattern[str]) -> bool:
     """The step's `run:` matches, outside its shell comments: a comment signs and verifies nothing.
     A `#` inside a quoted text is taken for a comment too, which can only add a finding."""
-    return bool(pattern.search(_SHELL_COMMENT.sub("", str(step.get("run", "")))))
+    return bool(pattern.search(_SHELL_COMMENT.sub(" #", str(step.get("run", "")))))
 
 
 def _signing_gaps(doc: Doc, job_id: str, job: LDict) -> list[Finding]:

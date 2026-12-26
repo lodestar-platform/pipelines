@@ -391,23 +391,39 @@ def iac(args: list[str]) -> None:
         git("-C", str(tree), "checkout", "--quiet", "--detach", base)
     head, old = files("HEAD"), files(base)
     for name in sorted(old):
-        if name.rpartition("/")[2] == "Chart.yaml" and name not in head:
+        if is_chart(name) and name not in head:
             removed(name)
     render_values(base, head, old)
+
+
+def is_chart(name: str) -> bool:
+    return name.rpartition("/")[2] == "Chart.yaml"
 
 
 def render_values(base: str, head: dict[str, str], old: dict[str, str]) -> None:
     """A chart is rendered for a scan with the base's values: they can switch a template off.
 
     A chart that the change adds may need its placeholders to render at all: its own identity file
-    is taken, and named."""
+    is taken, and named. Not when a chart of the base is gone: that one may have moved here. A new
+    parent of a chart of the base is refused: that chart would render with the parent's values."""
+    charts = {name.removesuffix("Chart.yaml") for name in old if is_chart(name)}
+    moved = any(f"{chart}Chart.yaml" not in head for chart in charts)
+    for name in sorted(head):
+        below = f"{name.removesuffix('Chart.yaml')}charts/"
+        taken = sorted(chart for chart in charts if chart.startswith(below))
+        if is_chart(name) and name not in old and taken:
+            raise Refused(
+                f"{shown(name)}: a new chart above {shown(taken[0] + 'Chart.yaml')}, a chart of the"
+                " default branch, which would render with the new one's values. Put it elsewhere"
+            )
     wanted = set()
     for name in set(head) | set(old):
         for values in (VALUES, IDENTITY):
             if name != values and not name.endswith(f"/{values}"):
                 continue
             chart = f"{name.removesuffix(values)}Chart.yaml"
-            if values == IDENTITY and chart in head and chart not in old:
+            if values == IDENTITY and chart in head and chart not in old and not moved:
+                print(f"::warning title=New chart::{shown(name)}: the scans render with it")
                 summary(f"`{shown(name)}` belongs to a new chart: the render takes it")
             else:
                 wanted.add(name)
@@ -434,7 +450,7 @@ def k8s(args: list[str]) -> None:
     base = config(args)
     head, old = files("HEAD"), files(base)
     for name in sorted(old):
-        if name.rpartition("/")[2] == "Chart.yaml" and name not in head:
+        if is_chart(name) and name not in head:
             removed(name)
     render_values(base, head, old)
     ignore = {".kubescapeignore"} & (set(head) | set(old))

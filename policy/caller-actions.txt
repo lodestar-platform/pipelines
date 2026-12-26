@@ -1,5 +1,6 @@
 # What a project that calls the shared workflows allows: copy these lines into its .github/allowed-actions.txt.
 # GitHub checks nested uses: too. tests/test_caller_actions.py keeps the list equal to what the workflows reach.
+# An action of another repository may call more: scripts/ci/nested-actions-check.sh in the project's gate finds that.
 actions/attest-build-provenance@*
 actions/attest-sbom@*
 actions/attest@*

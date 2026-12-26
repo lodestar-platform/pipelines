@@ -600,6 +600,11 @@ def test_a_command_beside_a_comment_still_counts(tmp_path, sign):
     assert "provenance" not in beside(tmp_path, CHART_JOB, text)
 
 
+def test_a_comment_does_not_join_two_lines():
+    step = {"run": "echo cosign # x\nsign"}
+    assert not lint._proves(step, lint._COSIGN_SIGN)
+
+
 def test_every_proof_is_read_without_the_comments():
     text = Path(lint.__file__).read_text(encoding="utf-8")
     assert "_COSIGN_SIGN.search" not in text and "_COSIGN_VERIFY.search" not in text
