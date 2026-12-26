@@ -53,8 +53,11 @@ def test_the_real_changelog_after_a_cut_gives_every_entry() -> None:
     log = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     log = log.replace("## [Unreleased]\n", "## [Unreleased]\n\n- An entry.\n", 1)
     out = notes(cut(log, "99.0.0", "2099-01-01"), "99.0.0", **KW)
-    entries = [ln[:20] for ln in log.splitlines() if ln.startswith("- ")]
-    assert [ln[:20] for ln in out.splitlines() if ln.startswith("- ")][: len(entries)] == entries
+    # only what is unreleased: on a release pull request the entries stand under a version
+    unreleased = log.split("## [Unreleased]\n", 1)[1].split("\n## [", 1)[0]
+    entries = [ln[:20] for ln in unreleased.splitlines() if ln.startswith("- ")]
+    assert entries
+    assert [ln[:20] for ln in out.splitlines() if ln.startswith("- ")] == entries
     assert len(out) < 125_000  # GitHub's limit for a release body
 
 
