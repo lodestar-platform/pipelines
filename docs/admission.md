@@ -52,6 +52,12 @@ An image below `ghcr.io/owner/repo/` is admitted only when all of this holds. It
 A statement that is missing, failed, of another profile (also a stronger one), unreadable or without the field is
 refused. Containers, init containers and ephemeral containers are judged.
 
+**The first check after a start is slow.** On a new cluster the first Pod was refused after 30 seconds, the limit of
+the webhook (`context deadline exceeded`), in two runs of two. The next check took 8 seconds, then 2. The likely cause
+is that Kyverno first fetches the signature service's keys and the image's statements. Nothing unsigned gets in: no
+answer is a refusal. A Deployment tries again by itself; for a Pod of your own, run the command again. Expect the same after
+Kyverno's Pods restart, and look at the network to `ghcr.io` and the signature service only if the third try fails too.
+
 The second policy refuses what the first one does not see:
 
 - other spellings of the path, which it would not match: any port, a trailing dot, capital letters, and the old address
