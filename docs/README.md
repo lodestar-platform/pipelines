@@ -246,11 +246,11 @@ permissions: {}
 jobs:
   images:
     permissions:
-      actions: read
+      actions: read # the CI results of the commit
       contents: read
-      packages: write
-      id-token: write
-      attestations: write
+      packages: write # the images, the signatures and the statements
+      id-token: write # keyless signing
+      attestations: write # GitHub's record of each statement
     uses: lodestar-platform/pipelines/.github/workflows/reusable-build-sign-attest.yml@vX.Y.Z
   chart:
     needs: images
@@ -452,7 +452,8 @@ a pull request to `main` and use `--all` for another base, or run the workflow o
 One pattern a line, as in the repository's Actions settings. An action is allowed only by its own line
 `OWNER/REPO[/PATH]@*`; other forms allow nothing. A link under `.github/workflows` or `.github/actions` is refused.
 In another repository's file `$/PATH` is that repository at the same commit, and needs its line too.
-A step's `uses: ./PATH` is followed wherever the folder is; it needs an `action.yml` or `action.yaml`, behind no link and
+A shared workflow called [by tag](#the-shared-workflows-by-tag) is read at that tag, and its own `./` and `$/` calls
+mean the same tag. A step's `uses: ./PATH` is followed wherever the folder is; it needs an `action.yml` or `action.yaml`, behind no link and
 inside the project.
 
 ### The settings of `pins-refresh.sh`
@@ -808,8 +809,37 @@ The project is the contract. Below `project-root` it holds:
 It exits 1 on a problem, and 2 when it finds nothing to read or cannot read a file.
 
 `--root DIR --project` checks another repository (the `workflow-hardening` gate): in **a** an action of the project is
-`./PATH`, **b** also takes another repository's workflow at a full commit with its version comment, and **c** and **d**
+`./PATH`, **b** also takes another repository's workflow at a full commit with its version comment (and the shared
+workflows [by tag](#the-shared-workflows-by-tag)), and **c** and **d**
 are off. `--files LIST` checks the files of a NUL-ended list instead of those under `.github`.
+
+### The shared workflows by tag
+
+One remote reference needs no commit: a **job's** `uses:` of
+`lodestar-platform/pipelines/.github/workflows/NAME.yml@vX.Y.Z`, `NAME` one of `reusable-ci`,
+`reusable-build-sign-attest`, `reusable-chart-release` and `reusable-override-report`, at a final tag (no leading zero,
+no suffix). A branch, `v1`, `v1.2`, a release candidate, a short commit, an expression, other capitals, another
+repository or workflow, and a step's `uses:` stay refused. Rule **b**, the hardening lint, the nested-actions check
+(which reads the workflow and what it calls at that tag) and zizmor's `unpinned-uses` take it: the gate adds a
+`ref-pin` policy for each path that the project calls so, unless the base's configuration has one for it.
+
+A job that calls `reusable-build-sign-attest.yml` or `reusable-chart-release.yml`, by such a tag or by a full commit
+with its `# vX.Y.Z` comment on the line of the value, may sign. A commit pushed to a fork of this repository looks like
+one of ours to the lint; only zizmor's online audit `impostor-commit` sees it. The hardening lint asks of it:
+
+- on the job itself exactly `actions: read`, `contents: read`, `packages: write`, `id-token: write` and
+  `attestations: write`;
+- no `secrets:` and no secret anywhere in the job;
+- a workflow that runs on `push` alone.
+
+It then asks for no signing, verifying, attesting or cache setting of that call: they are the called workflow's. All
+else in the release path is judged as before, and a project that calls its own `reusable-build.yml` still shows all
+of it. Beside such a call, every own job that holds `packages`, `id-token` or `attestations: write`, or pushes (by
+command, `--output type=registry` or `push=true`), shows it too: its own `reusable-chart-release.yml` signs and
+verifies in that job. `id-token: write` with an `environment` (a cloud login) and Scorecard's job are not counted.
+
+zizmor's online audit `ref-version-mismatch` stays on: a commit whose comment names a tag that this repository does not
+have is a finding. Before the first release there is no such tag.
 
 ## Run the checks
 

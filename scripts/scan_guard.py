@@ -250,9 +250,33 @@ def used(node: object):
             yield from used(value)
 
 
+def zizmor_config(raw: bytes, tagged: set[str]) -> bytes:
+    """zizmor wants commits: allow a tag for the shared workflows that a job calls by a final tag.
+    The other two checks judge the tag itself. A policy of the project for the same path stays; a
+    configuration that is not the expected mappings stays as it is, for zizmor to judge."""
+    import yaml
+
+    if not tagged:
+        return raw
+    try:
+        data = yaml.safe_load(raw)
+        policies = data
+        for key in ("rules", "unpinned-uses", "config", "policies"):
+            policies = policies.setdefault(key, {})
+        for path in sorted(tagged):
+            policies.setdefault(path, "ref-pin")
+    except (yaml.YAMLError, AttributeError, TypeError):
+        return raw
+    return yaml.safe_dump(data).encode()
+
+
 def workflows(args: list[str]) -> None:
     import yaml
 
+    sys.path.insert(0, str(OWN / "infra/security"))
+    from ci_hardening_lint import shared_tag_call
+
+    tagged: set[str] = set()
     out = Path(args[0])
     out.mkdir(parents=True, exist_ok=True)
     base, tracked = trusted(), files("HEAD")
@@ -278,6 +302,8 @@ def workflows(args: list[str]) -> None:
         for job in jobs.values() if isinstance(jobs, dict) else ():
             if isinstance(job, dict) and CALLED.fullmatch(str(job.get("uses"))):
                 del job["uses"]
+            elif isinstance(job, dict) and shared_tag_call(job.get("uses")):
+                tagged.add(job["uses"].partition("@")[0])
         for target in used(data):
             if not target.startswith("./"):
                 continue
@@ -293,7 +319,8 @@ def workflows(args: list[str]) -> None:
     config = next((c for c in (content(base, n) for n in ZIZMOR) if c is not None), None)
     if config is not None:
         summary("zizmor: the configuration of the default branch applies")
-    (out / "zizmor.yml").write_bytes(b"rules: {}\n" if config is None else config)
+    config = b"rules: {}\n" if config is None else config
+    (out / "zizmor.yml").write_bytes(zizmor_config(config, tagged))
     differs(base, ZIZMOR, "the change counts after its merge")
     for name in ACTIONLINT:
         if name in tracked:

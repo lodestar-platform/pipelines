@@ -798,7 +798,7 @@ step() {
   stub_curl
   uses acme/wrap
   run -0 "${SCRIPT}"
-  grep -q -- '--retry 3 --retry-connrefused --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 60 ' "${CURL_LOG}"
+  grep -q -- '--retry 7 --retry-connrefused --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 60 ' "${CURL_LOG}"
 }
 
 @test "a \$/ step in a called workflow file of another repository is read there, and has to be on the allow-list" {
@@ -812,4 +812,68 @@ step() {
   printf '%s\n' 'acme/flows/.github/actions/own@*' >>"${ALLOWED_ACTIONS_FILE}"
   run "${SCRIPT}"
   [ "${status}" -eq 0 ]
+}
+
+# The shared workflows of lodestar-platform/pipelines, called by a final tag.
+# shared_call REF: a job that calls the image release at REF. shared_fixtures: what it reaches, with STEP as the
+# one step of its action.
+SHARED=lodestar-platform/pipelines/.github/workflows/reusable-build-sign-attest.yml
+shared_call() {
+  printf 'jobs:\n  b:\n    uses: %s@%s\n' "${1%@*}" "${1##*@}" >"${T}/.github/workflows/w.yml"
+  printf '%s@*\n' "${SHARED}" lodestar-platform/pipelines/.github/actions/x \
+    lodestar-platform/pipelines/.github/workflows/inner.yml >>"${ALLOWED_ACTIONS_FILE}"
+}
+shared_fixtures() {
+  local base="${FX}/lodestar-platform/pipelines/.github"
+  mkdir -p "${base}/workflows" "${base}/actions/x"
+  printf 'jobs:\n  x:\n    steps:\n      - uses: $/.github/actions/x\n  y:\n    uses: ./.github/workflows/inner.yml\n' >"${base}/workflows/reusable-build-sign-attest.yml"
+  printf 'jobs:\n  z:\n    steps:\n      - uses: $/.github/actions/x\n' >"${base}/workflows/inner.yml"
+  printf 'runs:\n  using: composite\n  steps:\n    - %s\n' "$1" >"${base}/actions/x/action.yml"
+}
+
+@test "a shared workflow called by a final tag passes, and what it calls is read at that tag" {
+  shared_call "${SHARED}@v1.2.3"
+  shared_fixtures "uses: actions/attest@${SHA_B}"
+  fixture actions/attest 'runs: {using: node24, main: index.js}'
+  run "${SCRIPT}"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"all 1 pinned actions"* ]]
+}
+
+@test "behind a shared workflow's tag an action off the allow-list still fails" {
+  shared_call "${SHARED}@v1.2.3"
+  shared_fixtures "uses: evil/inner@${SHA_B}"
+  fixture evil/inner 'runs: {using: node24, main: index.js}'
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"calls evil/inner"* ]]
+}
+
+@test "a tag written inside a shared workflow is refused" {
+  shared_call "${SHARED}@v1.2.3"
+  shared_fixtures "uses: lodestar-platform/pipelines/.github/actions/x@v1.2.3"
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"not pinned to a full commit"* ]]
+}
+
+@test "no other reference by tag is taken" {
+  local ref
+  shared_fixtures 'run: "true"'
+  for ref in "${SHARED}@v1" "${SHARED}@v1.2" "${SHARED}@v1.2.3-rc.1" "${SHARED}@v01.2.3" "${SHARED}@main" "${SHARED}@0123456" \
+    "${SHARED/lodestar-platform/someone}@v1.2.3" "${SHARED/lodestar/Lodestar}@v1.2.3" "${SHARED/build-sign-attest/backend}@v1.2.3"; do
+    shared_call "${ref}"
+    run "${SCRIPT}"
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"${ref}"* && "${output}" == *"not pinned to a full commit"* ]]
+  done
+}
+
+@test "a shared workflow by tag as a step's action is refused" {
+  uses "${SHARED}" v1.2.3
+  printf '%s@*\n' "${SHARED}" >>"${ALLOWED_ACTIONS_FILE}"
+  shared_fixtures 'run: "true"'
+  run "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"not pinned to a full commit"* ]]
 }
