@@ -32,7 +32,7 @@ usage() {
 Usage: scan-iac.sh [SEC_OUTPUT_DIR]
 
 IaC misconfiguration scan (Checkov) over the Terraform, CloudFormation, raw Kubernetes and Helm files of PROJECT_ROOT.
-Helm charts are rendered first (helm template, default values, or the chart's ci/scan-iac.yaml).
+Helm charts are rendered first (helm template: default values, then ci/identity.yaml, then ci/scan-iac.yaml).
 
 Status in report.json: GREEN; RED findings; ERROR no readable result, or a chart that does not render; INCOMPLETE no
 finding, but files that were not scanned (unscanned, unscanned_count); SKIPPED nothing to scan, or no Helm for a chart.

@@ -92,6 +92,7 @@ esac
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) platform=linux-amd64 ;;
+  Linux-aarch64) platform=linux-arm64 ;;
   Darwin-arm64) platform=darwin-arm64 ;;
   *) die "unsupported platform $(uname -s)-$(uname -m)" ;;
 esac

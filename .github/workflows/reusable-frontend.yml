@@ -6,20 +6,40 @@ name: Frontend
 on:
   workflow_call:
     inputs:
+      run-lint:
+        description: false leaves the gate's jobs out.
+        type: boolean
+        default: true
       required-lint:
         description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      run-unit-tests:
+        description: false leaves the gate's jobs out.
         type: boolean
         default: true
       required-unit-tests:
         description: A failure blocks; false only reports it.
         type: boolean
         default: true
+      run-api-compatibility:
+        description: false leaves the gate's jobs out.
+        type: boolean
+        default: true
       required-api-compatibility:
         description: A failure blocks; false only reports it.
         type: boolean
         default: true
+      run-accessibility:
+        description: false leaves the gate's jobs out.
+        type: boolean
+        default: true
       required-accessibility:
         description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      run-lighthouse:
+        description: false leaves the gate's jobs out.
         type: boolean
         default: true
       required-lighthouse:
@@ -81,7 +101,7 @@ jobs:
   eslint:
     name: ESLint
     needs: [settings]
-    if: inputs.frontend-changed
+    if: inputs.frontend-changed && inputs.run-lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required-lint }}
@@ -108,7 +128,7 @@ jobs:
   prettier:
     name: Prettier
     needs: [settings]
-    if: inputs.frontend-changed
+    if: inputs.frontend-changed && inputs.run-lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required-lint }}
@@ -134,7 +154,7 @@ jobs:
   type-check:
     name: Type check
     needs: [settings]
-    if: inputs.frontend-changed
+    if: inputs.frontend-changed && inputs.run-lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required-lint }}
@@ -161,7 +181,7 @@ jobs:
   openapi-drift:
     name: OpenAPI drift
     needs: [settings]
-    if: inputs.backend-present && (needs.settings.outputs.present == 'true' || needs.settings.outputs.astro-present == 'true')
+    if: inputs.run-api-compatibility && inputs.backend-present && (needs.settings.outputs.present == 'true' || needs.settings.outputs.astro-present == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-api-compatibility }}
@@ -197,7 +217,7 @@ jobs:
   guards:
     name: Frontend guards
     needs: [settings]
-    if: needs.settings.outputs.present == 'true' || needs.settings.outputs.astro-present == 'true'
+    if: inputs.run-lint && (needs.settings.outputs.present == 'true' || needs.settings.outputs.astro-present == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-lint }}
@@ -233,7 +253,7 @@ jobs:
   build:
     name: Build
     needs: [settings, eslint, prettier, type-check]
-    if: inputs.frontend-changed
+    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && (inputs.run-unit-tests || inputs.run-accessibility || inputs.run-lighthouse) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-unit-tests }}
@@ -260,7 +280,7 @@ jobs:
   unit:
     name: Unit tests
     needs: [settings, build]
-    if: inputs.frontend-changed
+    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-unit-tests }}
@@ -294,7 +314,7 @@ jobs:
   integration:
     name: Integration tests and coverage
     needs: [settings, unit]
-    if: inputs.frontend-changed
+    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-unit-tests }}
@@ -330,7 +350,7 @@ jobs:
   playwright-list:
     name: Playwright config
     needs: [settings, integration]
-    if: inputs.frontend-changed
+    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required-unit-tests }}
@@ -357,7 +377,7 @@ jobs:
   a11y:
     name: Accessibility (axe)
     needs: [settings, build]
-    if: inputs.frontend-changed
+    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-accessibility }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     continue-on-error: ${{ !inputs.required-accessibility }}
@@ -405,7 +425,7 @@ jobs:
   lighthouse:
     name: Lighthouse CI
     needs: [settings, build]
-    if: inputs.frontend-changed
+    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-lighthouse }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     continue-on-error: ${{ !inputs.required-lighthouse }}

@@ -107,7 +107,10 @@ fetch_file() {
     cp "${FIXTURES}/${o}/${r}/${path}" "${TMP}/body"
     return 0
   fi
-  local url="https://raw.githubusercontent.com/${o}/${r}/${ref}/${path}" code
+  local at="${ref}" code
+  # A shared workflow's tag as a tag: a branch of the same name is not taken.
+  [[ "${o}/${r}" != "${SHARED_REPOSITORY}" || ! "${ref}" =~ ^${FINAL_TAG}$ ]] || at="refs/tags/${ref}"
+  local url="https://raw.githubusercontent.com/${o}/${r}/${at}/${path}"
   # The repo's download convention (scripts/tools.sh): bounded retries, a connect timeout and a stall limit. No -f, so a
   # 404 (try action.yaml) is told apart from an outage; curl retries 429 and 5xx itself; --max-time bounds each attempt.
   # -q: no curlrc. No -L: a redirect is a failed fetch, so the header goes to this host only.

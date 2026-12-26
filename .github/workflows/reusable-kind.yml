@@ -8,6 +8,10 @@ name: Kind
 on:
   workflow_call:
     inputs:
+      run-kind:
+        description: false leaves the gate's jobs out.
+        type: boolean
+        default: true
       required-kind:
         description: A failure of the cluster tests blocks; false only reports it.
         type: boolean
@@ -76,6 +80,7 @@ jobs:
   # The list of jobs, read and checked before any code of the project runs.
   suites:
     name: Suites
+    if: inputs.run-kind || inputs.run-dast
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: ${{ !inputs.required-kind }}
@@ -102,7 +107,7 @@ jobs:
   kind:
     name: Kind (${{ matrix.name }})
     needs: [settings, suites]
-    if: needs.suites.outputs.matrix != ''
+    if: (inputs.run-kind || inputs.run-dast) && needs.suites.outputs.matrix != ''
     runs-on: ubuntu-24.04
     # Deploy 40, suites 25; the job that runs ZAP has 15 more for it, and time for the cluster itself.
     timeout-minutes: ${{ matrix.dast && inputs.run-dast && 95 || 60 }}

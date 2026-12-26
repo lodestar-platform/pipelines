@@ -363,7 +363,7 @@ OSV-Scanner, Checkov and Kubescape go to code scanning ([below](#findings-in-cod
 | `iac-scan` | Checkov (`scan-iac.sh`) over the files and rendered charts, the bootstrap chart among them; on a pull request over the base too | report `GREEN` and exit 0, and no skipped check that the base does not have |
 | `sast` | CodeQL, `security-extended`, without a build, for Python and for JavaScript and TypeScript | every language of the project was scanned to the end, and in `production` nothing new is high or critical ([below](#codeql)) |
 | `scorecard` | OpenSSF Scorecard, on the default branch only | a readable result, and in `production` the limits ([below](#scorecard)) |
-| `advisory-scanners` | pip-audit (from every tracked `uv.lock`), OSV-Scanner, GuardDog, Kubescape (`scan-k8s.sh`) over the manifests and the charts as they render with their `ci/scan-iac.yaml` | each read everything and found nothing; exit 1, 2, 3 and 127 all fail the job, but Kubescape is off, and green, only with neither a chart nor a manifest ([below](#findings-in-code-scanning)) |
+| `advisory-scanners` | pip-audit (from every tracked `uv.lock`), OSV-Scanner, GuardDog, Kubescape (`scan-k8s.sh`) over the manifests and the charts as they render with their `ci/identity.yaml` and `ci/scan-iac.yaml` | each read everything and found nothing; exit 1, 2, 3 and 127 all fail the job, but Kubescape is off, and green, only with neither a chart nor a manifest ([below](#findings-in-code-scanning)) |
 
 No variable switches a scan off: `CODE_SECURITY` of today's workflows is not read. The dependency graph is free on
 public repositories; a private one needs the paid feature, or the floor gate fails.
@@ -384,7 +384,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `# shellcheck disable` in a `run:` block | allowed: a reader of the change sees it (actionlint runs shellcheck with `--norc`) |
 | `.checkov.yaml`, `.checkov.yml` at the top | refused |
 | `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused; a plain new comment is refused before the scan |
-| `<chart>/ci/scan-iac.yaml` (the render's values) | the base's |
+| `<chart>/ci/identity.yaml`, then `<chart>/ci/scan-iac.yaml` (the render's values) | the base's. A chart that the change adds brings its own `ci/identity.yaml`, which is named, unless the change also removes or moves a chart: move it in one pull request, and add the file in the next. A new chart above a chart of the base (`charts/` in it) is refused. In a chart that is there already, add that file in one pull request and the value it is needed for in the next |
 | `.kubescapeignore` | the base's; a change is named. `.github/changes.yml` needs no entry: in a project with a chart it is left out while it holds no `apiVersion` |
 | `infra/security/config.yaml` (exceptions of Checkov and OSV) | the base's, printed |
 | `infra/security/grant.yaml`, `.github/dependency-review-exceptions.txt` | the base's, printed |
@@ -515,3 +515,10 @@ A called workflow has one boolean input for each gate, `required-<gate id>` (`re
 jobs set `continue-on-error: ${{ !inputs.required... }}`, and GitHub then calls the call a success although a job
 failed. So each job notes its own failure and the workflow's last job reports it. An advisory job whose runner dies
 cannot note it, and counts as a success: this holds for every advisory gate, each leg of `kind` and `live-suite` too.
+
+`off` means that the gate's jobs do not run. A workflow with more than one gate is called when any of them is on, so it
+also has a boolean input `run-<gate id>` (default `true`) for each gate that may be off, and `reusable-ci.yml` passes
+`false` for one that is. A floor gate has none. A job that another job needs runs when any job that needs it runs: the
+frontends' build for the unit tests, the accessibility and Lighthouse, and the cluster job of `kind` for `dast`. So with
+`kind` off and `dast` on, the cluster job still deploys and runs the suites before ZAP. A skipped job reports
+`skipped`, which the final check takes only from a gate that is off (or whose parts do not run).

@@ -18,13 +18,22 @@ on:
       required-dependency-review:
         type: boolean
         default: true
+      run-pins:
+        type: boolean
+        default: true
       required-pins:
         type: boolean
         default: true
       required-iac-scan:
         type: boolean
         default: true
+      run-advisory-scanners:
+        type: boolean
+        default: true
       required-advisory-scanners:
+        type: boolean
+        default: true
+      run-sast:
         type: boolean
         default: true
       required-sast:
@@ -115,6 +124,7 @@ jobs:
 
   pins:
     name: Pins against the vendors
+    if: inputs.run-pins
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-pins }}
@@ -156,6 +166,7 @@ jobs:
 
   pip-audit:
     name: pip-audit
+    if: inputs.run-advisory-scanners
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-advisory-scanners }}
@@ -178,6 +189,7 @@ jobs:
 
   osv-scanner:
     name: OSV-Scanner
+    if: inputs.run-advisory-scanners
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     continue-on-error: ${{ !inputs.required-advisory-scanners }}
@@ -200,6 +212,7 @@ jobs:
 
   guarddog:
     name: GuardDog
+    if: inputs.run-advisory-scanners
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     continue-on-error: ${{ !inputs.required-advisory-scanners }}
@@ -222,6 +235,7 @@ jobs:
 
   kubescape:
     name: Kubescape
+    if: inputs.run-advisory-scanners
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     continue-on-error: ${{ !inputs.required-advisory-scanners }}
@@ -271,7 +285,7 @@ jobs:
   advisory-upload:
     name: ${{ matrix.scanner }} upload
     needs: [pip-audit, osv-scanner, kubescape]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.run-advisory-scanners }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-advisory-scanners }}
@@ -301,6 +315,7 @@ jobs:
   # sast: the languages, the scan with its verdict, and the upload, which alone may write.
   codeql-languages:
     name: Languages for CodeQL
+    if: inputs.run-sast
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: ${{ !inputs.required-sast }}
@@ -324,7 +339,7 @@ jobs:
   codeql:
     name: CodeQL (${{ matrix.language }})
     needs: [codeql-languages]
-    if: needs.codeql-languages.outputs.languages != ''
+    if: inputs.run-sast && needs.codeql-languages.outputs.languages != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     continue-on-error: ${{ !inputs.required-sast }}
@@ -371,7 +386,7 @@ jobs:
   codeql-upload:
     name: CodeQL upload (${{ matrix.language }})
     needs: [codeql-languages, codeql]
-    if: ${{ !cancelled() && needs.codeql-languages.outputs.languages != '' }}
+    if: ${{ !cancelled() && inputs.run-sast && needs.codeql-languages.outputs.languages != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-sast }}

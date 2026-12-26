@@ -629,15 +629,22 @@ def _sbom_attested(doc: Doc) -> bool:
     )
 
 
+_SHELL_COMMENT = re.compile(r"(?<![^\s;&|()])#.*")
+
+
+def _proves(step: LDict, pattern: re.Pattern[str]) -> bool:
+    """The step's `run:` matches, outside its shell comments: a comment signs and verifies nothing.
+    A `#` inside a quoted text is taken for a comment too, which can only add a finding."""
+    return bool(pattern.search(_SHELL_COMMENT.sub(" #", str(step.get("run", "")))))
+
+
 def _signing_gaps(doc: Doc, job_id: str, job: LDict) -> list[Finding]:
     steps = list(job.get("steps", []))
-    sign = _step_index(steps, lambda s: bool(_COSIGN_SIGN.search(str(s.get("run", "")))))
+    sign = _step_index(steps, lambda s: _proves(s, _COSIGN_SIGN))
     gaps: list[str] = []
     if sign is None:
         return [Finding(doc.name, job.line, "provenance", f"job {job_id} has no cosign sign step")]
-    verify = _step_index(
-        steps[sign + 1 :], lambda s: bool(_COSIGN_VERIFY.search(str(s.get("run", ""))))
-    )
+    verify = _step_index(steps[sign + 1 :], lambda s: _proves(s, _COSIGN_VERIFY))
     if verify is None:
         gaps.append("a cosign verify step after the cosign sign step")
     gaps += [
@@ -673,11 +680,9 @@ def _could_publish(doc: Doc, job_id: str, job: LDict) -> bool:
 def _unsigned_chart(doc: Doc, job_id: str, job: LDict) -> list[Finding]:
     """An own chart release signs and verifies in the job that holds the rights or pushes."""
     steps = list(job.get("steps", []))
-    sign = _step_index(steps, lambda s: bool(_COSIGN_SIGN.search(str(s.get("run", "")))))
+    sign = _step_index(steps, lambda s: _proves(s, _COSIGN_SIGN))
     if sign is not None and any(
-        _COSIGN_VERIFY.search(str(s.get("run", "")))
-        for s in steps[sign + 1 :]
-        if isinstance(s, LDict)
+        _proves(s, _COSIGN_VERIFY) for s in steps[sign + 1 :] if isinstance(s, LDict)
     ):
         return []
     msg = f"job {job_id} can publish beside a shared release: sign and verify in it (cosign)"
@@ -709,11 +714,7 @@ def check_provenance(docs: list[Doc]) -> list[Finding]:
     signer = [
         (i, j)
         for i, j in build.jobs()
-        if any(
-            _COSIGN_SIGN.search(str(s.get("run", "")))
-            for s in j.get("steps", [])
-            if isinstance(s, LDict)
-        )
+        if any(_proves(s, _COSIGN_SIGN) for s in j.get("steps", []) if isinstance(s, LDict))
     ]
     if not signer:
         msg = "no job in reusable-build.yml runs cosign sign"

@@ -119,8 +119,8 @@ STUB
   unset NESTED_ACTIONS_FIXTURES
 }
 
-# A stub curl that serves $CURL_DIR/OWNER/REPO/PATH for https://raw.githubusercontent.com/OWNER/REPO/REF/PATH (404 otherwise)
-# and logs every request.
+# A stub curl that serves $CURL_DIR/OWNER/REPO/PATH for https://raw.githubusercontent.com/OWNER/REPO/REF/PATH, REF being
+# one segment or refs/tags/TAG (404 otherwise), and logs every request.
 stub_curl_dir() {
   mkdir -p "${BATS_TEST_TMPDIR}/bin"
   cat >"${BATS_TEST_TMPDIR}/bin/curl" <<'STUB'
@@ -128,6 +128,7 @@ stub_curl_dir() {
 echo "curl $*" >> "$CURL_LOG"
 url="${*: -1}"
 while (($#)); do case "$1" in -o) out="$2"; shift ;; esac; shift; done
+url="${url/\/refs\/tags\//\/}"
 IFS=/ read -r o r _ path <<<"${url#https://raw.githubusercontent.com/}"
 if [[ -f "$CURL_DIR/$o/$r/$path" ]]; then cp "$CURL_DIR/$o/$r/$path" "$out"; printf 200; else : > "$out"; printf 404; fi
 STUB
@@ -838,6 +839,19 @@ shared_fixtures() {
   run "${SCRIPT}"
   [ "${status}" -eq 0 ]
   [[ "${output}" == *"all 1 pinned actions"* ]]
+}
+
+@test "a shared workflow's tag is fetched as a tag, never as a branch of that name" {
+  shared_call "${SHARED}@v1.2.3"
+  shared_fixtures "uses: actions/attest@${SHA_B}"
+  fixture actions/attest 'runs: {using: node24, main: index.js}'
+  stub_curl_dir
+  run "${SCRIPT}"
+  [ "${status}" -eq 0 ]
+  grep -q 'lodestar-platform/pipelines/refs/tags/v1.2.3/.github/workflows/reusable-build-sign-attest.yml' "${CURL_LOG}"
+  grep -q 'lodestar-platform/pipelines/refs/tags/v1.2.3/.github/actions/x/action.yml' "${CURL_LOG}"
+  grep -q "actions/attest/${SHA_B}/action.yml" "${CURL_LOG}"
+  if grep -q 'pipelines/v1.2.3/' "${CURL_LOG}"; then false; fi
 }
 
 @test "behind a shared workflow's tag an action off the allow-list still fails" {

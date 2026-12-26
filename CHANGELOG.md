@@ -8,6 +8,13 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- A gate that is `off` runs no job, also inside a shared workflow that runs for another gate: each job follows a
+  `run-<gate>` input that `reusable-ci.yml` sets from the plan (`docs/gates.md`, "Modes inside a called workflow").
+- `policy/caller-actions.txt` lists every workflow and action behind the shared workflows, for a project's
+  `.github/allowed-actions.txt` (`docs/README.md`, "The allow-list of `nested-actions-check.sh`").
+- The pinned tools are locked for 64-bit ARM Linux too, so an image can be built on its native runner.
+- Checkov and Kubescape render a chart with its `ci/identity.yaml`, then its `ci/scan-iac.yaml`. On a pull request both
+  are the base's; a chart that the change adds brings its own `ci/identity.yaml` (`docs/gates.md`).
 - `project.yaml` takes a `chart` block that declares what a chart has beside its values files: `resource_floor`,
   `bootstrap_script`, `rules` (a list of flavours), `render_modes`, `optional_objects`, `gmp_environment`,
   `crd_sources`, `secretstore_dir`, `cloudflared_dir`, `ci_tests`. The chart gate refuses a part's file that is not
@@ -125,6 +132,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- The hardening lint takes no shell comment for a proof of signing or verifying, and the nested-actions check fetches a
+  shared workflow's tag as a tag, so a branch of the same name is not taken.
 - The nested-actions check retries a failed fetch 7 times, not 3 (about two minutes in all): GitHub's file server can
   answer 503 for longer than a few seconds.
 - The download of the CRD sources waits longer for a busy server: five attempts over about two minutes, not three over

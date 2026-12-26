@@ -14,7 +14,7 @@
 #   SKIPPED    no manifests, or none that holds a resource
 # A run that stops early leaves report.json at ERROR, "the run did not finish", and an empty SARIF.
 #
-# A chart is rendered with the Helm on PATH and its ci/scan-iac.yaml (../../../scripts/lib/chart.sh); Kubescape reads a
+# A chart is rendered with the Helm on PATH, its ci/identity.yaml and ci/scan-iac.yaml (../../../scripts/lib/chart.sh); Kubescape reads a
 # copy of the project with the rendered files at the templates' paths, and their findings are put at line 1. A chart that
 # does not render, or no helm, leaves the scan INCOMPLETE.
 #
