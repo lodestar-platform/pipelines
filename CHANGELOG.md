@@ -9,8 +9,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 ### Fixed
 
 - **`CI OK` could not pass on a pull request with the profile `standard` or `production`.** `ai-review` is advisory
-  there and no job of the shared CI runs it, and the final check failed for every planned gate without a job. It now
-  warns for an advisory gate and still fails for a required one.
+  there and no job of the shared CI runs it: a project has its own workflow for it, or none. The final check failed for
+  it and now only names it. Every other gate still needs a job, an advisory one too.
 
 ## [1.0.0] - 2026-12-26
 

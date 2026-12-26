@@ -27,6 +27,9 @@ import parts as project_parts
 from gate_planner import CONTEXTS, MODES, PROFILES, PlanError, clean, load_gates, need
 
 RESULTS = ("success", "failure", "cancelled", "skipped")
+# No job of the shared CI runs these: a project has its own workflow for them, or none.
+# They are never required (gate_planner.py).
+PROJECTS_OWN = frozenset({"ai-review"})
 
 
 def no_repeats(pairs: list) -> dict:
@@ -166,9 +169,9 @@ def check(
     run_by = {gate for gates in jobs.values() for gate in gates}
     for gate, mode in sorted(modes.items()):
         if mode != "off" and gate not in run_by and gate not in elsewhere(modes, jobs):
-            # Named and not a failure when advisory: `ai-review` is the project's own workflow.
             line = f"gate {gate} ({mode}): no job runs it"
-            (problems if mode == "required" else warnings).append(line)
+            own = gate in PROJECTS_OWN and mode == "advisory"
+            (warnings if own else problems).append(line)
     if not releases:
         for gate in elsewhere(modes, jobs):
             line = (

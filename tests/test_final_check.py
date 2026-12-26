@@ -203,7 +203,7 @@ def test_a_gate_of_no_job_still_fails_beside_the_released_ones(run):
     assert "gate workflow-hardening (required): no job runs it" in out
 
 
-def test_an_advisory_gate_of_no_job_is_named_and_does_not_fail(run):
+def test_the_projects_own_ai_review_is_named_and_does_not_fail(run):
     jobs = {"a": ["secret-scan", "workflow-hardening", "dependency-review"]}
     plan = make_plan("pull_request", ai_review="advisory")
     code, out, err = run(plan, results(a="success"), jobs, floor=False)
