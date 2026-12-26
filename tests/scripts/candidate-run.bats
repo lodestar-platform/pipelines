@@ -81,7 +81,11 @@ case "${key}" in
   user) echo '{"id":4242,"login":"octo"}' ;;
   close | status) ;;
   view) cat "${STUB_DIR}/view-$((count + 1)).json" 2>/dev/null || cat "${STUB_DIR}/view.json" ;;
-  *) cat "${STUB_DIR}/${key}.json" ;;
+  *)
+    all="$*" page=""
+    [[ "${all}" != *"&page="[2-9]* ]] || page="-page${all##*&page=}"
+    cat "${STUB_DIR}/${key}${page}.json"
+    ;;
 esac
 STUB
   # blocked NAME: say that the call started, then wait until the test removes block-NAME. A signal ends it.
@@ -357,6 +361,33 @@ check() { printf '{"name":"%s","status":"completed","conclusion":"%s"}' "$1" "${
   candidate
   [ "${status}" -eq 0 ]
   [ "$(states)" = "pending success " ]
+}
+
+# many N: N successful checks, one JSON object per line.
+many() { jq -cn --argjson n "$1" 'range($n) | {name: "job \(.)", conclusion: "success"}'; }
+
+@test "candidate-run: more than 100 checks are read to the last page" {
+  for case in success failure; do
+    many 100 | jq -cs '{total_count: 150, check_runs: .}' >"${STUB_DIR}/checks.json"
+    { many 49; jq -cn --arg c "${case}" '{name: "ci / CI OK", conclusion: $c}'; } |
+      jq -cs '{total_count: 150, check_runs: .}' >"${STUB_DIR}/checks-page2.json"
+    rm -f "${STUB_DIR}/calls"
+    candidate
+    [ "$(states)" = "pending ${case} " ] || { echo "${case}: ${output}"; false; }
+    calls | grep -q 'check-runs?per_page=100&page=2'
+  done
+}
+
+@test "candidate-run: a second page that is missing or short is no answer, never green" {
+  export CANDIDATE_MINUTES=2
+  checks "$(check 'ci / CI OK')" | jq -c '.total_count = 150' >"${STUB_DIR}/checks.json"
+  for page in '' '{"total_count":150,"check_runs":[]}'; do
+    printf '%s' "${page}" >"${STUB_DIR}/checks-page2.json"
+    rm -f "${STUB_DIR}/calls"
+    candidate
+    [ "${status}" -eq 1 ]
+    [ "$(states)" = "pending error " ]
+  done
 }
 
 @test "candidate-run: without a called CI OK, or with any CI OK not green, it is a failure" {

@@ -157,7 +157,23 @@ version="v$(jq -r '."."' <<<"${manifest}")"
 
 # A check named CI OK, or the CI OK of a called workflow ("ci / CI OK"). A project keeps its own CI OK beside it.
 CI_OK='[.check_runs[] | select(.name == "CI OK" or (.name | endswith(" / CI OK")))]'
-checks="$(ask_gh api "repos/${SOURCE}/commits/${sha}/check-runs?per_page=100")" || die 1 "cannot read the checks of ${sha}"
+# checks_of REPOSITORY COMMIT: every check of the commit as {check_runs: [{name, conclusion}]}. A project with the shared CI
+# has more than one page of 100. An answer that is not whole fails.
+checks_of() {
+  local page answer all='[]' total
+  for page in 1 2 3 4 5 6 7 8 9; do
+    answer="$(call_gh api "repos/$1/commits/$2/check-runs?per_page=100&page=${page}")" || return 1
+    total="$(jq -er '.total_count | numbers' <<<"${answer}" 2>/dev/null)" || return 1
+    all="$(jq -ces '.[0] + (.[1].check_runs | map({name, conclusion}))' <<<"${all} ${answer}" 2>/dev/null)" || return 1
+    if jq -e --argjson total "${total}" 'length == $total' <<<"${all}" >/dev/null; then
+      jq -c '{check_runs: .}' <<<"${all}"
+      return 0
+    fi
+  done
+  return 1
+}
+checks="$(checks_of "${SOURCE}" "${sha}" || checks_of "${SOURCE}" "${sha}" || checks_of "${SOURCE}" "${sha}")" ||
+  die 1 "cannot read the checks of ${sha}"
 jq -e "${CI_OK} | length > 0 and all(.conclusion == \"success\")" <<<"${checks}" >/dev/null ||
   die 1 "the CI of pull request ${number} is not green"
 
@@ -233,8 +249,7 @@ look() {
   # An answer that is not whole is no answer.
   jq -e '(.workflow_runs | length) > 0 and .total_count == (.workflow_runs | length)
     and all(.workflow_runs[]; .status == "completed")' <<<"${answer}" >/dev/null 2>&1 || return 0
-  found="$(call_gh api "repos/${project}/commits/${commit}/check-runs?per_page=100")" || return 0
-  jq -e '.total_count == (.check_runs | length)' <<<"${found}" >/dev/null 2>&1 || return 0
+  found="$(checks_of "${project}" "${commit}")" || return 0
   if ! jq -e 'all(.workflow_runs[]; .conclusion == "success" or .conclusion == "skipped")' <<<"${answer}" >/dev/null; then
     seen=red why="a run is red"
   elif jq -e "${CI_OK} | any(.name | endswith(\" / CI OK\")) | not" <<<"${found}" >/dev/null; then
