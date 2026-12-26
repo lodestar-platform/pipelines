@@ -35,8 +35,12 @@ answers() {
   echo '{".":"1.2.3"}' >"${STUB_DIR}/manifest.json"
   checks '{"name":"CI OK","status":"completed","conclusion":"success"}' >"${STUB_DIR}/release-checks.json"
   checks '{"name":"ci / CI OK","status":"completed","conclusion":"success"}' >"${STUB_DIR}/checks.json"
-  runs '{"status":"completed","conclusion":"success"}' '{"status":"completed","conclusion":"skipped"}' \
-    >"${STUB_DIR}/runs.json"
+  runs "$(called "${sha}")" '{"status":"completed","conclusion":"skipped"}' >"${STUB_DIR}/runs.json"
+}
+# called SHA [WORKFLOW]: a successful run that called this shared workflow at SHA.
+called() {
+  local path="lodestar-platform/pipelines/.github/workflows/${2:-reusable-ci.yml}@$1"
+  printf '{"status":"completed","conclusion":"success","referenced_workflows":[{"path":"%s","sha":"%s"}]}' "${path}" "$1"
 }
 pull() { printf '{"number":7,"state":"%s","isCrossRepository":%s,"headRefOid":"%s"}\n' "$@"; }
 list() {
@@ -68,11 +72,10 @@ echo "$((count + 1))" >"${STUB_DIR}/n-${key}"
 # fail-KEY / hang-KEY hold how many calls of that kind fail or hang.
 ((count >= $(cat "${STUB_DIR}/fail-${key}" 2>/dev/null || echo 0))) || { echo "HTTP 502" >&2; exit 1; }
 ((count >= $(cat "${STUB_DIR}/hang-${key}" 2>/dev/null || echo 0))) || exec /usr/bin/sleep 20
-# block-KEY: say that the call started, then wait until the test removes the file.
-if [[ -e "${STUB_DIR}/block-${key}" ]]; then
-  : >"${STUB_DIR}/in-${key}"
-  for _ in {1..200}; do [[ -e "${STUB_DIR}/block-${key}" ]] && /usr/bin/sleep 0.05; done
-fi
+# block-KEY, or block-KEY-N for the Nth such call. Like gh and git, the wait takes the signals again.
+for name in "${key}" "${key}-$((count + 1))"; do
+  [[ ! -e "${STUB_DIR}/block-${name}" ]] || bash "${STUB_DIR}/../bin/blocked" "${name}" || exit 1
+done
 case "${key}" in
   create) echo "https://github.com/lodestar-platform/fullstack_template/pull/99" ;;
   user) echo '{"id":4242,"login":"octo"}' ;;
@@ -81,12 +84,24 @@ case "${key}" in
   *) cat "${STUB_DIR}/${key}.json" ;;
 esac
 STUB
+  # blocked NAME: say that the call started, then wait until the test removes block-NAME. A signal ends it.
+  cat >"${BATS_TEST_TMPDIR}/bin/blocked" <<'STUB'
+exec env --default-signal=INT,TERM,HUP bash -c '
+  : >"${STUB_DIR}/in-$1"
+  for _ in {1..200}; do
+    [[ -e "${STUB_DIR}/block-$1" ]] || exit 0
+    /usr/bin/sleep 0.05
+  done' blocked "$1"
+STUB
   cat >"${BATS_TEST_TMPDIR}/bin/git" <<'STUB'
 #!/usr/bin/env bash
 case " $* " in
   *" clone "* | *" push "* | *" ls-remote "*) printf 'git %s\n' "$*" >>"${STUB_DIR}/calls" ;;
 esac
 if [[ " $* " == *" push "* && " $* " == *" --delete "* && -e "${STUB_DIR}/fail-delete" ]]; then exit 1; fi
+if [[ " $* " == *" --delete "* && -e "${STUB_DIR}/block-delete" ]]; then
+  bash "${STUB_DIR}/../bin/blocked" delete || exit 1
+fi
 args=()
 for arg in "$@"; do
   [[ "${arg}" != git@github.com:* ]] || arg="file://${STUB_REMOTE}"
@@ -97,9 +112,10 @@ STUB
   # One second in place of the real limit; the arguments are `[--foreground] -k N LIMIT COMMAND…`.
   cat >"${BATS_TEST_TMPDIR}/bin/timeout" <<'STUB'
 #!/usr/bin/env bash
-[[ "$1" != --foreground ]] || shift
+foreground=()
+[[ "$1" != --foreground ]] || { foreground=("$1") && shift; }
 shift 3
-exec /usr/bin/timeout -k 1 2 "$@"
+exec /usr/bin/timeout ${foreground[@]+"${foreground[@]}"} -k 1 2 "$@"
 STUB
   cat >"${BATS_TEST_TMPDIR}/bin/sleep" <<'STUB'
 #!/usr/bin/env bash
@@ -309,8 +325,23 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))' "${script}" "$1"
   [ "$(states)" = "pending success " ]
 }
 
+@test "candidate-run: green needs a successful run that called reusable-ci.yml at the candidate's commit" {
+  local ran='{"status":"completed","conclusion":"success"}'
+  local other=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  for found in "$(called "${other}")" "${ran}" "$(called "${sha}" reusable-chart.yml)" \
+    "$(called "${sha}" | sed 's/"conclusion":"success"/"conclusion":"skipped"/')"; do
+    rm -f "${STUB_DIR}/calls"
+    runs "${ran}" "${found}" >"${STUB_DIR}/runs.json"
+    candidate
+    [ "${status}" -eq 1 ] || { echo "${found}: ${status}"; false; }
+    [[ "${output}" == *"no successful run called reusable-ci.yml"* ]]
+    [ "$(states)" = "pending failure " ]
+    cleaned
+  done
+}
+
 @test "candidate-run: a red run is a failure" {
-  runs '{"status":"completed","conclusion":"success"}' '{"status":"completed","conclusion":"failure"}' \
+  runs "$(called "${sha}")" '{"status":"completed","conclusion":"failure"}' \
     >"${STUB_DIR}/runs.json"
   candidate
   [ "${status}" -eq 1 ]
@@ -318,15 +349,29 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))' "${script}" "$1"
   cleaned
 }
 
-@test "candidate-run: no CI OK, a red one or two of them are a failure" {
-  local ok='{"name":"ci / CI OK","status":"completed","conclusion":"success"}'
-  for found in '{"name":"lint","status":"completed","conclusion":"success"}' \
-    '{"name":"ci / CI OK","status":"completed","conclusion":"skipped"}' two \
-    '{"name":"NOT CI OK","status":"completed","conclusion":"success"}'; do
+# check NAME [CONCLUSION]
+check() { printf '{"name":"%s","status":"completed","conclusion":"%s"}' "$1" "${2:-success}"; }
+
+@test "candidate-run: the project's own CI OK and the called one both green are green" {
+  checks "$(check 'CI OK')" "$(check 'ci / CI OK')" >"${STUB_DIR}/checks.json"
+  candidate
+  [ "${status}" -eq 0 ]
+  [ "$(states)" = "pending success " ]
+}
+
+@test "candidate-run: without a called CI OK, or with any CI OK not green, it is a failure" {
+  for case in outer-only none red-called red-outer skipped other-name; do
+    case "${case}" in
+      outer-only) checks "$(check 'CI OK')" ;;
+      none) checks "$(check lint)" ;;
+      red-called) checks "$(check 'CI OK')" "$(check 'ci / CI OK' failure)" ;;
+      red-outer) checks "$(check 'CI OK' failure)" "$(check 'ci / CI OK')" ;;
+      skipped) checks "$(check 'ci / CI OK' skipped)" ;;
+      other-name) checks "$(check 'NOT CI OK')" ;;
+    esac >"${STUB_DIR}/checks.json"
     rm -f "${STUB_DIR}/calls"
-    if [[ "${found}" == two ]]; then checks "${ok}" "${ok}"; else checks "${found}"; fi >"${STUB_DIR}/checks.json"
     candidate
-    [ "${status}" -eq 1 ] || { echo "${found}: ${status}"; false; }
+    [ "${status}" -eq 1 ] || { echo "${case}: ${status}"; false; }
     [ "$(states)" = "pending failure " ]
     cleaned
   done
@@ -375,7 +420,8 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))' "${script}" "$1"
   candidate
   [ "${status}" -eq 1 ]
   [[ "${output}" == *"old commit"* ]]
-  calls | grep -q "statuses/${sha} -f state=success .*old commit"
+  [ "$(states)" = "pending error " ]
+  calls | grep -q "statuses/${sha} -f state=error .*old commit"
   cleaned
 }
 
@@ -434,6 +480,81 @@ interrupted() {
 @test "candidate-run: INT during the wait cleans up, also when it is sent again" { interrupted INT 130; }
 @test "candidate-run: TERM during the wait cleans up" { interrupted TERM 143; }
 @test "candidate-run: HUP during the wait cleans up" { interrupted HUP 129; }
+
+# in_group: the script in a process group of its own, as on a terminal; sets `pid`.
+in_group() {
+  (exec setsid env --default-signal=INT,TERM,HUP bash "${script}" --yes >"${BATS_TEST_TMPDIR}/out" 2>&1 3>&-) &
+  pid=$!
+  for _ in {1..200}; do
+    [[ "$(ps -o pgid= -p "${pid}" | tr -d ' ')" != "${pid}" ]] || return 0
+    /usr/bin/sleep 0.05
+  done
+  return 1
+}
+
+# to_group SIGNAL: to every process of that group, as a key on the terminal does.
+to_group() {
+  [[ "${pid}" =~ ^[1-9][0-9]+$ ]] && kill "-$1" -- "-${pid}"
+}
+
+@test "candidate-run: a signal during the last look at the pull request never writes success" {
+  local signal code
+  for signal in INT TERM HUP; do
+    rm -f "${STUB_DIR}/calls" "${STUB_DIR}"/n-* "${STUB_DIR}"/in-*
+    : >"${STUB_DIR}/block-view-2"
+    in_group
+    seen "${STUB_DIR}/in-view-2"
+    to_group "${signal}"
+    rm -f "${STUB_DIR}/block-view-2"
+    code=0
+    wait "${pid}" || code=$?
+    [ "${code}" -gt 128 ] || { cat "${BATS_TEST_TMPDIR}/out"; false; }
+    [ "$(states)" = "pending error " ]
+    cleaned
+  done
+}
+
+# hit_twice NAME: a green run; two INT to its whole group while the clean-up's call NAME goes.
+hit_twice() {
+  : >"${STUB_DIR}/block-$1"
+  in_group
+  seen "${STUB_DIR}/in-$1"
+  to_group INT
+  /usr/bin/sleep 0.2
+  to_group INT
+  /usr/bin/sleep 0.2
+  rm -f "${STUB_DIR}/block-$1"
+  local code=0
+  wait "${pid}" || code=$?
+  cat "${BATS_TEST_TMPDIR}/out"
+  [ "${code}" -eq 0 ]
+  [ "$(states)" = "pending success " ]
+  cleaned
+}
+
+@test "candidate-run: Ctrl-C twice does not stop the deletion of the branch" { hit_twice delete; }
+@test "candidate-run: Ctrl-C twice does not stop the closing of the draft" { hit_twice close; }
+
+@test "candidate-run: without setsid the clean-up still has a group of its own" {
+  mkdir "${BATS_TEST_TMPDIR}/system"
+  cp -s /usr/bin/* "${BATS_TEST_TMPDIR}/system/" 2>/dev/null || true
+  rm "${BATS_TEST_TMPDIR}/system/setsid"
+  command -v jq >"${BATS_TEST_TMPDIR}/jq-path"
+  ln -sf "$(cat "${BATS_TEST_TMPDIR}/jq-path")" "${BATS_TEST_TMPDIR}/system/jq"
+  : >"${STUB_DIR}/block-delete"
+  (exec setsid env --default-signal=INT,TERM,HUP PATH="${BATS_TEST_TMPDIR}/bin:${BATS_TEST_TMPDIR}/system" \
+    bash "${script}" --yes >"${BATS_TEST_TMPDIR}/out" 2>&1 3>&-) &
+  pid=$!
+  seen "${STUB_DIR}/in-delete"
+  to_group INT
+  /usr/bin/sleep 0.2
+  rm -f "${STUB_DIR}/block-delete"
+  local code=0
+  wait "${pid}" || code=$?
+  cat "${BATS_TEST_TMPDIR}/out"
+  [ "${code}" -eq 0 ]
+  cleaned
+}
 
 @test "candidate-run: make passes the project and the number as options" {
   run make -n -C "${BATS_TEST_DIRNAME}/../.." candidate-run PROJECT=a/b PR=7

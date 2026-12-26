@@ -24,9 +24,12 @@ die() { # STATUS MESSAGE
   exit "$1"
 }
 
-# Every call of gh and every git call that leaves this machine goes through these, with a time limit.
-call_gh() { timeout -k 10 "${CALL_SECONDS}" gh "$@" </dev/null; }
-call_git() { timeout --foreground -k 10 "${GIT_SECONDS}" git "$@"; }
+# Every call of gh and every git call that leaves this machine goes through these, with a time limit. During the
+# clean-up `apart` puts each in a session of its own, where no key of the terminal reaches it: git and gh take the
+# signals again although this shell ignores them. Without setsid, timeout without --foreground gives a process group.
+apart=() foreground=(--foreground)
+call_gh() { ${apart[@]+"${apart[@]}"} timeout -k 10 "${CALL_SECONDS}" gh "$@" </dev/null; }
+call_git() { ${apart[@]+"${apart[@]}"} timeout ${foreground[@]+"${foreground[@]}"} -k 10 "${GIT_SECONDS}" git "$@"; }
 # ask_gh ARGS: for a call that may be repeated; prints the answer of the first of 3 tries that works.
 ask_gh() {
   local out
@@ -105,6 +108,14 @@ finish() {
   local code=$?
   trap '' INT TERM HUP PIPE
   set +e
+  # Outside the terminal's group SSH cannot ask for anything there, so it must not try.
+  foreground=()
+  export SSH_ASKPASS_REQUIRE=never
+  if command -v setsid >/dev/null 2>&1; then
+    apart=(setsid -w)
+  else
+    export GIT_SSH_COMMAND='ssh -o BatchMode=yes'
+  fi
   if ((changing)); then
     status "${verdict}" "${reason}" || code=$((code ? code : 1))
     clean_up || code=$((code ? code : 1))
@@ -115,7 +126,7 @@ finish() {
 # A second signal is ignored from the first one on, so the clean-up runs to its end.
 stop() { # CODE
   trap '' INT TERM HUP
-  reason="the run was interrupted"
+  verdict=error reason="the run was interrupted"
   exit "$1"
 }
 trap finish EXIT
@@ -144,7 +155,7 @@ manifest="$(ask_gh api -H "Accept: application/vnd.github.raw+json" \
 version="v$(jq -r '."."' <<<"${manifest}")"
 [[ "${version}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 1 "not a release version: ${version}"
 
-# A check named CI OK, or the CI OK of a called workflow ("ci / CI OK").
+# A check named CI OK, or the CI OK of a called workflow ("ci / CI OK"). A project keeps its own CI OK beside it.
 CI_OK='[.check_runs[] | select(.name == "CI OK" or (.name | endswith(" / CI OK")))]'
 checks="$(ask_gh api "repos/${SOURCE}/commits/${sha}/check-runs?per_page=100")" || die 1 "cannot read the checks of ${sha}"
 jq -e "${CI_OK} | length > 0 and all(.conclusion == \"success\")" <<<"${checks}" >/dev/null ||
@@ -226,12 +237,16 @@ look() {
   jq -e '.total_count == (.check_runs | length)' <<<"${found}" >/dev/null 2>&1 || return 0
   if ! jq -e 'all(.workflow_runs[]; .conclusion == "success" or .conclusion == "skipped")' <<<"${answer}" >/dev/null; then
     seen=red why="a run is red"
-  elif jq -e "${CI_OK} | length == 0" <<<"${found}" >/dev/null; then
-    seen=missing why="there is no CI OK check"
-  elif jq -e "${CI_OK} | length == 1 and .[0].conclusion == \"success\"" <<<"${found}" >/dev/null; then
-    seen=green why="every run passed, CI OK too"
+  elif jq -e "${CI_OK} | any(.name | endswith(\" / CI OK\")) | not" <<<"${found}" >/dev/null; then
+    seen=missing why="there is no CI OK check of a called workflow"
+  elif ! jq -e "${CI_OK} | all(.conclusion == \"success\")" <<<"${found}" >/dev/null; then
+    seen=red why="a CI OK check is not successful"
+  elif ! jq -e --arg path "${SOURCE}/.github/workflows/reusable-ci.yml@" --arg sha "${sha}" 'any(.workflow_runs[];
+    .conclusion == "success" and any(.referenced_workflows[]?; (.path | startswith($path)) and .sha == $sha))' \
+    <<<"${answer}" >/dev/null; then
+    seen=red why="no successful run called reusable-ci.yml at the candidate's commit"
   else
-    seen=red why="CI OK is not one successful check"
+    seen=green why="every run passed, CI OK too"
   fi
 }
 
@@ -248,14 +263,16 @@ while :; do
   ((round < minutes * 2)) || die 1 "${reason}"
   sleep 30
 done
-if [[ "${seen}" == green ]]; then verdict=success; else verdict=failure; fi
 reason="${why}"
+[[ "${seen}" == green ]] || verdict=failure
 
 moved=0
 if ! pull="$(view)" || [[ "$(jq -r .headRefOid <<<"${pull}")" != "${sha}" ]]; then
   moved=1
   reason="for the old commit: the pull request moved or could not be read; ${why}"
 fi
+# success only for a head that was seen unchanged.
+[[ "${seen}" != green ]] || ((moved)) || verdict=success
 if [[ "${seen}" == green ]]; then say "green: ${why}"; else say "red: ${why}"; fi
 ((! moved)) || say "this result is for the old commit ${sha}: run it again"
 [[ "${seen}" == green ]] && ((! moved)) || exit 1

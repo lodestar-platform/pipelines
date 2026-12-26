@@ -451,10 +451,17 @@ What it changes:
 Expected: the draft's runs start, and after them the run says `green`, writes `success` and exits 0. It waits at most
 90 minutes (`CANDIDATE_MINUTES`).
 
-Red (`failure`, exit 1): a run of the commit did not end `success` or `skipped`, or there was not exactly one successful
-`CI OK` check. Open the draft that the status links to, fix it here, merge, and run it again on the new head. `error`
-means no verdict: interrupted, out of time or a step failed. A result "for the old commit" means that the release pull
-request moved during the run.
+Green means all of these:
+
+- every run of the draft's commit ended `success` or `skipped`;
+- there is a check ending in ` / CI OK` (the called workflow's), and it and every other `CI OK` check ended `success`;
+- a successful run called `reusable-ci.yml` at the candidate's commit, so the candidate really ran.
+
+Red (`failure`, exit 1): one of these does not hold; the status says which. Open the draft that the status links to, fix
+it here, merge, and run it again on the new head. `error` means no verdict: interrupted, out of time or a step failed.
+A result "for the old commit" means that the release pull request moved during the run; it is never `success`.
+
+The clean-up runs apart from the terminal, so a second Ctrl-C does not stop it.
 
 If the clean-up failed, the run prints the commands. By hand:
 
