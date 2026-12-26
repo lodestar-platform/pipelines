@@ -23,6 +23,12 @@ Checks (ids are stable):
   a job with an environment), timeouts, no-dry-run-env, documented-permissions, no-release-cache
   (the release path uses no build cache, no actions/cache and no setup-* cache).
 
+The one remote reference known by name: a job's call of a workflow that lodestar-platform/pipelines
+offers to callers (SHARED_WORKFLOWS), at a final tag vX.Y.Z or at a full commit with its version
+comment. A call of its image or chart release (SHARED_RELEASES) is a signing caller: exactly
+SHARED_GRANTS on the job, no secret, push only; what it signs, verifies, attests and caches is that
+workflow's own business.
+
 Known limitation: image-digest accepts a value that is one whole ``${{ }}`` expression (a digest
 computed at run time, verified by the image-verify step); it cannot see through the expression.
 """
@@ -83,6 +89,57 @@ _BY_NAME = re.compile(r"^\$\{\{ secrets\.(\w+) \}\}$")
 _REUSABLE_REF = "./" + REUSABLE_BUILD
 _SIGNING_REFS = {"./" + w for w in SIGNING_WORKFLOWS}
 _SIGNERS = " or ".join(w.rsplit("/", 1)[-1] for w in SIGNING_WORKFLOWS)  # for the messages
+# The shared CI. These lists are the one place; check_workflows.py and scan_guard.py import them and
+# nested-actions-check.sh holds a copy that a test compares.
+SHARED_REPOSITORY = "lodestar-platform/pipelines"
+SHARED_RELEASES = ("reusable-build-sign-attest.yml", "reusable-chart-release.yml")
+SHARED_WORKFLOWS = ("reusable-ci.yml", *SHARED_RELEASES, "reusable-override-report.yml")
+# What docs/README.md gives a call of a release, no more and no less.
+SHARED_GRANTS = {
+    "actions": "read",
+    "contents": "read",
+    "packages": "write",
+    "id-token": "write",
+    "attestations": "write",
+}
+_NUMBER = r"(?:0|[1-9][0-9]*)"
+_FINAL_TAG = rf"v{_NUMBER}\.{_NUMBER}\.{_NUMBER}"
+_SHARED_REF = re.compile(
+    rf"{re.escape(SHARED_REPOSITORY)}/\.github/workflows/"
+    rf"(?P<name>{'|'.join(map(re.escape, SHARED_WORKFLOWS))})"
+    rf"@(?:(?P<tag>{_FINAL_TAG})|[0-9a-f]{{40}})"
+)
+
+
+def _accepted(names: tuple[str, ...]) -> str:
+    return f"{SHARED_REPOSITORY}/.github/workflows/{{{','.join(names)}}}@vX.Y.Z"
+
+
+ACCEPTED_BY_TAG = _accepted(SHARED_WORKFLOWS)
+ACCEPTED_RELEASES = _accepted(SHARED_RELEASES) + " (or a full commit with its '# vX.Y.Z' comment)"
+
+
+def shared_tag_call(ref: object) -> bool:
+    """A job's `uses:` that names a shared workflow by a final tag."""
+    match = _SHARED_REF.fullmatch(ref) if isinstance(ref, str) else None
+    return bool(match and match["tag"])
+
+
+# The version comment of a shared workflow called by commit, as rest_of_line gives it.
+SHARED_COMMENT = re.compile(rf"\s+#\s+{_FINAL_TAG}(\s.*)?$")
+
+
+def rest_of_line(source: str, end: int, style: str | None) -> str:
+    """What follows a scalar on the line of its value. A block scalar has no room for a comment
+    there. The lint and check_workflows.py read a version comment from this alone."""
+    return "" if style in ("|", ">") else source[end:].split("\n", 1)[0]
+
+
+def _uses_comment(doc: Doc, holder: LDict) -> str:
+    end = holder.value_ends.get("uses")
+    return rest_of_line(doc.text, *end) if end else ""
+
+
 _CLOUD_LOGIN_REF = (
     "./.github/workflows/deploy.yml"  # its caller grants id-token for the cloud login
 )
@@ -104,6 +161,7 @@ _IMAGE_PUSH_RUN = re.compile(
     r"|\bdocker\s+buildx\s+imagetools\s+create\b|\bskopeo\s+copy\b"
     r"|\bcosign\s+(?:sign|attest)\b"
     r"|\b(?:buildah|podman|oras)\s+push\b|\bcrane\s+(?:push|copy|cp)\b"
+    r"|(?<![\w-])(?:--output|-o)(?:\s|\\\n|=|[\"'])+type=registry\b|\bpush=true\b"
 )
 _REGISTRY_OUTPUT = re.compile(r"type=registry|\bpush=true\b")
 _PUSH_ACTION = re.compile(r"^(?:[\w.-]+/)?[\w.-]*(?:build-push-action|bake-action)@")
@@ -118,6 +176,8 @@ class LDict(dict[str, Any]):
         super().__init__()
         self.line = line
         self.key_lines: dict[str, int] = {}
+        # Of a scalar value: where it ends in the text, and its style.
+        self.value_ends: dict[str, tuple[int, str | None]] = {}
 
 
 class LList(list[Any]):
@@ -138,6 +198,8 @@ def _convert(node: yaml.Node) -> Any:
             key = str(key_node.value)
             mapping[key] = _convert(value_node)
             mapping.key_lines[key] = key_node.start_mark.line + 1
+            if isinstance(value_node, yaml.ScalarNode):
+                mapping.value_ends[key] = (value_node.end_mark.index, value_node.style)
         return mapping
     if isinstance(node, yaml.SequenceNode):
         seq = LList(line)
@@ -245,10 +307,21 @@ def _env_maps(doc: Doc) -> Iterator[LDict]:
 Check = Callable[[Doc], list[Finding]]
 
 
+def _shared_release(doc: Doc, job: LDict) -> str | None:
+    """The shared release that the job calls, by a final tag or a commented commit; else None."""
+    ref = job.get("uses")
+    match = _SHARED_REF.fullmatch(ref) if isinstance(ref, str) else None
+    if not match or match["name"] not in SHARED_RELEASES:
+        return None
+    if not match["tag"] and not SHARED_COMMENT.match(_uses_comment(doc, job)):
+        return None
+    return match["name"]
+
+
 def check_pinned_uses(doc: Doc) -> list[Finding]:
     found: list[Finding] = []
-    holders: list[LDict] = [j for _, j in doc.jobs()] + list(doc.steps())
-    for holder in holders:
+    jobs: list[LDict] = [j for _, j in doc.jobs()]
+    for holder in jobs + list(doc.steps()):
         ref = holder.get("uses")
         if not isinstance(ref, str):
             continue
@@ -267,13 +340,18 @@ def check_pinned_uses(doc: Doc) -> list[Finding]:
                     )
                 )
             continue
+        is_job = any(holder is j for j in jobs)
+        if is_job and shared_tag_call(holder["uses"]):
+            continue
         if not _SHA_REF.match(ref):
-            found.append(
-                Finding(
-                    doc.name, line, "pinned-uses", f"{ref} is not pinned to a 40-hex commit SHA"
-                )
-            )
-        elif not _VERSION_COMMENT.search(doc.lines[line - 1]):
+            msg = f"{ref} is not pinned to a 40-hex commit SHA"
+            if ref.lower().startswith(SHARED_REPOSITORY + "/"):
+                msg += f"; by tag, only a job may call {ACCEPTED_BY_TAG}"
+            found.append(Finding(doc.name, line, "pinned-uses", msg))
+            continue
+        comment = _uses_comment(doc, holder)
+        ours = is_job and ref.lower().startswith(SHARED_REPOSITORY + "/")
+        if not (SHARED_COMMENT.match(comment) if ours else _VERSION_COMMENT.search(comment)):
             found.append(
                 Finding(doc.name, line, "pinned-uses", f"{ref} has no '# vX.Y.Z' version comment")
             )
@@ -419,16 +497,34 @@ def _caller_isolation(doc: Doc, job_id: str, job: LDict, perms: Any) -> list[Fin
     if callee in _SIGNING_REFS and pr:
         msg = f"job {job_id} calls {callee.rsplit('/', 1)[-1]} from a {pr[0]} workflow; push only"
         found.append(_isolation(doc, job.line, msg))
+    ours = callee.lower().startswith(SHARED_REPOSITORY + "/")
+    hint = f"; only {ACCEPTED_RELEASES} may" if ours else ""
     if callee not in _SIGNING_REFS:
         found += [
-            _isolation(doc, job.line, f"job {job_id} grants {scope}: write to {callee}")
+            _isolation(doc, job.line, f"job {job_id} grants {scope}: write to {callee}{hint}")
             for scope in ("packages", "attestations")
             if _grants(perms, scope)
         ]
     if callee not in {*_SIGNING_REFS, _CLOUD_LOGIN_REF} and _grants(perms, "id-token"):
         msg = f"job {job_id} grants id-token: write to {callee}; only signing and cloud login may"
+        msg += f" (shared: {ACCEPTED_RELEASES})" if ours else ""
         found.append(_isolation(doc, job.line, msg))
     return found
+
+
+def _release_call_isolation(doc: Doc, job_id: str, job: LDict, name: str) -> list[Finding]:
+    """A call of a shared release: the docs' grants on the job itself, no secret, push only."""
+    problems = [
+        f"job {job_id} calls {name} from a {trigger} workflow; push only"
+        for trigger in _triggers(doc)
+        if trigger != "push"
+    ]
+    if job.get("permissions") != SHARED_GRANTS:
+        grants = ", ".join(f"{scope}: {level}" for scope, level in SHARED_GRANTS.items())
+        problems.append(f"job {job_id} calls {name}: the job must hold exactly {grants}")
+    if "secrets" in job or any(_secret_names(t) for t in _scalars(job)):
+        problems.append(f"job {job_id} passes a secret to {name}; pass none")
+    return [_isolation(doc, job.line, message) for message in problems]
 
 
 def _runner_isolation(doc: Doc, job_id: str, job: LDict, perms: Any) -> list[Finding]:
@@ -475,6 +571,9 @@ def check_image_push_isolation(doc: Doc) -> list[Finding]:
         ]
     found: list[Finding] = []
     for job_id, job in doc.jobs():
+        if name := _shared_release(doc, job):
+            found += _release_call_isolation(doc, job_id, job, name)
+            continue
         perms = _effective_permissions(doc, job)
         signing = next(
             (jobs for w, jobs in SIGNING_WORKFLOWS.items() if doc.name.endswith(w)), None
@@ -487,9 +586,9 @@ def check_image_push_isolation(doc: Doc) -> list[Finding]:
                 who = " and ".join(signing)
                 msg = f"job {job_id} holds attestations: write; only {who} may"
                 found.append(_isolation(doc, job.line, msg))
-        elif "uses" in job:
+        if "uses" in job:
             found += _caller_isolation(doc, job_id, job, perms)
-        else:
+        elif signing is None:
             found += _runner_isolation(doc, job_id, job, perms)
     return found
 
@@ -557,16 +656,56 @@ def _signing_gaps(doc: Doc, job_id: str, job: LDict) -> list[Finding]:
     return [Finding(doc.name, job.line, "provenance", f"job {job_id} lacks {gap}") for gap in gaps]
 
 
-def check_provenance(docs: list[Doc]) -> list[Finding]:
-    """When a workflow calls reusable-build.yml, that workflow must sign, verify and attest."""
-    called = any(
-        str(job.get("uses", "")).strip() == _REUSABLE_REF for d in docs for _, job in d.jobs()
-    )
-    if not called:
+def _job_pushes(job: LDict) -> bool:
+    return any(_pushes_images(s) for s in job.get("steps", []) if isinstance(s, LDict))
+
+
+def _could_publish(doc: Doc, job_id: str, job: LDict) -> bool:
+    """The job holds a right to sign or publish, or pushes. id-token alone is not counted for a
+    cloud login (an environment) and for Scorecard's documented job."""
+    perms = _effective_permissions(doc, job)
+    if _job_pushes(job) or any(_grants(perms, s) for s in ("packages", "attestations")):
+        return True
+    scorecard = doc.name.endswith(SCORECARD_WORKFLOW) and job_id == SCORECARD_JOB
+    return _grants(perms, "id-token") and "environment" not in job and not scorecard
+
+
+def _unsigned_chart(doc: Doc, job_id: str, job: LDict) -> list[Finding]:
+    """An own chart release signs and verifies in the job that holds the rights or pushes."""
+    steps = list(job.get("steps", []))
+    sign = _step_index(steps, lambda s: bool(_COSIGN_SIGN.search(str(s.get("run", "")))))
+    if sign is not None and any(
+        _COSIGN_VERIFY.search(str(s.get("run", "")))
+        for s in steps[sign + 1 :]
+        if isinstance(s, LDict)
+    ):
         return []
+    msg = f"job {job_id} can publish beside a shared release: sign and verify in it (cosign)"
+    return [Finding(doc.name, job.line, "provenance", msg)]
+
+
+def check_provenance(docs: list[Doc]) -> list[Finding]:
+    """When a workflow calls reusable-build.yml, that workflow must sign, verify and attest. Beside
+    a call of a shared release, so must every own job that could publish (_could_publish)."""
+    jobs = [(d, i, job) for d in docs for i, job in d.jobs()]
+    called = any(str(job.get("uses", "")).strip() == _REUSABLE_REF for _, _, job in jobs)
+    found: list[Finding] = []
+    if any(_shared_release(d, job) for d, _, job in jobs):
+        for doc, job_id, job in jobs:
+            if "uses" in job or not _could_publish(doc, job_id, job):
+                continue
+            if doc.name.endswith(REUSABLE_BUILD):
+                called = True
+            elif doc.name.endswith(CHART_RELEASE):
+                found += _unsigned_chart(doc, job_id, job)
+            else:
+                found += _signing_gaps(doc, job_id, job)
+    if not called:
+        return found
     build = next((d for d in docs if d.name.endswith(REUSABLE_BUILD)), None)
     if build is None:
-        return [Finding(REUSABLE_BUILD, 1, "provenance", f"{REUSABLE_BUILD} is called but missing")]
+        missing = f"{REUSABLE_BUILD} is called but missing"
+        return [*found, Finding(REUSABLE_BUILD, 1, "provenance", missing)]
     signer = [
         (i, j)
         for i, j in build.jobs()
@@ -577,10 +716,9 @@ def check_provenance(docs: list[Doc]) -> list[Finding]:
         )
     ]
     if not signer:
-        return [
-            Finding(build.name, 1, "provenance", "no job in reusable-build.yml runs cosign sign")
-        ]
-    return [f for i, j in signer for f in _signing_gaps(build, i, j)]
+        msg = "no job in reusable-build.yml runs cosign sign"
+        return [*found, Finding(build.name, 1, "provenance", msg)]
+    return found + [f for i, j in signer for f in _signing_gaps(build, i, j)]
 
 
 def _job_runs_osv(job: LDict) -> bool:
@@ -874,7 +1012,11 @@ def classify_uses(  # noqa: PLR0911
         return "refused", f"{ref!r} is not a reference the lint understands"
     path = match["path"].strip("/")
     if path.startswith(".github/workflows/"):
-        return "remote-workflow", f"{ref} is a remote workflow; the lint cannot verify its caching"
+        return (
+            "remote-workflow",
+            f"{ref} is a remote workflow; the lint cannot verify its caching (known to use none: "
+            f"{ACCEPTED_RELEASES})",
+        )
     if job:
         return "refused", f"{ref} is an action used as a job"
     form = "remote-subdir-action" if path else "remote-action"
@@ -936,7 +1078,7 @@ def check_no_release_cache(docs: list[Doc]) -> list[Finding]:
     for doc in reached:
         holders = [(j, True) for _, j in doc.jobs()] + [(st, False) for st in doc.steps()]
         for holder, is_job in holders:
-            if "uses" in holder:
+            if "uses" in holder and not (is_job and _shared_release(doc, holder)):
                 _, problem = classify_uses(
                     str(holder["uses"]),
                     holder.get("with"),

@@ -8,6 +8,13 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- The checks of a project take the shared CI as `docs/README.md` calls it: a job's call of an offered workflow at a
+  final tag `vX.Y.Z`, and a job that calls the image or chart release with exactly the documented grants
+  (`docs/README.md`, "The shared workflows by tag"). Beside such a call, every own job that could publish
+  shows its provenance; a job with `uses:` takes the caller's rules in a signing file too; `--output type=registry` and
+  `push=true` count as a push. An example in `docs/README.md` gets the comments on its
+  permissions that the lint asks for.
+
 - `policy/generate/admission_policy.py` writes a project's Kyverno admission policies from its gate profile: signed by
   the shared build at a final tag, with provenance, SBOM and the statements the profile requires; other spellings of
   the image path and image volumes of the project are refused. For public repositories only (`docs/admission.md`).
@@ -106,6 +113,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- The nested-actions check retries a failed fetch 7 times, not 3 (about two minutes in all): GitHub's file server can
+  answer 503 for longer than a few seconds.
 - The download of the CRD sources waits longer for a busy server: five attempts over about two minutes, not three over
   25 seconds.
 - `scripts/tools.sh` tries a download from a busy server for about two minutes, not for seven seconds.

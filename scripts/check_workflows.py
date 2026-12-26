@@ -3,8 +3,9 @@
 
 Usage: check_workflows.py [--root DIR] [--project] [--files LIST]
 --project checks another repository's workflows: rules a and b take `./` for what lies in it, b also
-another repository's workflow at a full commit with its version comment; rules c and d, which are
-about this repository, are off.
+another repository's workflow at a full commit with its version comment, and the shared workflows of
+ci_hardening_lint.SHARED_WORKFLOWS at a final tag vX.Y.Z; rules c and d, which are about this
+repository, are off.
 
 Rules (docs/README.md says them in plain words):
   a  a step's `uses:` is a full commit with a `# vX.Y.Z` comment, or `$/.github/actions/<name>`
@@ -29,6 +30,14 @@ import sys
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infra" / "security"))
+from ci_hardening_lint import (  # noqa: E402
+    ACCEPTED_BY_TAG,
+    SHARED_COMMENT,
+    rest_of_line,
+    shared_tag_call,
+)
 
 OWN_REPOSITORY = "lodestar-platform/pipelines"
 PINNED_USES = re.compile(r"[\w.-]+/[\w.-]+(/[\w.-]+)*@[0-9a-f]{40}")
@@ -233,8 +242,11 @@ class File:
         if uses is not None:
             target = text_of(uses)
             if self.project and "/.github/workflows/" in target and not target.startswith("./"):
-                if not self.pinned(uses):
-                    self.add(uses, "b", f"job `{name}`: pin `{target}` to a commit, `# vX.Y.Z`")
+                ours = target.lower().startswith(OWN_REPOSITORY + "/")
+                comment = SHARED_COMMENT if ours else VERSION_COMMENT
+                if not (shared_tag_call(target) or self.pinned(uses, comment)):
+                    message = f"job `{name}`: pin `{target}` to a commit, `# vX.Y.Z`"
+                    self.add(uses, "b", f"{message}; by tag, only {ACCEPTED_BY_TAG}")
             elif not LOCAL_WORKFLOW.fullmatch(target):
                 self.add(uses, "b", f"job `{name}` may only call `./.github/workflows/<file>`")
             elif not (self.root / target).is_file():
@@ -273,9 +285,10 @@ class File:
             message = f"pin `{target}` to a full commit with a `# vX.Y.Z` comment, or use `$/`"
             self.add(uses, "a", message)
 
-    def pinned(self, uses: yaml.Node) -> bool:
-        rest = self.source[uses.end_mark.index :].split("\n", 1)[0]
-        return bool(PINNED_USES.fullmatch(text_of(uses)) and VERSION_COMMENT.match(rest))
+    def pinned(self, uses: yaml.Node, comment: re.Pattern[str] = VERSION_COMMENT) -> bool:
+        style = getattr(uses, "style", None)
+        rest = rest_of_line(self.source, uses.end_mark.index, style)
+        return bool(PINNED_USES.fullmatch(text_of(uses)) and comment.match(rest))
 
     def is_action_in_project(self, target: str) -> bool:
         parts = target[2:].rstrip("/").split("/")
