@@ -88,15 +88,16 @@ code. A project with a frontend and no backend has the gate off (`no-backend`).
 ### The chart gate
 
 Every chart is linted, rendered with its default values and with each `values.<env>.yaml` (`ci/identity.yaml`, when
-there, goes first), and each render is validated against the Kubernetes schemas. A chart whose defaults do not render
-needs `ci/identity.yaml` with placeholder values. What the chart has beyond that is declared in `project.yaml`:
+there, goes first), and each render is validated against the Kubernetes schemas. A chart that requires a value names a
+placeholder for it in `ci/identity.yaml`. What the chart has beyond that is declared in `project.yaml`:
 
 ```yaml
 chart:
   resource_floor: 27                      # the least resources of the default render; without it: 1
   bootstrap_script: scripts/k8s-bootstrap.sh
-  rules: true                             # alert and recording rules, with tests/rules/*.test.yaml
-  render_modes: [gateway, ingress, tunnel]  # ci/<mode>-values.yaml
+  rules: [prometheus-operator, gmp]       # the flavours of the alert and recording rules, with tests/rules
+  render_modes: [gateway, ingress, tunnel]  # ci/<mode>-values.yaml, the mode [a-z0-9][a-z0-9-]*
+  optional_objects: true                  # every optional object, and the Cloud SQL Auth Proxy
   gmp_environment: prod                   # the bootstrap with the GMP ClusterRules
   crd_sources: true                       # ci/crds/sources.tsv and the schemas made from it
   secretstore_dir: deploy/external-secrets
@@ -105,16 +106,25 @@ chart:
 ```
 
 Nothing is left out without a word. A file of a part that is not declared makes the gate red and names the line to
-add: `scripts/k8s-bootstrap.sh`, `<chart>/tests/rules/`, `<chart>/ci/*-values.yaml`, `<chart>/ci/crds/`,
+add: `scripts/k8s-bootstrap.sh`, `<chart>/tests/rules/`, `<chart>/ci/*-values.yaml`, anything at `<chart>/ci/crds`,
 `deploy/external-secrets/secretstore-*.yaml`, `deploy/cloudflared/*.yaml`, `<chart>/tests/*_test.yaml` or a
-`ci-chart-tests` target. So does a rule object in a render without `rules`, and a declared part without its file. A
-custom resource without a schema fails by its name. The mode `gateway` also renders every optional object and the Cloud
-SQL Auth Proxy, with the template chart's switches.
+`ci-chart-tests` target. So do a rule kind in a template of the chart or of a vendored subchart whose flavour `rules`
+does not name, and in `values.yaml` `waf.enabled`, `edge.gateway.gke.enabled`, `cloudSqlProxy.enabled` or
+`externalDatabase.manageSecret` without `optional_objects`. A declared part without its file is red too, and so is a
+`values-*.yaml` or `values.*.yml` in the chart's folder: an environment's file is `values.<env>.yaml`. A custom resource
+without a schema fails by its name, so rules need `crd_sources` with the schema of their kind.
 
-On a pull request the base's block counts too: the higher floor, every switch and mode that either side has, and a
-path that the pull request no longer names. So a part is removed in two pull requests: first its line, then its files.
-A `chart` block on the base that cannot be read stops the gate. `.github/ct.yaml` is optional: without it `ct lint`
-takes `policy/ct` of this repository. A project that has one cannot remove it in a pull request.
+Each named flavour of `rules` is rendered and must hold a rule group; a rule object of another flavour in a render is
+red. `optional_objects` renders with the template chart's switches and needs `ci/gateway-values.yaml`. The template's
+monitoring switches are set only for a chart whose `values.yaml` has `monitoring`. A chart without `resource_floor`
+whose default render has more than 10 resources gets a notice that suggests the line.
+
+A part leaves a project in one pull request: its line together with its files (also a mode, or a rule flavour). The
+run's summary names it in bold, with a warning. The line without the files gone, or the files without the line, is red,
+and so is a declared path that moves while the old file stays. Only a lower `resource_floor` takes two pull requests (on a
+pull request the higher of its own and the base's counts): first lower the line, then remove the objects. A rename or removal of `values.<env>.yaml` files is named in a warning; losing all of
+them is red. A `chart` block on the base that cannot be read stops the gate. `.github/ct.yaml` is optional: without it
+`ct lint` takes `policy/ct` of this repository. A project that has one cannot remove it in a pull request.
 
 `ci-chart-tests` is the project's own test of its chart: unit tests, golden renders and its guards, such as a
 production release that must not render a development `ENV`. With `ci_tests` a missing target fails the gate. It runs
@@ -128,7 +138,7 @@ The shared workflows call these by name, so they are a contract: `scripts/tools.
 | Target or file | Gate | Required from | With nothing to check |
 |---|---|---|---|
 | `ruff-format-check`, `ruff-lint`, `mypy-check` | `lint`, with a backend | `lite` | a target that runs `true` |
-| `env-docs-check` | `lint`, with a backend | `lite` | leave it out, without `wiki/environment-variables.md` |
+| `env-docs-check` | `lint`, with a backend | `lite` | leave it out, without `wiki/environment-variables.md`; once on the base, it stays |
 | `unit-test` | `unit-tests` | `lite` | tests are required: there is no empty form |
 | `ci-test-integration`, `e2e-test` | `integration-tests`, with a backend | `standard` | a target that runs `true` |
 | `openapi-drift-check` | `api-compatibility`, frontend and backend | `standard` (`lite`: advisory) | no frontend: not called |

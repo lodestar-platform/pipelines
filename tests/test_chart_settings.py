@@ -1,9 +1,12 @@
 """scripts/chart_settings.py: what the chart gate checks, from project.yaml and the chart."""
 
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -19,8 +22,9 @@ ACTION = ROOT / ".github" / "actions" / "check-chart" / "action.yml"
 DECLARED = {
     "resource_floor": 27,
     "bootstrap_script": "scripts/k8s-bootstrap.sh",
-    "rules": True,
+    "rules": ["prometheus-operator", "gmp"],
     "render_modes": ["gateway", "ingress", "tunnel"],
+    "optional_objects": True,
     "gmp_environment": "prod",
     "crd_sources": True,
     "secretstore_dir": "deploy/external-secrets",
@@ -32,6 +36,7 @@ ENVIRONMENTS = ("dev", "local", "preview", "prod", "qa")
 TEMPLATE = {
     "charts/app/Chart.yaml": "name: app\n",
     "charts/app/ci/identity.yaml": "a: 1\n",
+    "charts/app/values.yaml": "monitoring: {}\nwaf: {enabled: false}\n",
     **{f"charts/app/values.{e}.yaml": "a: 1\n" for e in ENVIRONMENTS},
     **{f"charts/app/ci/{m}-values.yaml": "a: 1\n" for m in DECLARED["render_modes"]},
     "charts/app/ci/scan-iac.yaml": "a: 1\n",
@@ -99,9 +104,11 @@ def test_a_minimal_chart_needs_no_block(repo, tmp_path):
     commit(repo, {})
     assert settings(repo, tmp_path) == {
         "floor": "1",
+        "floor-notice": "true",
         "bootstrap": "",
-        "rules": "false",
-        "gateway": "false",
+        "rules": "",
+        "switches": "false",
+        "optional": "false",
         "gmp": "",
         "crds": "false",
         "secretstores": "",
@@ -111,14 +118,33 @@ def test_a_minimal_chart_needs_no_block(repo, tmp_path):
     }
 
 
+BOTH = "rules: [prometheus-operator, gmp]"
 UNDECLARED = {
     "bootstrap_script": ("scripts/k8s-bootstrap.sh", "x\n", "bootstrap_script: scripts/"),
-    "rules": ("charts/app/tests/rules/a.test.yaml", "x\n", "rules: true"),
-    "flavour rules": ("charts/app/tests/rules/gmp/a.test.yaml", "x\n", "rules: true"),
+    "rules": ("charts/app/tests/rules/a.test.yaml", "x\n", BOTH),
+    "flavour rules": ("charts/app/tests/rules/gmp/a.test.yaml", "x\n", "rules: [gmp]"),
+    "another folder": ("charts/app/tests/rules/old/a.test.yaml", "x\n", "no run reads"),
     "rules at the top": ("tests/rules/a.test.yaml", "x\n", "charts/app/tests/rules only"),
+    "rule template": (
+        "charts/app/templates/r.yaml",
+        "{{- if .Values.on }}\nkind: PrometheusRule\n{{- end }}\n",
+        "rules: [prometheus-operator]",
+    ),
+    "subchart rule": (
+        "charts/app/charts/db/templates/r.yaml",
+        '- kind: "ClusterRules"\n',
+        "rules: [gmp]",
+    ),
     "render_modes": ("charts/app/ci/edge-values.yaml", "x\n", "render_modes: [edge]"),
+    "mode form": ("charts/app/ci/Edge_1-values.yaml", "x\n", "ci/<mode>-values.yaml"),
+    "mode suffix": ("charts/app/ci/edge-values.yml", "x\n", "ci/<mode>-values.yaml"),
+    "values dash": ("charts/app/values-prod.yaml", "x\n", "values.<env>.yaml"),
+    "values yml": ("charts/app/values.prod.yml", "x\n", "values.<env>.yaml"),
+    "values dash yml": ("charts/app/values-prod.yml", "x\n", "values.<env>.yaml"),
+    "optional values": ("charts/app/values.yaml", "waf: {enabled: false}\n", "optional_objects"),
     "crd sources": ("charts/app/ci/crds/sources.tsv", "x\n", "crd_sources: true"),
     "crd schemas": ("charts/app/ci/crds/g/w_v1.json", "{}\n", "crd_sources: true"),
+    "crd file": ("charts/app/ci/crds", "x\n", "crd_sources: true"),
     "secretstores": ("deploy/external-secrets/secretstore-a.yaml", "x\n", "secretstore_dir: "),
     "cloudflared": ("deploy/cloudflared/a.yaml", "x\n", "cloudflared_dir: "),
     "unit tests": ("charts/app/tests/a_test.yaml", "x\n", "ci_tests: true"),
@@ -135,10 +161,26 @@ def test_a_file_of_an_undeclared_part_is_refused_with_its_line(repo, tmp_path, p
     assert line in settings(repo, tmp_path, code=2)
 
 
+def test_a_rule_in_a_packed_subchart_is_found(repo, tmp_path):
+    commit(repo, {"project.yaml": project_yaml(), "charts/app/Chart.yaml": "a\n"})
+    (tmp_path / "r.yaml").write_text("kind: Rules\n")
+    (repo / "charts/app/charts").mkdir()
+    with tarfile.open(repo / "charts/app/charts/db-1.tgz", "w:gz") as packed:
+        packed.add(tmp_path / "r.yaml", "db/templates/r.yaml")
+    assert "rules: [gmp]" in settings(repo, tmp_path, code=2)
+
+
+def test_a_bootstrap_at_the_usual_place_is_named_beside_another(repo, tmp_path):
+    files = template({**DECLARED, "bootstrap_script": "tools/boot.sh"})
+    commit(repo, {**files, "tools/boot.sh": "x\n"})
+    assert "scripts/k8s-bootstrap.sh is there" in settings(repo, tmp_path, code=2)
+
+
 MISSING = {
     "bootstrap_script": ("scripts/k8s-bootstrap.sh", "bootstrap_script is declared"),
     "rules": ("charts/app/tests/rules/alerts.test.yaml", "rules is declared"),
     "render_modes": ("charts/app/ci/tunnel-values.yaml", "render_modes is declared"),
+    "optional_objects": ("charts/app/ci/gateway-values.yaml", "optional_objects is declared"),
     "crd_sources": ("charts/app/ci/crds/sources.tsv", "crd_sources is declared"),
     "secretstore_dir": ("deploy/external-secrets/secretstore-openbao.yaml", "secretstore_dir is"),
     "cloudflared_dir": ("deploy/cloudflared/deployment.yaml", "cloudflared_dir is declared"),
@@ -161,8 +203,11 @@ def test_a_declared_part_without_its_file_is_refused(repo, tmp_path, part):
         {"floor": 1},
         {"resource_floor": 0},
         {"resource_floor": True},
-        {"rules": "yes"},
+        {"rules": True},
+        {"rules": ["prometheus"]},
+        {"optional_objects": "yes"},
         {"render_modes": "a"},
+        {"render_modes": ["A"]},
         {"bootstrap_script": "../x"},
         {"gmp_environment": "prod"},
     ],
@@ -178,41 +223,103 @@ def test_an_environment_is_needed_for_the_modes(repo, tmp_path):
     assert "values.<env>.yaml" in settings(repo, tmp_path, code=2)
 
 
-@pytest.mark.parametrize("head", [None, {}, {**DECLARED, "resource_floor": 1, "rules": False}])
-def test_a_pull_request_cannot_lower_its_own_block(repo, tmp_path, head):
-    after = {"project.yaml": project_yaml(head)}
-    found = pull_request(repo, tmp_path, template(), after)
-    assert found == {
-        "floor": "27",
-        "bootstrap": "scripts/k8s-bootstrap.sh",
-        "rules": "true",
-        "gateway": "true",
-        "gmp": "prod",
-        "crds": "true",
-        "secretstores": "deploy/external-secrets",
-        "cloudflared": "deploy/cloudflared",
-        "ci-tests": "true",
-        "ct": "project",
-    }
+# For each part that can leave a project: its files, and the block without its line.
+def without(*keys, **changed) -> dict:
+    return {**{k: v for k, v in DECLARED.items() if k not in keys}, **changed}
 
 
-def test_a_pull_request_may_raise_its_block(repo, tmp_path):
+REMOVED = {
+    "bootstrap_script": (
+        ["scripts/k8s-bootstrap.sh"],
+        without("bootstrap_script", "gmp_environment"),
+    ),
+    "rules": (
+        ["charts/app/tests/rules/alerts.test.yaml"],
+        without("rules", "gmp_environment"),
+    ),
+    "rules: gmp": ([], without("gmp_environment", rules=["prometheus-operator"])),
+    "render_modes: tunnel": (
+        ["charts/app/ci/tunnel-values.yaml"],
+        without(render_modes=["gateway", "ingress"]),
+    ),
+    "optional_objects": (["charts/app/values.yaml"], without("optional_objects")),
+    "crd_sources": (
+        ["charts/app/ci/crds/sources.tsv", "charts/app/ci/crds/g.example/w_v1.json"],
+        without("crd_sources"),
+    ),
+    "secretstore_dir": (
+        ["deploy/external-secrets/secretstore-openbao.yaml"],
+        without("secretstore_dir"),
+    ),
+    "cloudflared_dir": (["deploy/cloudflared/deployment.yaml"], without("cloudflared_dir")),
+    "ci_tests": (["charts/app/tests/workloads_test.yaml", "Makefile"], without("ci_tests")),
+}
+
+
+@pytest.mark.parametrize("part", list(REMOVED))
+def test_a_part_leaves_with_its_line_and_its_files(repo, tmp_path, part, capfd):
+    names, chart = REMOVED[part]
+    after = {"project.yaml": project_yaml(chart), **dict.fromkeys(names)}
+    pull_request(repo, tmp_path, template(), after)
+    said = (tmp_path / "summary").read_text()
+    assert f"no more checks for the chart's {part}" in said
+    assert settings(repo, tmp_path)  # the push after it
+
+
+@pytest.mark.parametrize("part", [p for p, (names, _) in REMOVED.items() if names])
+def test_a_line_that_leaves_without_its_files_is_refused(repo, tmp_path, part):
+    after = {"project.yaml": project_yaml(REMOVED[part][1])}
+    assert pull_request(repo, tmp_path, template(), after, code=2)
+
+
+def test_a_pull_request_cannot_lower_the_floor_and_the_first_step_is_green_on_main(repo, tmp_path):
+    lower = {"project.yaml": project_yaml(without("resource_floor"))}
+    assert pull_request(repo, tmp_path, template(), lower)["floor"] == "27"
+    assert settings(repo, tmp_path)["floor"] == "1"
+
+
+@pytest.mark.parametrize("key", ["bootstrap_script", "secretstore_dir", "cloudflared_dir"])
+def test_a_declared_path_cannot_move_away_from_a_file_that_stays(repo, tmp_path, key):
+    old = {"bootstrap_script": "old/boot.sh", "secretstore_dir": "old", "cloudflared_dir": "old"}
+    there = {"bootstrap_script": "old/boot.sh", "secretstore_dir": "old/secretstore-a.yaml"}
+    name = there.get(key, "old/a.yaml")
+    base = {**template({**DECLARED, key: old[key]}), name: "x\n"}
+    base.pop({"bootstrap_script": "scripts/k8s-bootstrap.sh"}.get(key, ""), None)
+    if key != "bootstrap_script":
+        base = {k: v for k, v in base.items() if not k.startswith(DECLARED[key] + "/")}
+    new = {n: t for n, t in template().items() if n.startswith(("scripts/", "deploy/"))}
+    said = pull_request(
+        repo, tmp_path, base, {**new, "project.yaml": project_yaml(DECLARED)}, code=2
+    )
+    assert f"chart.{key}: the base names {old[key]}" in said
+    (repo / name).unlink()
+    commit(repo, {})
+    base_sha = git(repo, "rev-parse", "refs/remotes/origin/main")
+    assert settings(repo, tmp_path, base=base_sha)
+
+
+def test_environments_that_leave_are_named_and_not_all_of_them_may(repo, tmp_path):
+    settings_of = pull_request(repo, tmp_path, template(), {"charts/app/values.qa.yaml": None})
+    assert settings_of["gmp"] == "prod"
+    assert "no more renders for values.qa.yaml" in (tmp_path / "summary").read_text()
+    plain = {"project.yaml": project_yaml(), "charts/app/values.dev.yaml": "a\n"}
+    plain["charts/app/Chart.yaml"] = "a\n"
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    said = pull_request(other, tmp_path, plain, {"charts/app/values.dev.yaml": None}, code=2)
+    assert "none is left" in said
+
+
+def test_a_pull_request_renders_both_gmp_environments(repo, tmp_path):
     low = {**DECLARED, "resource_floor": 2, "gmp_environment": "qa"}
     found = pull_request(repo, tmp_path, template(low), {"project.yaml": project_yaml(DECLARED)})
     assert (found["floor"], found["gmp"]) == ("27", "prod qa")
 
 
-@pytest.mark.parametrize(
-    ("name", "message"),
-    [
-        ("charts/app/ci/tunnel-values.yaml", "render_modes is declared"),
-        ("charts/app/tests/rules/alerts.test.yaml", "rules is declared"),
-        (".github/ct.yaml", "on the base and not here"),
-    ],
-)
-def test_a_pull_request_cannot_remove_a_part_with_its_line(repo, tmp_path, name, message):
-    after = {"project.yaml": project_yaml(), name: None}
-    assert message in pull_request(repo, tmp_path, template(), after, code=2)
+def test_the_project_s_ct_configuration_cannot_leave(repo, tmp_path):
+    said = pull_request(repo, tmp_path, template(), {".github/ct.yaml": None}, code=2)
+    assert "on the base and not here" in said
 
 
 def test_towards_another_branch_the_default_branch_counts_too(repo, tmp_path):
@@ -234,13 +341,21 @@ def steps() -> list[dict]:
     return yaml.safe_load(ACTION.read_text())["runs"]["steps"]
 
 
+def applies(condition: str, outputs: dict[str, str]) -> bool:
+    name, operator, value = re.fullmatch(
+        r"steps\.settings\.outputs\.([a-z-]+) (==|!=) '([^']*)'", condition
+    ).groups()
+    return (outputs[name] == value) is (operator == "==")
+
+
 def test_every_step_of_the_gate_runs_for_the_template(repo, tmp_path):
     commit(repo, template())
     found = settings(repo, tmp_path)
     conditions = [s["if"] for s in steps() if "if" in s]
-    wanted = {f"steps.settings.outputs.{k} == 'true'" for k in ("crds", "rules", "ci-tests")}
-    assert set(conditions) == wanted and len(conditions) == 3
-    assert all(found[k] == "true" for k in ("crds", "rules", "ci-tests"))
+    wanted = {f"steps.settings.outputs.{k} == 'true'" for k in ("crds", "ci-tests")}
+    wanted |= {"steps.settings.outputs.rules != ''", "steps.settings.outputs.ct == 'project'"}
+    assert set(conditions) == wanted and len(conditions) == 4
+    assert all(applies(condition, found) for condition in conditions)
 
 
 # The render's env variables of the action, and the output each takes.
@@ -302,35 +417,269 @@ def test_the_template_s_declaration_gives_the_renders_of_before(repo, tmp_path):
 HELM = ROOT / ".tools" / "bin" / "helm"
 
 
-@pytest.mark.skipif(not HELM.exists(), reason="the pinned tools are not installed")
-def test_the_minimal_chart_passes_the_renders_with_the_real_tools(repo, tmp_path):
+# --- The action's steps, walked in order ---------------------------------------------------------
+
+# These download from the network. Every other command of the action runs.
+INSTALLS = [
+    "Install the pinned chart tools and the schema sources",
+    "Install PyYAML, yamllint and yamale",
+]
+RULE = "spec:\n  groups:\n    - name: g\n      rules:\n        - {alert: A, expr: up == 0}\n"
+CRDS = {
+    "PrometheusRule": "monitoring.coreos.com",
+    "Rules": "monitoring.googleapis.com",
+    "Gadget": "example.test",
+}
+
+
+def custom(kind: str, spec: str = "spec: {}\n") -> str:
+    return f"apiVersion: {CRDS[kind]}/v1\nkind: {kind}\nmetadata: {{name: x}}\n{spec}"
+
+
+def config(name: str) -> str:
+    return f"apiVersion: v1\nkind: ConfigMap\nmetadata: {{name: {name}}}\n"
+
+
+RULE_TEST = "rule_files: [rules.yaml]\ntests: []\n"
+ENV = {"charts/app/values.dev.yaml": "a: 1\n"}
+CT_DEFAULT = ROOT / "policy" / "ct"
+# part -> (its line, its files, the kinds whose schemas it needs)
+PARTS = {
+    "none": ({}, {}, []),
+    "resource_floor": ({"resource_floor": 1}, {}, []),
+    "bootstrap_script": (
+        {"bootstrap_script": "scripts/k8s-bootstrap.sh"},
+        {"scripts/k8s-bootstrap.sh": f"#!/bin/sh\ncat <<'E'\n{config('boot')}E\n", **ENV},
+        [],
+    ),
+    "prometheus-operator": (
+        {"rules": ["prometheus-operator"]},
+        {
+            "charts/app/templates/po.yaml": custom("PrometheusRule", RULE),
+            "charts/app/tests/rules/a.test.yaml": RULE_TEST,
+        },
+        ["PrometheusRule"],
+    ),
+    "gmp": (
+        {"rules": ["gmp"]},
+        {
+            "charts/app/templates/gmp.yaml": custom("Rules", RULE),
+            "charts/app/tests/rules/a.test.yaml": RULE_TEST,
+        },
+        ["Rules"],
+    ),
+    "render_modes": (
+        {"render_modes": ["edge"]},
+        {"charts/app/ci/edge-values.yaml": "a: 2\n", **ENV},
+        [],
+    ),
+    "optional_objects": (
+        {"optional_objects": True, "render_modes": ["gateway"]},
+        {
+            "charts/app/ci/gateway-values.yaml": "a: 2\n",
+            "charts/app/values.yaml": "waf: {enabled: false}\n",
+            **ENV,
+        },
+        [],
+    ),
+    "crd_sources": ({}, {"charts/app/templates/w.yaml": custom("Gadget")}, ["Gadget"]),
+    "secretstore_dir": (
+        {"secretstore_dir": "deploy/external-secrets"},
+        {"deploy/external-secrets/secretstore-a.yaml": config("store")},
+        [],
+    ),
+    "cloudflared_dir": (
+        {"cloudflared_dir": "deploy/cloudflared"},
+        {"deploy/cloudflared/a.yaml": config("tunnel")},
+        [],
+    ),
+    "ci_tests": ({"ci_tests": True}, {"Makefile": "ci-chart-tests:\n\t@echo tested\n"}, []),
+}
+
+
+def synthetic(repo: Path, tmp_path: Path, names: list[str], **more) -> None:
+    """A chart that renders, with these parts."""
+    chart, kinds = {}, []
+    files = {
+        "charts/app/Chart.yaml": "apiVersion: v2\nname: app\nversion: 0.1.0\n",
+        "charts/app/values.yaml": "a: 1\n",
+        "charts/app/templates/config.yaml": config("app"),
+    }
+    for name in names:
+        line, own, needs = PARTS[name]
+        for key, value in line.items():
+            chart[key] = [*chart.get(key, []), *value] if isinstance(value, list) else value
+        files.update(own)
+        kinds += needs
+    chart.update(more.pop("chart", {}))
+    files.update(more.pop("files", {}))
+    if kinds:
+        chart["crd_sources"] = True
+        documents = "---\n".join(
+            "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n"
+            f"spec:\n  group: {CRDS[kind]}\n  names: {{kind: {kind}}}\n  versions:\n"
+            "    - name: v1\n      served: true\n      schema:\n        openAPIV3Schema:\n"
+            "          type: object\n          x-kubernetes-preserve-unknown-fields: true\n"
+            for kind in kinds
+        )
+        sha = hashlib.sha256(documents.encode()).hexdigest()
+        cache = tmp_path / "crd-cache"
+        cache.mkdir()
+        (cache / sha).write_text(documents)
+        files["charts/app/ci/crds/sources.tsv"] = (
+            f"x\t1\thttps://example.invalid/x\t{sha}\t{','.join(kinds)}\n"
+        )
+    files["project.yaml"] = project_yaml(chart or None)
+    commit(repo, files)
+    if (repo / "scripts/k8s-bootstrap.sh").exists():
+        (repo / "scripts/k8s-bootstrap.sh").chmod(0o755)
+    if kinds:
+        env = {**os.environ, "PROJECT_ROOT": str(repo), "CRD_CACHE": str(tmp_path / "crd-cache")}
+        argv = [sys.executable, str(ROOT / "scripts/ci/kube_schemas.py"), "crds", "generate"]
+        subprocess.run(argv, env=env, check=True, capture_output=True)
+        commit(repo, {})
+
+
+def executable(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+def walk(repo: Path, tmp_path: Path) -> str:
+    """Each step of the action as the runner runs it; what they printed."""
+    runner = tmp_path / "runner"
+    executable(runner / "pyyaml/bin/python", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    # Not installed here: they fail on a missing configuration or file, as the real ones do.
+    lint = (
+        f"#!{sys.executable}\nimport sys, pathlib, yaml\n"
+        "for a in sys.argv[2:]:\n"
+        "    if not a.startswith('-'):\n"
+        "        list(yaml.safe_load_all(pathlib.Path(a).read_text()))\n"
+    )
+    executable(runner / "yamllint/bin/yamllint", lint)
+    executable(runner / "yamale/bin/yamale", lint)
+    context = {
+        "github.action_path": str(ACTION.parent),
+        "github.event_name": "push",
+        "github.event.pull_request.base.sha": "",
+        "github.event.pull_request.base.ref": "",
+        "github.event.repository.default_branch": "main",
+        "inputs.chart-directory": "charts/app",
+        "inputs.service-name": "",
+    }
+    outputs: dict[str, dict[str, str]] = {}
+    said, skipped = "", []
+    for step in steps():
+        if "if" in step and not applies(step["if"], outputs["settings"]):
+            continue
+        if step["name"] in INSTALLS:
+            skipped.append(step["name"])
+            continue
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "RUNNER_TEMP": str(runner),
+            "CRD_CACHE": str(tmp_path / "crd-cache"),
+            "GITHUB_OUTPUT": str(tmp_path / "step-output"),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "step-summary"),
+        }
+        for name, value in step.get("env", {}).items():
+
+            def of(found: re.Match) -> str:
+                words = found[1].split(".")
+                if words[0] == "steps":
+                    return outputs[words[1]][words[3]]
+                return context[found[1]]
+
+            env[name] = re.sub(r"\$\{\{ *([^ }]+) *\}\}", of, value)
+        (tmp_path / "step-output").write_text("")
+        done = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert done.returncode == 0, f"{step['name']}\n{done.stdout}{done.stderr}"
+        said += f"== {step['name']}\n{done.stdout}"
+        if "id" in step:
+            lines = (tmp_path / "step-output").read_text().splitlines()
+            outputs[step["id"]] = dict(line.split("=", 1) for line in lines)
+    assert skipped == INSTALLS
+    return said
+
+
+real_tools = pytest.mark.skipif(not HELM.exists(), reason="the pinned tools are not installed")
+
+
+@real_tools
+def test_the_gate_passes_the_minimal_chart(repo, tmp_path):
     shutil.copytree(MINIMAL, repo, dirs_exist_ok=True)
-    env = {**os.environ, "PROJECT_ROOT": str(repo), "DEPLOY_RELEASE": "svc"}
-    env.update(RENDER_FLOOR="1", CHART_RULES="false", CHART_TEMPLATE_RENDERS="false")
-    env.update(BOOTSTRAP_SCRIPT="", BOOTSTRAP_GMP_ENV="", SECRETSTORE_DIR="", CLOUDFLARED_DIR="")
+    digest = f"image:\n  digest: sha256:{'0' * 64}\n"
+    commit(repo, {"charts/app/ci/identity.yaml": digest})
+    said = walk(repo, tmp_path)
+    assert "All charts linted successfully" in said and "all 1 renders valid" in said
+    assert "No resource floor" not in said
 
-    def run(script):
-        argv = ["bash", str(ROOT / "scripts/ci" / script)]
-        return subprocess.run(argv, env=env, capture_output=True, text=True)
 
-    # The chart asks for an image digest, so its default values alone do not render.
-    refused = run("chart-values.sh")
-    assert refused.returncode != 0 and "image.digest is required" in refused.stderr
-    identity = repo / "charts/app/ci/identity.yaml"
-    identity.parent.mkdir()
-    identity.write_text(f"image:\n  digest: sha256:{'0' * 64}\n")
-    for script in ("chart-values.sh", "kubeconform.sh"):
-        done = run(script)
-        assert done.returncode == 0, done.stdout + done.stderr
-    assert "ok   default values" in done.stdout
+@real_tools
+@pytest.mark.parametrize("part", list(PARTS))
+def test_the_gate_passes_a_chart_with_one_part(repo, tmp_path, part):
+    synthetic(repo, tmp_path, [part])
+    said = walk(repo, tmp_path)
+    assert "renders valid" in said
+    if part in ("prometheus-operator", "gmp"):
+        assert f"the rules of {part} pass" in said
+        assert "ok   default values" in said
+    if part == "ci_tests":
+        assert "tested" in said
 
-    # A rule object in the render asks for `rules: true`, and a custom resource is named.
-    extra = repo / "charts/app/templates/extra.yaml"
-    for text, message in (
-        ("apiVersion: monitoring.coreos.com/v1\nkind: 'PrometheusRule'\nmetadata: {name: r}\n",
-         "add `rules: true`"),
-        ("apiVersion: example.test/v1\nkind: Widget\nmetadata: {name: w}\n", "Widget"),
-    ):  # fmt: skip
-        extra.write_text(text)
-        done = run("kubeconform.sh")
-        assert done.returncode == 1 and message in done.stdout + done.stderr
+
+@real_tools
+def test_the_gate_passes_the_template_s_declaration(repo, tmp_path):
+    every = [name for name in PARTS if name not in ("none", "resource_floor")]
+    ct = {
+        ".github/ct.yaml": (
+            "lint-conf: .github/l.yaml\nchart-yaml-schema: .github/s.yaml\n"
+            "validate-maintainers: false\n"
+        ),
+        ".github/l.yaml": (CT_DEFAULT / "lintconf.yaml").read_text(),
+        ".github/s.yaml": (CT_DEFAULT / "chart_schema.yaml").read_text(),
+    }
+    values = {
+        "charts/app/values.yaml": "monitoring: {}\nwaf: {enabled: false}\n",
+        "charts/app/values.prod.yaml": "a: 1\n",
+    }
+    more = {"resource_floor": 3, "gmp_environment": "prod"}
+    synthetic(repo, tmp_path, every, files={**ct, **values}, chart=more)
+    said = walk(repo, tmp_path)
+    for line in (
+        "ok   dev gateway prometheus-operator",
+        "ok   dev edge gmp",
+        "ok   dev every optional object",
+        "ok   dev cloud sql proxy",
+        "ok   prod bootstrap with the gmp ClusterRules",
+        "ok   manifest deploy/cloudflared/a.yaml",
+        "the rules of both flavours pass",
+    ):
+        assert line in said, said
+
+
+@real_tools
+def test_a_large_chart_without_a_floor_is_told_to_set_one(repo, tmp_path):
+    many = {f"charts/app/templates/c{n}.yaml": config(f"c{n}") for n in range(11)}
+    synthetic(repo, tmp_path, ["none"], files=many)
+    assert "resource_floor: 12" in walk(repo, tmp_path)
+
+
+@real_tools
+@pytest.mark.parametrize(
+    ("named", "kind"), [("gmp", "PrometheusRule"), ("prometheus-operator", "Rules")]
+)
+def test_a_rule_object_of_another_flavour_is_red(repo, tmp_path, named, kind):
+    # Written by a template the text search cannot read.
+    hidden = custom(kind, RULE).replace(f"kind: {kind}", f'kind: {{{{ "{kind}" }}}}')
+    synthetic(repo, tmp_path, [named], files={"charts/app/templates/hidden.yaml": hidden})
+    with pytest.raises(AssertionError, match="does not name"):
+        walk(repo, tmp_path)

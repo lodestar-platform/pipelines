@@ -113,15 +113,28 @@ jobs:
         run: make ruff-lint
       - name: Mypy
         run: make mypy-check
-      # The reference is wiki/environment-variables.md. Where it is, on the base too, or where the
-      # Makefile has the target, the target must be there and pass.
+      # The reference is wiki/environment-variables.md. Where it or a make target for it is, in the
+      # checkout or on the base, the target must be there and pass.
       - name: Environment-variable doc is current
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           doc=wiki/environment-variables.md
-          if [[ -e $doc ]] || { [[ -n $BASE_SHA ]] && [[ -n "$(git ls-tree --name-only "$BASE_SHA" -- "$doc")" ]]; } ||
-            grep -qsE '^env-docs-check[[:space:]]*:' Makefile ./*.mk; then
+          rule='^([^#=[:space:]][^=#]*[[:space:]])?env-docs-check([[:space:]][^=#]*)?:([^=]|$)'
+          makefiles=(':(glob)**/Makefile' ':(glob)**/makefile' ':(glob)**/GNUmakefile' ':(glob)**/*.mk')
+          # holds COMMIT...: whether the checkout, or that commit, has the file or the target.
+          holds() {
+            local found=0
+            if (($#)); then
+              [[ -z "$(git ls-tree --name-only "$1" -- "$doc")" ]] || return 0
+            elif [[ -e $doc ]]; then
+              return 0
+            fi
+            git grep -qE "$rule" "$@" -- "${makefiles[@]}" || found=$?
+            ((found < 2)) || exit "$found"
+            ((found == 0))
+          }
+          if holds || { [[ -n $BASE_SHA ]] && holds "$BASE_SHA"; }; then
             make env-docs-check
           else
             echo "no $doc and no env-docs-check target: nothing to check"

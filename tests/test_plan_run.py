@@ -1258,14 +1258,16 @@ def test_the_plan_says_whether_a_job_calls_the_release(project, tmp_path, text, 
     assert plan["release-caller"] is expected
 
 
-@pytest.mark.parametrize("name", parts.USUAL_MARKDOWN)
+@pytest.mark.parametrize("name", parts.USUAL_DOCS)
 def test_the_usual_files_at_the_top_alone_are_no_documentation(project, tmp_path, name):
     commit(project, {**BASE, name: "x\n"})
     plan, _ = run(project, tmp_path, event="push")
     assert plan["parts"]["docs"] == "absent"
 
 
-@pytest.mark.parametrize("name", ["docs/a.txt", "src/README.md", "USAGE.md"])
+@pytest.mark.parametrize(
+    "name", ["docs/a.txt", "src/README.md", "USAGE.md", "a.mdx", "a.markdown", "a.rst", "x/a.adoc"]
+)
 def test_a_docs_folder_or_other_markdown_is_documentation(project, tmp_path, name):
     commit(project, {**BASE, name: "x\n"})
     plan, _ = run(project, tmp_path, event="push")
@@ -1276,3 +1278,28 @@ def test_a_declared_chart_without_its_folder_runs(project, tmp_path):
     commit(project, {**BASE, "project.yaml": "name: x\nchart:\n  rules: true\n"})
     plan, _ = run(project, tmp_path, event="push")
     assert plan["parts"]["chart"] == "run"
+
+
+@pytest.mark.parametrize("key", parts.CHART_PATHS)
+def test_a_change_at_a_declared_path_runs_the_chart(project, tmp_path, key):
+    files = {
+        **WITH_CHART,
+        ".github/changes.yml": FILTERS + "chart:\n  patterns: ['^charts/']\n",
+        "project.yaml": f"name: x\nchart:\n  {key}: ops/own\n",
+        "ops/own/a": "1\n",
+    }
+    base = commit(project, files)
+    commit(project, {"ops/own/a": "2\n"})
+    plan, _ = run(project, tmp_path, base=base)
+    assert plan["parts"]["chart"] == "run"
+    # The base's path counts when the pull request drops the line.
+    commit(project, {"project.yaml": "name: x\n"})
+    plan, _ = run(project, tmp_path, base=base)
+    assert plan["parts"]["chart"] == "run"
+
+
+def test_a_change_elsewhere_leaves_the_chart_unchanged(project, tmp_path):
+    changes = FILTERS + "chart:\n  patterns: ['^charts/']\n"
+    files = {**WITH_CHART, ".github/changes.yml": changes, "ops/own/a": "1\n"}
+    plan, _ = pr(project, tmp_path, files, {"ops/own/a": "2\n"})
+    assert plan["parts"]["chart"] == "unchanged"

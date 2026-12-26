@@ -2264,6 +2264,8 @@ def env_docs(folder: Path, files: dict[str, str], base: str = "") -> tuple[int, 
     for name, text in files.items():
         (folder / name).parent.mkdir(exist_ok=True)
         (folder / name).write_text(text)
+    subprocess.run(["git", "init", "-q"], cwd=folder, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=folder, check=True)
     (step,) = [
         s
         for s in steps(load(CALLED["backend"])["jobs"]["lint"])
@@ -2286,6 +2288,8 @@ TARGET = "env-docs-check:\n\t@echo checked\n"
         ({"Makefile": "x:\n", DOC: "x\n"}, False, ""),
         ({"Makefile": TARGET}, True, "checked"),
         ({"Makefile": TARGET, DOC: "x\n"}, True, "checked"),
+        ({"Makefile": "include m.mk\n", "make/m.mk": "a env-docs-check: b\n"}, False, ""),
+        ({"Makefile": ".PHONY: env-docs-check\n"}, True, "nothing to check"),
     ],
 )
 def test_the_environment_reference_is_checked_where_it_is(tmp_path, files, passes, said):
@@ -2299,4 +2303,12 @@ def test_a_pull_request_that_drops_the_reference_and_its_target_fails(tmp_path):
     git(tmp_path, "init", "-q")
     base = commit(tmp_path, {DOC: "x\n", "Makefile": TARGET})
     (tmp_path / DOC).unlink()
+    assert env_docs(tmp_path, {"Makefile": "x:\n"}, base)[0] != 0
+
+
+def test_a_pull_request_that_drops_the_target_of_the_base_fails(tmp_path):
+    from test_plan_run import commit, git
+
+    git(tmp_path, "init", "-q")
+    base = commit(tmp_path, {"Makefile": TARGET})
     assert env_docs(tmp_path, {"Makefile": "x:\n"}, base)[0] != 0

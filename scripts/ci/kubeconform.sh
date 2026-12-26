@@ -25,8 +25,12 @@
 #   RENDER_FLOOR      the least resources of the default render (default 27)
 #   DEPLOY_RELEASE    the release name (default: the name in project.yaml)
 #   BOOTSTRAP_GMP_ENV the environments of the bootstrap with the GMP ClusterRules (default prod; empty: none)
-#   CHART_RULES       false: no monitoring flavour columns, and a render with a rule object fails (default true)
+#   CHART_RULE_FLAVOURS  the monitoring flavours that the chart has rules for (default: prometheus-operator gmp).
+#                     Each is a column of the matrix; a render with a rule object of another one fails.
+#   CHART_SWITCHES    false: none of the monitoring --set flags below (default true)
 #   CHART_TEMPLATE_RENDERS  false: no render with every optional object or the Cloud SQL proxy (default true)
+#   CHART_CRDS        false: no schema is read from <chart>/ci/crds (default true)
+#   CHART_FLOOR_NOTICE  true: the floor was not set; a default render of over 10 resources says so (default false)
 #   K8S_VERSION       the Kubernetes version, N.N.N; tools/pins.tsv must hold its spec (default: the pinned one)
 #   CHART_MONITOR_SET, CHART_GMP_SET, CHART_FEATURE_SET, CHART_PROXY_SET
 #                     the helm --set flags (k=v,k=v) for the monitors, the gmp flavour, every optional object and the
@@ -123,15 +127,22 @@ KUBECONFORM_ARGS=(
   -schema-location "${SCHEMAS}/{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json"
   -schema-location "${CHART}/ci/crds/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json"
 )
+# Without them the last pair goes: a schema that no source vouches for is not read.
+[[ "${CHART_CRDS:-true}" != false ]] ||
+  KUBECONFORM_ARGS=("${KUBECONFORM_ARGS[@]:0:${#KUBECONFORM_ARGS[@]}-2}")
+read -r -a flavours <<<"${CHART_RULE_FLAVOURS-prometheus-operator gmp}"
 
 cd "${PROJECT_ROOT}"
 renders=0 failed=()
-# rule_objects FILE: whether it holds a PrometheusRule or a GMP rule object, at any depth and however written.
-# A file yq cannot read counts as holding one.
-rule_objects() {
-  local kinds
+# other_rules FILE: whether it holds a rule object of a flavour that is not named, at any depth and however
+# written. A file yq cannot read counts as holding one.
+other_rules() {
+  local kinds refused=""
+  [[ " ${flavours[*]-} " == *" prometheus-operator "* ]] || refused="PrometheusRule"
+  [[ " ${flavours[*]-} " == *" gmp "* ]] || refused+="${refused:+|}Rules|ClusterRules|GlobalRules"
+  [[ -n "${refused}" ]] || return 1
   kinds="$(yq ea -N '.. | select(tag == "!!map" and has("apiVersion")) | .kind' "$1")" || return 0
-  grep -qxE 'PrometheusRule|Rules|ClusterRules|GlobalRules' <<<"${kinds}"
+  grep -qxE "${refused}" <<<"${kinds}"
 }
 # check NAME COMMAND...: render with COMMAND, then validate the output.
 check() {
@@ -148,8 +159,8 @@ check() {
     echo "FAIL ${name}: no resource (no line starts with kind:)"
     failed+=("${name}"); return 0
   fi
-  if [[ "${CHART_RULES:-true}" == false ]] && rule_objects "${out}"; then
-    echo "FAIL ${name}: the render holds alert or recording rules: add \`rules: true\` under chart: in project.yaml"
+  if other_rules "${out}"; then
+    echo "FAIL ${name}: the render holds rules of a flavour that chart.rules in project.yaml does not name"
     failed+=("${name}"); return 0
   fi
   if summary="$(kubeconform "${KUBECONFORM_ARGS[@]}" "${out}" 2>&1)"; then
@@ -184,12 +195,16 @@ identity=()
 { helm template "${RELEASE}" "${CHART}" ${identity[@]+"${identity[@]}"} >"${WORK}/default.yaml" &&
   "${own}/scripts/ci/render-floor.sh" "${DEFAULT_RENDER_FLOOR}" "the default render" <"${WORK}/default.yaml"; } ||
   die "kubeconform: the default render is below its resource floor"
-[[ "${CHART_RULES:-true}" != false ]] || ! rule_objects "${WORK}/default.yaml" ||
-  die "kubeconform: the default render holds alert or recording rules: add \`rules: true\` under chart: in project.yaml"
+! other_rules "${WORK}/default.yaml" ||
+  die "kubeconform: the default render holds rules of a flavour that chart.rules in project.yaml does not name"
+count="$(grep -c '^kind:' "${WORK}/default.yaml" || true)"
+if [[ "${CHART_FLOOR_NOTICE:-false}" == true ]] && ((count > 10)); then
+  echo "::notice title=No resource floor::the default render has ${count} resources; add \`resource_floor: ${count}\` under chart: in project.yaml, so that losing one is red"
+fi
 
 # One --set list each; an empty one gives no flag.
 monitors=() gmp=() features=() proxy=()
-if [[ "${CHART_RULES:-true}" != false ]]; then
+if ((${#flavours[@]})) && [[ "${CHART_SWITCHES:-true}" != false ]]; then
   value="${CHART_MONITOR_SET-monitoring.serviceMonitor=true,monitoring.prometheusRule=true}"
   [[ -z "${value}" ]] || monitors=(--set "${value}")
   value="${CHART_GMP_SET-monitoring.flavour=gmp,monitoring.gmp.clusterRules.enabled=true}"
@@ -231,16 +246,16 @@ done
   die "kubeconform: no ${CHART#"${PROJECT_ROOT}"/}/values.<env>.yaml: the render modes and the bootstrap render per environment"
 ((${#modes[@]})) || check "default values" helm template "${RELEASE}" "${CHART}" ${identity[@]+"${identity[@]}"}
 
-# columns NAME COMMAND...: the render in each monitoring flavour; one without rules.
+# columns NAME COMMAND...: the render in each named flavour; one without rules.
 columns() {
-  local name="$1"
+  local name="$1" flavour set
   shift
-  if [[ "${CHART_RULES:-true}" == false ]]; then
-    check "${name}" "$@"
-    return 0
-  fi
-  check "${name} prometheus-operator" "$@" ${monitors[@]+"${monitors[@]}"}
-  check "${name} gmp" "$@" ${monitors[@]+"${monitors[@]}"} ${gmp[@]+"${gmp[@]}"}
+  ((${#flavours[@]})) || check "${name}" "$@"
+  for flavour in ${flavours[@]+"${flavours[@]}"}; do
+    set=(${monitors[@]+"${monitors[@]}"})
+    [[ "${flavour}" != gmp ]] || set+=(${gmp[@]+"${gmp[@]}"})
+    check "${name} ${flavour}" "$@" ${set[@]+"${set[@]}"}
+  done
 }
 
 for env in ${envs[@]+"${envs[@]}"}; do

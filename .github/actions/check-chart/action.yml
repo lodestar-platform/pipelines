@@ -54,6 +54,7 @@ runs:
         name="$(bash "$OWN/scripts/ci/release-name.sh")"
         echo "name=$name" >>"$GITHUB_OUTPUT"
     - name: The chart lint's configuration switches nothing off
+      if: steps.settings.outputs.ct == 'project'
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
@@ -89,11 +90,13 @@ runs:
         python3 -I "$OWN/scripts/ci/kube_schemas.py" crds fetch
         "$RUNNER_TEMP/pyyaml/bin/python" -I "$OWN/scripts/ci/kube_schemas.py" crds check
     - name: promtool checks the rules of both flavours and runs their unit tests (offline)
-      if: steps.settings.outputs.rules == 'true'
+      if: steps.settings.outputs.rules != ''
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
         CHART: ${{ inputs.chart-directory }}
+        CHART_RULE_FLAVOURS: ${{ steps.settings.outputs.rules }}
+        CHART_SWITCHES: ${{ steps.settings.outputs.switches }}
       run: bash "$OWN/scripts/ci/rules-test.sh"
     - name: kubeconform every render (strict, offline)
       shell: bash
@@ -104,8 +107,11 @@ runs:
         RENDER_FLOOR: ${{ steps.settings.outputs.floor }}
         BOOTSTRAP_SCRIPT: ${{ steps.settings.outputs.bootstrap }}
         BOOTSTRAP_GMP_ENV: ${{ steps.settings.outputs.gmp }}
-        CHART_RULES: ${{ steps.settings.outputs.rules }}
-        CHART_TEMPLATE_RENDERS: ${{ steps.settings.outputs.gateway }}
+        CHART_RULE_FLAVOURS: ${{ steps.settings.outputs.rules }}
+        CHART_SWITCHES: ${{ steps.settings.outputs.switches }}
+        CHART_TEMPLATE_RENDERS: ${{ steps.settings.outputs.optional }}
+        CHART_CRDS: ${{ steps.settings.outputs.crds }}
+        CHART_FLOOR_NOTICE: ${{ steps.settings.outputs.floor-notice }}
         SECRETSTORE_DIR: ${{ steps.settings.outputs.secretstores }}
         CLOUDFLARED_DIR: ${{ steps.settings.outputs.cloudflared }}
       run: |

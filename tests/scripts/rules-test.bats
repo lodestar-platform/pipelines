@@ -185,3 +185,9 @@ if [[ "$*" == *"groups | length"* ]]; then echo 2; else echo "groups: []"; fi'
   run -0 bash "${SCRIPT}"
   stub_called "helm template svc ${CHART} -n app --set monitoring.prometheusRule=true"
 }
+
+@test "one named flavour is checked alone, without any switch when CHART_SWITCHES is false" {
+  CHART_RULE_FLAVOURS=prometheus-operator CHART_SWITCHES=false run -0 bash "${SCRIPT}"
+  [[ "${lines[-1]}" == "rules-test: the rules of prometheus-operator pass promtool check and 1 unit-test file runs" ]]
+  run ! grep -q -- '--set' "${STUB_LOG}"
+}
