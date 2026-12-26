@@ -10,8 +10,9 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 - The checks of a project take the shared CI as `docs/README.md` calls it: a job's call of an offered workflow at a
   final tag `vX.Y.Z`, and a job that calls the image or chart release with exactly the documented grants
-  (`docs/README.md`, "The shared workflows by tag"). Beside such a call, a project's own `reusable-build.yml`
-  that pushes must still show its provenance, called or not. An example in `docs/README.md` gets the comments on its
+  (`docs/README.md`, "The shared workflows by tag"). Beside such a call, every own job that could publish
+  shows its provenance; a job with `uses:` takes the caller's rules in a signing file too; `--output type=registry` and
+  `push=true` count as a push. An example in `docs/README.md` gets the comments on its
   permissions that the lint asks for.
 
 - A Renovate preset, `renovate/default.json5`: grouped updates, 7 days of release age, our own releases at once and by

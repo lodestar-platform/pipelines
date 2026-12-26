@@ -3,6 +3,7 @@ printed there, and the one remote reference by tag, with all that stays refused.
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -344,3 +345,219 @@ def test_a_policy_of_the_project_for_that_path_stays(tmp_path):
 )
 def test_without_an_accepted_tag_zizmor_s_configuration_is_as_before(tmp_path, ref):
     assert zizmor_of(tmp_path, ref, None) == "rules: {}\n"
+
+
+# Each signing file name with the job id that may attest there.
+SIGNING_NAMES = {"reusable-build.yml": "sign-attest", "reusable-chart-release.yml": "chart"}
+OTHER = f"someone/x/.github/workflows/sign.yml@{SHA} # v1.0.0"
+MORE_GRANT = GRANTS.replace("contents: read", "contents: write # x")
+NEXT_LINE = f"\n      {BUILD}@{SHA}"
+
+
+@pytest.mark.parametrize("name", SIGNING_NAMES.keys())
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"ref": f"{BUILD}@{SHA} # {TAG}", "grants": MORE_GRANT},
+        {"ref": f"{BUILD}@{SHA}", "grants": MORE_GRANT},
+        {"ref": NEXT_LINE, "grants": MORE_GRANT},
+        {"ref": f"{BUILD}@{SHA} # {TAG}", "on": "pull_request"},
+        {"ref": f"{BUILD}@{SHA}", "on": "pull_request"},
+        {"ref": OTHER},
+        {"ref": OTHER, "on": "pull_request"},
+    ],
+    ids=["extra", "extra-bare", "extra-next-line", "pr", "pr-bare", "other", "other-pr"],
+)
+def test_a_signing_file_name_exempts_no_caller(tmp_path, name, change):
+    text = release(**change).replace("  images:", f"  {SIGNING_NAMES[name]}:")
+    assert "image-push-isolation" in checks(tmp_path, {name: text})
+
+
+FORMS = {
+    "plain": ("{ref} # v1.2.3", True),
+    "comment-goes-on": ("{ref} # v1.2.3 (candidate)", True),
+    "double-quoted": ('"{ref}" # v1.2.3', True),
+    "single-quoted": ("'{ref}' # v1.2.3", True),
+    "next-line": ("\n      {ref} # v1.2.3", True),
+    "key-comment": ("# v1.2.3\n      {ref}", False),
+    "line-after": ("{ref}\n    # v1.2.3", False),
+    "next-line-bare": ("\n      {ref}\n    # v1.2.3", False),
+    "folded": (">-\n      {ref}\n    # v1.2.3", False),
+    "folded-key-comment": (">- # v1.2.3\n      {ref}", False),
+    "no-comment": ("{ref}", False),
+    "short-comment": ("{ref} # v1", False),
+    "zero-comment": ("{ref} # v01.2.3", False),
+    "glued-comment": ('"{ref}"# v1.2.3', False),
+}
+
+
+@pytest.mark.parametrize(("form", "accepted"), FORMS.values(), ids=FORMS.keys())
+def test_the_three_checks_read_a_commit_and_its_comment_alike(tmp_path, form, accepted):
+    text = release(form.format(ref=f"{BUILD}@{SHA}"))
+    found = checks(tmp_path, {"release.yml": text})
+    assert ("pinned-uses" not in found) == accepted
+    assert ("image-push-isolation" not in found) == accepted
+    assert (rule_b(tmp_path / "b", text) == 0) == accepted
+
+
+@pytest.mark.parametrize(
+    "form", ["\n      {ref}", '"{ref}"', ">-\n      {ref}"], ids=["next-line", "quoted", "folded"]
+)
+def test_a_tag_is_read_from_the_value_wherever_it_stands(tmp_path, form):
+    text = release(form.format(ref=f"{BUILD}@{TAG}"))
+    assert checks(tmp_path, {"release.yml": text}) == set()
+    assert rule_b(tmp_path / "b", text) == 0
+
+
+@pytest.mark.parametrize("ref", [f"|\n      {BUILD}@{TAG}", f'"{BUILD}@{TAG}\\n"'])
+def test_a_trailing_newline_is_no_tag(tmp_path, ref):
+    text = release(ref)
+    assert "pinned-uses" in checks(tmp_path, {"release.yml": text})
+    assert rule_b(tmp_path / "b", text) == 1
+
+
+@pytest.mark.parametrize(
+    "event", ["schedule", "workflow_run", "workflow_dispatch", "repository_dispatch"]
+)
+def test_a_release_call_runs_on_no_other_event(tmp_path, event):
+    text = release(f"{BUILD}@{TAG}", on=f"[push, {event}]")
+    found = project(tmp_path, {"release.yml": text})
+    assert [f.message for f in found] == [
+        f"job images calls reusable-build-sign-attest.yml from a {event} workflow; push only"
+    ]
+
+
+def job(steps: str = "      - run: make\n", *, perms: str = "{}", more: str = "") -> str:
+    return f"""\
+on: push
+permissions: {{}}
+jobs:
+  j:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+{more}    permissions: {perms} # x
+    steps:
+{steps}"""
+
+
+def beside(tmp_path: Path, name: str, text: str) -> set[str]:
+    return checks(tmp_path, {"release.yml": release(f"{BUILD}@{TAG}"), name: text})
+
+
+@pytest.mark.parametrize("name", ["reusable-build.yml", "ci.yml", "reusable-chart-release.yml"])
+@pytest.mark.parametrize(
+    "perms",
+    ["{packages: write}", "{id-token: write}", "{attestations: write}", "write-all"],
+)
+def test_a_job_with_signing_rights_beside_a_release_call_shows_provenance(tmp_path, name, perms):
+    text = job("      - run: ./publish.sh\n", perms=perms)
+    assert "provenance" in beside(tmp_path, name, text)
+
+
+PUSHES = [
+    'docker push "$IMAGE"',
+    "docker buildx build --output type=registry .",
+    "docker buildx build --output=type=registry .",
+    "docker buildx build -o type=registry .",
+    "docker buildx build --output type=image,name=x,push=true .",
+]
+
+
+@pytest.mark.parametrize("name", ["reusable-build.yml", "ci.yml", "reusable-chart-release.yml"])
+@pytest.mark.parametrize("command", PUSHES)
+def test_a_push_beside_a_release_call_shows_provenance(tmp_path, name, command):
+    assert "provenance" in beside(tmp_path, name, job(f"      - run: {command}\n"))
+
+
+def login(job_id: str = "j", environment: str = "prod", *, extra: str = "") -> str:
+    text = job(perms=f"{{id-token: write{extra}}}", more=f"    environment: {environment}\n")
+    return text.replace("  j:", f"  {job_id}:")
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("deploy.yml", login()),
+        ("scorecard.yml", job(perms="{id-token: write}").replace("  j:", "  analysis:")),
+        ("docs-site.yml", login("deploy", "github-pages", extra=", pages: write")),
+    ],
+    ids=["cloud-login", "scorecard", "pages"],
+)
+def test_the_documented_uses_of_id_token_stay(tmp_path, name, text):
+    assert beside(tmp_path, name, text) == set()
+
+
+def test_an_environment_excuses_id_token_alone(tmp_path):
+    assert "provenance" in beside(tmp_path, "deploy.yml", login(extra=", packages: write"))
+
+
+SIGNS = """\
+      - run: cosign sign "$CHART"
+      - run: cosign verify "$CHART"
+"""
+CHART_PERMS = "{packages: write, id-token: write}"
+
+
+@pytest.mark.parametrize(
+    ("steps", "perms", "shown"),
+    [
+        ('      - run: helm push c.tgz oci://r\n      - run: docker push "$I"\n', "{}", False),
+        ('      - run: oras push "$CHART"\n', CHART_PERMS, False),
+        (
+            '      - run: oras push "$CHART"\n      - run: cosign sign "$CHART"\n',
+            CHART_PERMS,
+            False,
+        ),
+        ('      - run: cosign verify "$C"\n      - run: cosign sign "$C"\n', CHART_PERMS, False),
+        ('      - run: oras push "$CHART"\n' + SIGNS, CHART_PERMS, True),
+    ],
+    ids=["push", "rights", "unverified", "verified-first", "signed-and-verified"],
+)
+def test_an_own_chart_release_beside_the_call_signs_and_verifies(tmp_path, steps, perms, shown):
+    text = job(steps, perms=perms).replace("  j:", "  chart:")
+    found = beside(tmp_path, "reusable-chart-release.yml", text)
+    assert ("provenance" not in found) == shown, found
+
+
+def test_without_a_release_call_nothing_of_this_is_asked(tmp_path):
+    files = {"reusable-chart-release.yml": job(perms=CHART_PERMS).replace("  j:", "  chart:")}
+    assert "provenance" not in checks(tmp_path, files)
+
+
+def nested_project(tmp_path: Path, caller: str) -> subprocess.CompletedProcess[str]:
+    """The nested-actions check of a caller, with this repository's files as what GitHub serves."""
+    flows = tmp_path / "project/.github/workflows"
+    flows.mkdir(parents=True)
+    (flows / "release.yml").write_text(caller, encoding="utf-8")
+    served = tmp_path / "served/lodestar-platform/pipelines/.github"
+    shutil.copytree(ROOT / ".github/workflows", served / "workflows")
+    shutil.copytree(ROOT / ".github/actions", served / "actions")
+    allowed = set()
+    for path in [*served.rglob("*.yml"), flows / "release.yml"]:
+        for ref in re.findall(r"uses: (\S+)", path.read_text(encoding="utf-8")):
+            if ref.startswith("$/"):
+                allowed.add(f"lodestar-platform/pipelines/{ref[2:]}")
+            elif "@" in ref and not ref.startswith("lodestar-platform/"):
+                target = ref.partition("@")[0]
+                allowed.add(target)
+                stub = tmp_path / "served" / target / "action.yml"
+                stub.parent.mkdir(parents=True, exist_ok=True)
+                stub.write_text("runs: {using: node24, main: i.js}\n", encoding="utf-8")
+    allowed |= {BUILD, CHART}
+    (tmp_path / "allowed").write_text("".join(f"{a}@*\n" for a in sorted(allowed)))
+    env = {
+        **os.environ,
+        "PROJECT_ROOT": str(tmp_path / "project"),
+        "ALLOWED_ACTIONS_FILE": str(tmp_path / "allowed"),
+        "NESTED_ACTIONS_FIXTURES": str(tmp_path / "served"),
+    }
+    script = ROOT / "scripts/ci/nested-actions-check.sh"
+    return subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("ref", [TAG, f"{SHA} # {TAG}"], ids=["tag", "commit"])
+def test_the_documented_release_passes_the_nested_actions_check(tmp_path, ref):
+    caller = CALLERS["build-sign-attest+chart-release"].replace("@vX.Y.Z", f"@{ref}")
+    done = nested_project(tmp_path, caller)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "all 2 pinned actions" in done.stdout

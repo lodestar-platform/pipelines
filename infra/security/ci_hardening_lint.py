@@ -125,6 +125,21 @@ def shared_tag_call(ref: object) -> bool:
     return bool(match and match["tag"])
 
 
+# The version comment of a shared workflow called by commit, as rest_of_line gives it.
+SHARED_COMMENT = re.compile(rf"\s+#\s+{_FINAL_TAG}(\s.*)?$")
+
+
+def rest_of_line(source: str, end: int, style: str | None) -> str:
+    """What follows a scalar on the line of its value. A block scalar has no room for a comment
+    there. The lint and check_workflows.py read a version comment from this alone."""
+    return "" if style in ("|", ">") else source[end:].split("\n", 1)[0]
+
+
+def _uses_comment(doc: Doc, holder: LDict) -> str:
+    end = holder.value_ends.get("uses")
+    return rest_of_line(doc.text, *end) if end else ""
+
+
 _CLOUD_LOGIN_REF = (
     "./.github/workflows/deploy.yml"  # its caller grants id-token for the cloud login
 )
@@ -146,6 +161,7 @@ _IMAGE_PUSH_RUN = re.compile(
     r"|\bdocker\s+buildx\s+imagetools\s+create\b|\bskopeo\s+copy\b"
     r"|\bcosign\s+(?:sign|attest)\b"
     r"|\b(?:buildah|podman|oras)\s+push\b|\bcrane\s+(?:push|copy|cp)\b"
+    r"|(?<![\w-])(?:--output|-o)(?:\s|\\\n|=|[\"'])+type=registry\b|\bpush=true\b"
 )
 _REGISTRY_OUTPUT = re.compile(r"type=registry|\bpush=true\b")
 _PUSH_ACTION = re.compile(r"^(?:[\w.-]+/)?[\w.-]*(?:build-push-action|bake-action)@")
@@ -160,6 +176,8 @@ class LDict(dict[str, Any]):
         super().__init__()
         self.line = line
         self.key_lines: dict[str, int] = {}
+        # Of a scalar value: where it ends in the text, and its style.
+        self.value_ends: dict[str, tuple[int, str | None]] = {}
 
 
 class LList(list[Any]):
@@ -180,6 +198,8 @@ def _convert(node: yaml.Node) -> Any:
             key = str(key_node.value)
             mapping[key] = _convert(value_node)
             mapping.key_lines[key] = key_node.start_mark.line + 1
+            if isinstance(value_node, yaml.ScalarNode):
+                mapping.value_ends[key] = (value_node.end_mark.index, value_node.style)
         return mapping
     if isinstance(node, yaml.SequenceNode):
         seq = LList(line)
@@ -293,8 +313,7 @@ def _shared_release(doc: Doc, job: LDict) -> str | None:
     match = _SHARED_REF.fullmatch(ref) if isinstance(ref, str) else None
     if not match or match["name"] not in SHARED_RELEASES:
         return None
-    comment = rf"{re.escape(match[0])}[\"']?\s+#\s+{_FINAL_TAG}(\s.*)?$"
-    if not match["tag"] and not re.search(comment, doc.lines[job.key_lines["uses"] - 1]):
+    if not match["tag"] and not SHARED_COMMENT.match(_uses_comment(doc, job)):
         return None
     return match["name"]
 
@@ -321,14 +340,18 @@ def check_pinned_uses(doc: Doc) -> list[Finding]:
                     )
                 )
             continue
-        if any(holder is j for j in jobs) and shared_tag_call(holder["uses"]):
+        is_job = any(holder is j for j in jobs)
+        if is_job and shared_tag_call(holder["uses"]):
             continue
         if not _SHA_REF.match(ref):
             msg = f"{ref} is not pinned to a 40-hex commit SHA"
             if ref.lower().startswith(SHARED_REPOSITORY + "/"):
                 msg += f"; by tag, only a job may call {ACCEPTED_BY_TAG}"
             found.append(Finding(doc.name, line, "pinned-uses", msg))
-        elif not _VERSION_COMMENT.search(doc.lines[line - 1]):
+            continue
+        comment = _uses_comment(doc, holder)
+        ours = is_job and ref.lower().startswith(SHARED_REPOSITORY + "/")
+        if not (SHARED_COMMENT.match(comment) if ours else _VERSION_COMMENT.search(comment)):
             found.append(
                 Finding(doc.name, line, "pinned-uses", f"{ref} has no '# vX.Y.Z' version comment")
             )
@@ -563,9 +586,9 @@ def check_image_push_isolation(doc: Doc) -> list[Finding]:
                 who = " and ".join(signing)
                 msg = f"job {job_id} holds attestations: write; only {who} may"
                 found.append(_isolation(doc, job.line, msg))
-        elif "uses" in job:
+        if "uses" in job:
             found += _caller_isolation(doc, job_id, job, perms)
-        else:
+        elif signing is None:
             found += _runner_isolation(doc, job_id, job, perms)
     return found
 
@@ -633,19 +656,56 @@ def _signing_gaps(doc: Doc, job_id: str, job: LDict) -> list[Finding]:
     return [Finding(doc.name, job.line, "provenance", f"job {job_id} lacks {gap}") for gap in gaps]
 
 
-def check_provenance(docs: list[Doc]) -> list[Finding]:
-    """When a workflow calls reusable-build.yml, that workflow must sign, verify and attest. So must
-    one that pushes images beside a call of a shared release, called or not."""
-    jobs = [(d, job) for d in docs for _, job in d.jobs()]
-    called = any(str(job.get("uses", "")).strip() == _REUSABLE_REF for _, job in jobs)
-    if not called and any(_shared_release(d, job) for d, job in jobs):
-        own = [d for d in docs if d.name.endswith(REUSABLE_BUILD)]
-        called = any(_pushes_images(s) for d in own for s in d.steps())
-    if not called:
+def _job_pushes(job: LDict) -> bool:
+    return any(_pushes_images(s) for s in job.get("steps", []) if isinstance(s, LDict))
+
+
+def _could_publish(doc: Doc, job_id: str, job: LDict) -> bool:
+    """The job holds a right to sign or publish, or pushes. id-token alone is not counted for a
+    cloud login (an environment) and for Scorecard's documented job."""
+    perms = _effective_permissions(doc, job)
+    if _job_pushes(job) or any(_grants(perms, s) for s in ("packages", "attestations")):
+        return True
+    scorecard = doc.name.endswith(SCORECARD_WORKFLOW) and job_id == SCORECARD_JOB
+    return _grants(perms, "id-token") and "environment" not in job and not scorecard
+
+
+def _unsigned_chart(doc: Doc, job_id: str, job: LDict) -> list[Finding]:
+    """An own chart release signs and verifies in the job that holds the rights or pushes."""
+    steps = list(job.get("steps", []))
+    sign = _step_index(steps, lambda s: bool(_COSIGN_SIGN.search(str(s.get("run", "")))))
+    if sign is not None and any(
+        _COSIGN_VERIFY.search(str(s.get("run", "")))
+        for s in steps[sign + 1 :]
+        if isinstance(s, LDict)
+    ):
         return []
+    msg = f"job {job_id} can publish beside a shared release: sign and verify in it (cosign)"
+    return [Finding(doc.name, job.line, "provenance", msg)]
+
+
+def check_provenance(docs: list[Doc]) -> list[Finding]:
+    """When a workflow calls reusable-build.yml, that workflow must sign, verify and attest. Beside
+    a call of a shared release, so must every own job that could publish (_could_publish)."""
+    jobs = [(d, i, job) for d in docs for i, job in d.jobs()]
+    called = any(str(job.get("uses", "")).strip() == _REUSABLE_REF for _, _, job in jobs)
+    found: list[Finding] = []
+    if any(_shared_release(d, job) for d, _, job in jobs):
+        for doc, job_id, job in jobs:
+            if "uses" in job or not _could_publish(doc, job_id, job):
+                continue
+            if doc.name.endswith(REUSABLE_BUILD):
+                called = True
+            elif doc.name.endswith(CHART_RELEASE):
+                found += _unsigned_chart(doc, job_id, job)
+            else:
+                found += _signing_gaps(doc, job_id, job)
+    if not called:
+        return found
     build = next((d for d in docs if d.name.endswith(REUSABLE_BUILD)), None)
     if build is None:
-        return [Finding(REUSABLE_BUILD, 1, "provenance", f"{REUSABLE_BUILD} is called but missing")]
+        missing = f"{REUSABLE_BUILD} is called but missing"
+        return [*found, Finding(REUSABLE_BUILD, 1, "provenance", missing)]
     signer = [
         (i, j)
         for i, j in build.jobs()
@@ -656,10 +716,9 @@ def check_provenance(docs: list[Doc]) -> list[Finding]:
         )
     ]
     if not signer:
-        return [
-            Finding(build.name, 1, "provenance", "no job in reusable-build.yml runs cosign sign")
-        ]
-    return [f for i, j in signer for f in _signing_gaps(build, i, j)]
+        msg = "no job in reusable-build.yml runs cosign sign"
+        return [*found, Finding(build.name, 1, "provenance", msg)]
+    return found + [f for i, j in signer for f in _signing_gaps(build, i, j)]
 
 
 def _job_runs_osv(job: LDict) -> bool:

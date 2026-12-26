@@ -804,7 +804,8 @@ repository or workflow, and a step's `uses:` stay refused. Rule **b**, the harde
 `ref-pin` policy for each path that the project calls so, unless the base's configuration has one for it.
 
 A job that calls `reusable-build-sign-attest.yml` or `reusable-chart-release.yml`, by such a tag or by a full commit
-with its `# vX.Y.Z` comment, may sign. The hardening lint asks of it:
+with its `# vX.Y.Z` comment on the line of the value, may sign. A commit pushed to a fork of this repository looks like
+one of ours to the lint; only zizmor's online audit `impostor-commit` sees it. The hardening lint asks of it:
 
 - on the job itself exactly `actions: read`, `contents: read`, `packages: write`, `id-token: write` and
   `attestations: write`;
@@ -812,8 +813,10 @@ with its `# vX.Y.Z` comment, may sign. The hardening lint asks of it:
 - a workflow that runs on `push` alone.
 
 It then asks for no signing, verifying, attesting or cache setting of that call: they are the called workflow's. All
-else in the release path is judged as before, and a project that pushes images in its own `reusable-build.yml`, or
-calls it, still shows all of it.
+else in the release path is judged as before, and a project that calls its own `reusable-build.yml` still shows all
+of it. Beside such a call, every own job that holds `packages`, `id-token` or `attestations: write`, or pushes (by
+command, `--output type=registry` or `push=true`), shows it too: its own `reusable-chart-release.yml` signs and
+verifies in that job. `id-token: write` with an `environment` (a cloud login) and Scorecard's job are not counted.
 
 zizmor's online audit `ref-version-mismatch` stays on: a commit whose comment names a tag that this repository does not
 have is a finding. Before the first release there is no such tag.
