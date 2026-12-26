@@ -454,6 +454,13 @@ def images() -> None:
     emit(images=compact(found))
 
 
+def metadata_digest() -> None:
+    # `imagetools create` writes a descriptor; `build` writes "containerimage.digest" instead.
+    descriptor = read_file(Path(env("METADATA_FILE"))).get("containerimage.descriptor")
+    found = descriptor.get("digest") if isinstance(descriptor, dict) else None
+    print(fits(DIGEST, found, "digest"))
+
+
 COMMANDS = {
     "trigger": trigger,
     "plan": plan,
@@ -461,9 +468,7 @@ COMMANDS = {
     "slots": all_slots,
     "run-tag": run_tag,
     "highest": highest,
-    "metadata-digest": lambda: print(
-        fits(DIGEST, read_file(Path(env("METADATA_FILE"))).get("containerimage.digest"), "digest")
-    ),
+    "metadata-digest": metadata_digest,
     "build-args": build_args,
     "evidence": evidence_documents,
     "sign-inputs": sign_inputs,

@@ -73,6 +73,10 @@ runs:
           slug="${slug%.image.sbom.cdx.json}"
           bash "$OWN/scripts/ci/gate-run.sh" "$MODE" \
             grant check "$sbom" -c "$RUNNER_TEMP/grant.yaml" -o json >"$RUNNER_TEMP/licences/$slug.json" || code=$?
+          # As JSON: a name out of an SBOM can start no line of its own, so no workflow command.
+          jq -r '.run.targets[]?.evaluation.findings.packages[]? | select(.decision != "allow")
+            | "refused: \({package: .id, licences: [.licenses[]? | .id // .name]} | tojson)"' \
+            "$RUNNER_TEMP/licences/$slug.json" || true
         done
         exit "$code"
     - id: upload

@@ -1064,3 +1064,83 @@ def test_every_gate_that_the_policy_gives_to_this_workflow_is_run_by_it():
     assert given == {"signed-images", "sbom", "vulnerability", "licences"}
     assert given <= set(image_release.GATES)
     assert (ROOT / f".github/workflows/{gate_planner.RELEASE_WORKFLOW}.yml").is_file()
+
+
+# Reports the pinned version, and writes a small CycloneDX document to stdout.
+SYFT = """#!/usr/bin/env bash
+if [[ "$*" == *version* ]]; then echo "Version: {version}"; exit 0; fi
+echo '{{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []}}'
+"""
+
+
+def test_the_sbom_step_runs_as_on_a_runner(tmp_path):
+    # The step makes a project of its own; run.sh refuses it on GitHub when it is no git checkout.
+    steps = yaml.safe_load((ACTIONS / "make-image-sbom" / "action.yml").read_text())["runs"][
+        "steps"
+    ]
+    (step,) = [s for s in steps if s.get("name") == "Make the SBOM"]
+    (tmp_path / "scanner-bin").mkdir()
+    syft = tmp_path / "scanner-bin" / "syft"
+    pins = yaml.safe_load((ROOT / "infra/security/config.yaml").read_text())["tools"]
+    syft.write_text(SYFT.format(version=pins["syft"]))
+    syft.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]],
+        env={
+            **os.environ,
+            "OWN": str(ROOT),
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_ACTIONS": "true",
+            "ID": "backend",
+            "SLUG": "linux-amd64",
+            "REPOSITORY": "ghcr.io/o/r/backend",
+            "DIGEST": "sha256:" + "a" * 64,
+        },
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "sbom" / "backend.linux-amd64.image.sbom.cdx.json").stat().st_size > 0
+
+
+GRANT = """#!/usr/bin/env bash
+cat "${RUNNER_TEMP}/report.json"
+exit 1
+"""
+
+
+def test_the_licence_step_names_what_it_refuses(tmp_path):
+    loaded = yaml.safe_load((ACTIONS / "check-image-licences" / "action.yml").read_text())
+    steps = loaded["runs"]["steps"]
+    (step,) = [s for s in steps if s.get("name") == "Check the licences"]
+    packages = [
+        {"id": "npm:good@1", "decision": "allow", "licenses": [{"id": "MIT"}]},
+        {"id": "npm:bad@2\n::error::made up", "decision": "deny", "licenses": [{"id": "AGPL-3.0"}]},
+    ]
+    report = {"run": {"targets": [{"evaluation": {"findings": {"packages": packages}}}]}}
+    (tmp_path / "report.json").write_text(json.dumps(report))
+    (tmp_path / "scanner-bin").mkdir()
+    (tmp_path / "scanner-bin" / "grant").write_text(GRANT)
+    (tmp_path / "scanner-bin" / "grant").chmod(0o755)
+    (tmp_path / "sboms").mkdir()
+    (tmp_path / "sboms" / "backend.linux-amd64.image.sbom.cdx.json").write_text("{}")
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]],
+        env={
+            **os.environ,
+            "OWN": str(ROOT),
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_WORKSPACE": str(tmp_path),
+            "GITHUB_OUTPUT": str(tmp_path / "out"),
+            "ID": "backend",
+            "MODE": "required",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stderr
+    assert "AGPL-3.0" in result.stdout and "good" not in result.stdout
+    assert not [line for line in result.stdout.splitlines() if line.lstrip().startswith("::")]

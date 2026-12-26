@@ -37,7 +37,7 @@ setup() {
     create)
       [[ "${STUB_CREATE:-0}" == 0 ]] || exit "${STUB_CREATE}"
       : >"${BATS_TEST_TMPDIR}/set"
-      if [[ "$4" == --metadata-file ]]; then printf "{\"containerimage.digest\": \"%s\"}" "${STUB_MADE}" >"$5"; fi ;;
+      if [[ "$4" == --metadata-file ]]; then printf "{\"containerimage.descriptor\": {\"digest\": \"%s\", \"size\": 1607}}" "${STUB_MADE}" >"$5"; fi ;;
   esac'
 }
 
