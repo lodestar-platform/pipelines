@@ -98,21 +98,22 @@ fixture() {
   [ "${status}" -eq 1 ]
 }
 
-# A stub curl: answers per $CURL_CODE, records argv.
+# A stub curl: answers per $CURL_CODE ($CURL_RAW_CODE for the file server), records argv.
 stub_curl() {
   mkdir -p "${BATS_TEST_TMPDIR}/bin"
   cat >"${BATS_TEST_TMPDIR}/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 echo "curl $*" >> "$CURL_LOG"
 url="${*: -1}"
-while (($#)); do case "$1" in -o) out="$2"; shift ;; -H) hdr="$2"; shift ;; esac; shift; done
+while (($#)); do case "$1" in -o) out="$2"; shift ;; -H) [[ "$2" != @* ]] || hdr="$2"; shift ;; esac; shift; done
 [[ -z "${hdr-}" ]] || cat "${hdr#@}" >> "$CURL_LOG"
 [[ -z "${hdr-}" ]] || stat -c '%a %n' "${hdr#@}" >> "${CURL_LOG}.header"
 if [[ -n "${CURL_BODY+x}" ]]; then printf '%s' "$CURL_BODY" > "$out"
 elif [[ "$url" == */attest-build-provenance/* || "$url" == */attest-sbom/* ]]; then
   printf 'runs:\n  using: composite\n  steps:\n    - uses: actions/attest@%s\n' "$(printf 'a%.0s' {1..40})" > "$out"
 else printf 'runs: {using: node24, main: index.js}\n' > "$out"; fi
-printf '%s' "${CURL_CODE:-200}"
+if [[ "$url" == https://raw.githubusercontent.com/* && -n "${CURL_RAW_CODE:-}" ]]; then printf '%s' "$CURL_RAW_CODE"
+else printf '%s' "${CURL_CODE:-200}"; fi
 STUB
   chmod +x "${BATS_TEST_TMPDIR}/bin/curl"
   export PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" CURL_LOG="${BATS_TEST_TMPDIR}/curl.log"
@@ -138,6 +139,38 @@ STUB
   unset NESTED_ACTIONS_FIXTURES
 }
 
+@test "a busy file server: the API is read at the same commit, and stays first" {
+  stub_curl
+  uses acme/wrap
+  uses acme/other
+  run env GITHUB_TOKEN=ghs_secrettoken123 CURL_RAW_CODE=503 "${SCRIPT}"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"raw.githubusercontent.com does not answer (HTTP 503); reading through api.github.com"* ]]
+  [ "$(grep -c '^curl .* https://raw' "${CURL_LOG}")" -eq 1 ]
+  [ "$(grep -c '^curl .*Accept: application/vnd.github.raw+json.* https://api' "${CURL_LOG}")" -eq 2 ]
+  grep -Eq 'https://api\.github\.com/repos/acme/wrap/contents/action\.yml\?ref=[0-9a-f]{40}$' "${CURL_LOG}"
+  run grep -E '^curl .*ghs_secrettoken123' "${CURL_LOG}"
+  [ "${status}" -eq 1 ]
+}
+
+@test "what the API serves is judged like the file server's answer" {
+  stub_curl
+  uses actions/attest-sbom
+  grep -v '^actions/attest@' "${ALLOWED_ACTIONS_FILE}" >"${BATS_TEST_TMPDIR}/less"
+  run env ALLOWED_ACTIONS_FILE="${BATS_TEST_TMPDIR}/less" CURL_RAW_CODE=000 "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"calls actions/attest, which is not in the Actions allow-list"* ]]
+}
+
+@test "both servers fail: an error with both answers, after one more round on the file server" {
+  stub_curl
+  uses acme/wrap
+  run env CURL_RAW_CODE=503 CURL_CODE=403 "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"failed (HTTP 503; api.github.com: HTTP 403)"* ]]
+  [ "$(grep -c '^curl .* https://raw' "${CURL_LOG}")" -eq 2 ]
+}
+
 @test "the token goes in a header file and never in the output or the command line" {
   stub_curl
   uses acme/wrap
@@ -155,7 +188,7 @@ STUB
   uses acme/wrap
   run env GITHUB_TOKEN=ghs_secrettoken123 CURL_CODE=503 "${SCRIPT}"
   [ "${status}" -eq 1 ]
-  [[ "${output}" == *"failed (HTTP 503)"* ]]
+  [[ "${output}" == *"failed (HTTP 503; api.github.com: HTTP 503)"* ]]
   [[ "${output}" != *ghs_secrettoken123* ]]
 }
 
@@ -662,7 +695,7 @@ good() {
   [ "${status}" -eq 1 ]
   run grep -E '^curl -q ' "${CURL_LOG}"
   [ "${status}" -eq 0 ]
-  run grep -Ev '^curl .* https://raw\.githubusercontent\.com/[^ ]+$|^Authorization' "${CURL_LOG}"
+  run grep -Ev '^curl .* https://(raw\.githubusercontent|api\.github)\.com/[^ ]+$|^Authorization' "${CURL_LOG}"
   [ "${status}" -eq 1 ]
 }
 
@@ -799,7 +832,12 @@ step() {
   stub_curl
   uses acme/wrap
   run -0 "${SCRIPT}"
-  grep -q -- '--retry 7 --retry-connrefused --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 60 ' "${CURL_LOG}"
+  local limits='--retry-connrefused --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 60 '
+  grep -q -- "--retry 2 ${limits}" "${CURL_LOG}"
+  run env CURL_CODE=503 "${SCRIPT}"
+  [ "${status}" -eq 1 ]
+  grep -q -- "--retry 3 ${limits}.*https://api" "${CURL_LOG}"
+  grep -q -- "--retry 7 ${limits}.*https://raw" "${CURL_LOG}"
 }
 
 @test "a \$/ step in a called workflow file of another repository is read there, and has to be on the allow-list" {
