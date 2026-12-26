@@ -180,8 +180,8 @@ A project that adopts the shared CI merges this list before it makes `ci / CI OK
 
 A `.github/dependabot.yml` without a `cooldown` turns the workflow check red (zizmor, `dependabot-cooldown`): add one.
 
-`CI OK` fails for every gate of the plan that no called workflow runs yet: `ai-review` has none. On the default
-branch it names `sbom`, `vulnerability`, `licences` and `signed-images` without judging them: they run in
+`CI OK` fails for a required gate of the plan that no called workflow runs, and warns for an advisory one: `ai-review`
+has no job here, a project runs its own reviewer. On the default branch it names `sbom`, `vulnerability`, `licences` and `signed-images` without judging them: they run in
 [the release of the images](#release-the-images), which stops by itself when a required one fails. Without a job of a
 workflow that calls it, `CI OK` fails for a required one and warns for an advisory one. Every floor gate of a pull
 request has a job.

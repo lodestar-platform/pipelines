@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -24,11 +25,11 @@ FLOOR = {
 
 
 @functools.cache
-def planned(context):
-    """What the planner prints for a production project."""
+def planned(context, profile="production"):
+    """What the planner prints for a project of the profile."""
     with tempfile.TemporaryDirectory() as folder:
         project = Path(folder) / "project.yaml"
-        project.write_text("profile: production\n")
+        project.write_text(f"profile: {profile}\n")
         overrides = Path(folder) / "base.yaml"
         overrides.write_text("[]\n")
         argv = ["plan", "--context", context, "--project", str(project), "--today", "2027-01-10"]
@@ -200,6 +201,33 @@ def test_a_gate_of_no_job_still_fails_beside_the_released_ones(run):
     assert code == 1
     assert "gate lint (required): no job runs it" in out
     assert "gate workflow-hardening (required): no job runs it" in out
+
+
+def test_an_advisory_gate_of_no_job_is_named_and_does_not_fail(run):
+    jobs = {"a": ["secret-scan", "workflow-hardening", "dependency-review"]}
+    plan = make_plan("pull_request", ai_review="advisory")
+    code, out, err = run(plan, results(a="success"), jobs, floor=False)
+    assert code == 0, out + err
+    assert "warning: gate ai-review (advisory): no job runs it" in out
+
+
+@pytest.mark.parametrize("context", ["pull_request", "main"])
+@pytest.mark.parametrize("profile", ["lite", "standard", "production"])
+def test_the_shared_ci_can_pass_with_the_plan_of_every_profile(run, profile, context):
+    """The real plan against the real job map of reusable-ci.yml, every job green."""
+    plan = json.loads(planned(context, profile))
+    if context == "main":
+        plan["release-caller"] = True
+    workflow = yaml.safe_load((ROOT / ".github/workflows/reusable-ci.yml").read_text("utf-8"))
+    (final,) = [
+        step["with"]
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("uses", "").endswith("check-gates")
+    ]
+    jobs = json.loads(final["jobs"])
+    code, out, err = run(plan, results(**dict.fromkeys(jobs, "success")), jobs, floor=False)
+    assert code == 0, out + err
 
 
 def test_a_name_cannot_start_a_workflow_command(run):

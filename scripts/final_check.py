@@ -164,11 +164,11 @@ def check(
             problems += found
             warnings += noted
     run_by = {gate for gates in jobs.values() for gate in gates}
-    problems += [
-        f"gate {gate} ({mode}): no job runs it"
-        for gate, mode in sorted(modes.items())
-        if mode != "off" and gate not in run_by and gate not in elsewhere(modes, jobs)
-    ]
+    for gate, mode in sorted(modes.items()):
+        if mode != "off" and gate not in run_by and gate not in elsewhere(modes, jobs):
+            # Named and not a failure when advisory: `ai-review` is the project's own workflow.
+            line = f"gate {gate} ({mode}): no job runs it"
+            (problems if mode == "required" else warnings).append(line)
     if not releases:
         for gate in elsewhere(modes, jobs):
             line = (
