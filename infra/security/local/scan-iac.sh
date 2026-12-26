@@ -45,8 +45,8 @@ USAGE
   exit 0
 }
 case "${1:-}" in -h | --help) usage ;; esac
-# shellcheck source=infra/security/local/scan_common.sh
-source "$(dirname "${BASH_SOURCE[0]}")/scan_common.sh"
+# shellcheck source=infra/security/local/scan-common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/scan-common.sh"
 
 # ---------- Defaults ----------
 SEC_OUTPUT_DIR="${1:-${SEC_OUTPUT_DIR:-}}"

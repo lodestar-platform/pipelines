@@ -11,7 +11,7 @@
 # CONFIG_FILE is the default config.yaml with the project's infra/security/config.yaml over it (or the caller's
 # CONFIG_FILE in its place); tools, tools_pip and dast.zap_image always come from here. GRANT_CONFIG, GRYPE_CONFIG
 # and VEX_NOT_AFFECTED_LIST name the caller's file, else the project's, else the default: a file as a whole.
-# A pull request controls the project's files, so project_checks.sh checks what they say before a script runs, and
+# A pull request controls the project's files, so project-checks.sh checks what they say before a script runs, and
 # Syft reads no configuration of the project (SYFT_CONFIG).
 #
 # Exit codes: the script's; 2 misuse, a PROJECT_ROOT that is no folder, or a configuration file that is missing,
@@ -23,8 +23,8 @@ own="$(CDPATH='' cd -- "${sec}/../.." && pwd)"
 # shellcheck source=/dev/null
 source "${own}/scripts/lib/common.sh"
 
-# shellcheck source=infra/security/project_checks.sh
-source "${sec}/project_checks.sh"
+# shellcheck source=infra/security/project-checks.sh
+source "${sec}/project-checks.sh"
 
 usage() { sed -n '/^# Usage:/,/^#           scan-osv/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 

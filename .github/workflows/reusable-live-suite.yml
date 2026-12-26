@@ -1,7 +1,7 @@
 # The live-suite gate for the project that calls it: the listed suites against the running stack (live_suites of
 # project.yaml). Each job's make targets start the stack, test it and stop it. No secret, no registry login; a
 # read-only token. A called workflow takes the gate's mode as an input and reports the gate's result (docs/gates.md).
-name: Live suites
+name: Live suite
 
 on:
   workflow_call:

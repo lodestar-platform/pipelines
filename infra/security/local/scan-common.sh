@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# scan_common.sh — sourced by the five scanners beside it, after ../_helpers.sh: the project, the scanner, the log and the
+# scan-common.sh — sourced by the five scanners beside it, after ../_helpers.sh: the project, the scanner, the log and the
 # exit code. Call the scanners through ../run.sh, which checks the project's settings and the scanner's version.
 #
 # Exit codes of the five:

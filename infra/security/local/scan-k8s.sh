@@ -58,8 +58,8 @@ USAGE
   exit 0
 }
 case "${1:-}" in -h | --help) usage ;; esac
-# shellcheck source=infra/security/local/scan_common.sh
-source "$(dirname "${BASH_SOURCE[0]}")/scan_common.sh"
+# shellcheck source=infra/security/local/scan-common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/scan-common.sh"
 # shellcheck source=scripts/lib/sha256.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/lib/sha256.sh"
 own="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
