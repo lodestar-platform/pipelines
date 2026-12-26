@@ -62,6 +62,7 @@ N5.2 infra/security/scan-vulnerabilities.sh:GROUPING  # frozen script
 N3.3 scripts/lib/common.sh:LC_ALL  # upstream name: the POSIX locale variable, read to choose UTF-8 or ASCII glyphs
 N3.3 scripts/release/cut-release-pr.sh:GH_REPO  # upstream name: the repository gh reads, checked before the first gh call
 N5.2 infra/security/local/scan-iac.sh:f.lower  # a different concept: a Python call inside the program the script holds, not a shell function
+N2.4 tests/scripts/fixtures/chart-gate/pass-minimal/charts/app/Chart.yaml  # upstream name: Helm reads only Chart.yaml
 
 # Names from before the gate. Renaming them changes the callers in the same change.
 N2.4 infra/security/local/scan_common.sh  # until it is renamed to scan-common.sh with the scripts that source it

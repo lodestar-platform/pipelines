@@ -682,9 +682,10 @@ def test_the_chart_gate_runs_today_s_checks_in_today_s_order():
     wanted = [
         'scripts/tools.sh" only helm kubeconform promtool yq ct helm-unittest',
         'scripts/tools.sh" k8s-openapi',
+        'scripts/chart_settings.py"',
         "scripts/ci/release-name.sh",
         'scripts/config_guard.py" ct',
-        "ct lint --config .github/ct.yaml --charts",  # it also fetches the chart's dependencies
+        'ct lint "$@" --charts',  # it also fetches the chart's dependencies
         "scripts/ci/chart-values.sh",
         'scripts/ci/kube_schemas.py" crds fetch',
         'scripts/ci/kube_schemas.py" crds check',
@@ -2011,7 +2012,6 @@ BACKEND_COMMANDS = {
         "make ruff-format-check",
         "make ruff-lint",
         "make mypy-check",
-        "make env-docs-check",
     ],
     "integration": ["make ci-test-integration"],
     "e2e": ["make e2e-test"],
@@ -2257,3 +2257,71 @@ def test_the_title_and_the_label_come_from_the_event():
         "PR_TITLE": "${{ github.event.pull_request.title }}",
         "PR_BREAKING": "${{ " + LABELLED + " }}",
     }
+
+
+def env_docs(folder: Path, files: dict[str, str], base: str = "") -> tuple[int, str]:
+    """The lint job's step for the environment reference, in a repository with these files."""
+    for name, text in files.items():
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_text(text)
+    subprocess.run(["git", "init", "-q"], cwd=folder, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=folder, check=True)
+    (step,) = [
+        s
+        for s in steps(load(CALLED["backend"])["jobs"]["lint"])
+        if s.get("name") == "Environment-variable doc is current"
+    ]
+    env = {"PATH": "/usr/bin:/bin", "BASE_SHA": base}
+    argv = ["bash", "-euo", "pipefail", "-c", step["run"]]
+    done = subprocess.run(argv, cwd=folder, env=env, capture_output=True, text=True)
+    return done.returncode, done.stdout
+
+
+DOC = "wiki/environment-variables.md"
+TARGET = "env-docs-check:\n\t@echo checked\n"
+
+
+@pytest.mark.parametrize(
+    ("files", "passes", "said"),
+    [
+        ({"Makefile": "x:\n"}, True, "nothing to check"),
+        ({"Makefile": "x:\n", DOC: "x\n"}, False, ""),
+        ({"Makefile": TARGET}, True, "checked"),
+        ({"Makefile": TARGET, DOC: "x\n"}, True, "checked"),
+        ({"Makefile": "include m.mk\n", "make/m.mk": "a env-docs-check: b\n"}, False, ""),
+        ({"Makefile": ".PHONY: env-docs-check\n"}, True, "nothing to check"),
+    ],
+)
+def test_the_environment_reference_is_checked_where_it_is(tmp_path, files, passes, said):
+    code, out = env_docs(tmp_path, files)
+    assert (code == 0) is passes and said in out
+
+
+def test_the_reference_and_its_target_may_leave_together(tmp_path):
+    from test_plan_run import commit, git
+
+    git(tmp_path, "init", "-q")
+    base = commit(tmp_path, {DOC: "x\n", "Makefile": TARGET})
+    (tmp_path / DOC).unlink()
+    code, out = env_docs(tmp_path, {"Makefile": "x:\n"}, base)
+    assert code == 0 and "::warning title=Checks removed::" in out
+
+
+def test_a_target_that_leaves_while_the_reference_stays_names_the_ways_out(tmp_path):
+    from test_plan_run import commit, git
+
+    git(tmp_path, "init", "-q")
+    base = commit(tmp_path, {DOC: "x\n", "Makefile": TARGET})
+    code, out = env_docs(tmp_path, {"Makefile": "x:\n"}, base)
+    assert code != 0
+    assert "the base has the env-docs-check target" in out
+    assert "keep the target, or remove the file too" in out
+
+
+def test_a_target_alone_on_the_base_may_leave(tmp_path):
+    from test_plan_run import commit, git
+
+    git(tmp_path, "init", "-q")
+    base = commit(tmp_path, {"Makefile": TARGET})
+    code, out = env_docs(tmp_path, {"Makefile": "x:\n"}, base)
+    assert code == 0 and "are gone" in out

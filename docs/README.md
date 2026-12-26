@@ -68,7 +68,7 @@ starts. GitHub gives a pull request from a fork a read-only token all the same. 
 | `reusable-frontend-astro.yml` | `lint`, `unit-tests`, `accessibility` (all browser tests and axe), `lighthouse` | the same files in its folder, the scripts `lint`, `format-check`, `typecheck`, `test:unit`, `build`, `test:e2e`; a Dockerfile whose server takes `PORT` and answers `/healthz` |
 | `reusable-docs-site.yml` | `docs` | `mise.toml`, `scripts/tools.sh` with `lychee`, the make targets `docs-links` and `docs-shell-lint`; with a docs site also its scripts `test`, `build`, `test:a11y` and the make target `ci-docs-guards`. It uploads nothing to Pages |
 | `reusable-pr-title.yml` | `pr-title` | nothing |
-| `reusable-chart.yml` | `chart` | the chart (`charts/app`) with `ci/identity.yaml`, `ci/crds/sources.tsv`, a `values.<env>.yaml` and `tests/rules`; `.github/ct.yaml` with `lint-conf` and `chart-yaml-schema`; the make target `ci-chart-tests` |
+| `reusable-chart.yml` | `chart` | the chart (`charts/app`) and the `chart` block of `project.yaml` for what it has beside that ([The chart gate](#the-chart-gate)) |
 | `reusable-container-hardening.yml` | `container-hardening` | `.github/container-images.yml` when it has Dockerfiles; its `.hadolint.yaml` if any |
 | `reusable-shell-policy-tests.yml` | `shell-policy-tests` | what its tests need: `scripts/tools.sh` for the names of `bats-tools`; with policies, a `kyverno-test.yaml` below them |
 | `reusable-kind.yml` | `kind`, `dast` | `kind_suites` in `project.yaml`, the make targets `ci-kind-deploy` and `ci-kind-dast` and the listed ones; `dast.health_path` in `infra/security/config.yaml`; `mise.toml`, `scripts/tools.sh`; a chart |
@@ -85,9 +85,73 @@ deletes while the backend stays fails. An intended break carries the label `brea
 drift check compares that file with the code. A backend alone therefore has nothing that compares the file with the
 code. A project with a frontend and no backend has the gate off (`no-backend`).
 
+### The chart gate
+
+Every chart is linted, rendered with its default values and with each `values.<env>.yaml` (`ci/identity.yaml`, when
+there, goes first), and each render is validated against the Kubernetes schemas. A chart that requires a value names a
+placeholder for it in `ci/identity.yaml`. What the chart has beyond that is declared in `project.yaml`:
+
+```yaml
+chart:
+  resource_floor: 27                      # the least resources of the default render; without it: 1
+  bootstrap_script: scripts/k8s-bootstrap.sh
+  rules: [prometheus-operator, gmp]       # the flavours of the alert and recording rules, with tests/rules
+  render_modes: [gateway, ingress, tunnel]  # ci/<mode>-values.yaml, the mode [a-z0-9][a-z0-9-]*
+  optional_objects: true                  # every optional object, and the Cloud SQL Auth Proxy
+  gmp_environment: prod                   # the bootstrap with the GMP ClusterRules
+  crd_sources: true                       # ci/crds/sources.tsv and the schemas made from it
+  secretstore_dir: deploy/external-secrets
+  cloudflared_dir: deploy/cloudflared
+  ci_tests: true                          # make ci-chart-tests
+```
+
+Nothing is left out without a word. A file of a part that is not declared makes the gate red and names the line to
+add: `scripts/k8s-bootstrap.sh`, `<chart>/tests/rules/`, `<chart>/ci/*-values.yaml`, anything at `<chart>/ci/crds`,
+`deploy/external-secrets/secretstore-*.yaml`, `deploy/cloudflared/*.yaml`, `<chart>/tests/*_test.yaml` or a
+`ci-chart-tests` target. So do a rule kind in a template of the chart whose flavour `rules`
+does not name, and in `values.yaml` two or more of `waf.enabled`, `edge.gateway.gke.enabled`, `cloudSqlProxy.enabled`
+and `externalDatabase.manageSecret` without `optional_objects`. A declared part without its file is red too, and so is a
+`values-*.yaml` or `values.*.yml` in the chart's folder: an environment's file is `values.<env>.yaml`. A custom resource
+without a schema fails by its name, so rules need `crd_sources` with the schema of their kind.
+
+Each named flavour of `rules` is rendered and must hold a rule group; a rule object of another flavour in a render is
+red. A rule kind that only a subchart's templates hold (below `charts/`, packed too) is a warning; a subchart that
+`ct lint` downloads is seen only in the render. A templated kind (`kind: {{ ... }}`) cannot be read in a template, so
+such a rule is seen only where a render holds it. `optional_objects` renders with the template chart's switches and needs `ci/gateway-values.yaml`. The template's
+monitoring switches are set only for a chart whose `values.yaml` has `monitoring.flavour`, and
+`monitoring.prometheusRule` and `monitoring.serviceMonitor` as booleans. A chart without `resource_floor`
+whose default render has more than 10 resources gets a notice that suggests the line.
+
+A part leaves a project in one pull request: its line together with its files (also a mode, or a rule flavour). The
+run's summary names it in bold, with a warning. The line without the files gone, or the files without the line, is red,
+and so is a declared path that moves while the old file stays. Only a lower `resource_floor` takes two pull requests (on a
+pull request the higher of its own and the base's counts): first lower the line, then remove the objects. A rename or removal of `values.<env>.yaml` files is named in a warning; losing all of
+them is red. A changed declared path, a lower or removed `resource_floor` and a changed or removed `gmp_environment`
+are named in a warning with the old and the new value. A `chart` block on the base that cannot be read stops the gate. `.github/ct.yaml` is optional: without it
+`ct lint` takes `policy/ct` of this repository. A project that has one cannot remove it in a pull request.
+
 `ci-chart-tests` is the project's own test of its chart: unit tests, golden renders and its guards, such as a
-production release that must not render a development `ENV`. A missing target fails the gate. It runs with `CHART` and
-`SERVICE_NAME` set and the pinned helm and helm-unittest on `PATH`.
+production release that must not render a development `ENV`. With `ci_tests` a missing target fails the gate. It runs
+with `CHART` and `SERVICE_NAME` set and the pinned helm and helm-unittest on `PATH`.
+
+### Targets and files a project writes
+
+The shared workflows call these by name, so they are a contract: `scripts/tools.sh` (installs the named tools) and
+`mise.toml` with `mise.lock` (their versions), for every job that runs the project's code.
+
+| Target or file | Gate | Required from | With nothing to check |
+|---|---|---|---|
+| `ruff-format-check`, `ruff-lint`, `mypy-check` | `lint`, with a backend | `lite` | a target that runs `true` |
+| `env-docs-check` | `lint`, with a backend | `lite` | leave it out, without `wiki/environment-variables.md`; the file and the target leave together, with a warning |
+| `unit-test` | `unit-tests` | `lite` | tests are required: there is no empty form |
+| `ci-test-integration`, `e2e-test` | `integration-tests`, with a backend | `standard` | a target that runs `true` |
+| `openapi-drift-check` | `api-compatibility`, frontend and backend | `standard` (`lite`: advisory) | no frontend: not called |
+| `ci-frontend-guards` | `lint`, with a frontend | `lite` | a target that runs `true` |
+| `docs-links`, `docs-shell-lint` | `docs` | `standard` | a target that runs `true`; no documentation: not called |
+| `ci-docs-guards` | `docs`, with a docs site | `standard` | a target that runs `true` |
+| `ci-chart-tests` | `chart` | `standard` (PR: advisory) | leave `ci_tests` out |
+| `ci-kind-deploy`, `ci-kind-dast`, the targets of `kind_suites` | `kind`, `dast` | `standard` (PR: advisory) | no chart: not called |
+| the targets of `live_suites` | `live-suite` | `production` on main | no image: not called |
 
 The image checks run on a pull request only: each image of the manifest is built for linux/amd64, without a push,
 registry login or secret. hadolint reads every tracked Dockerfile on every run; one that no image builds is named in a

@@ -113,8 +113,33 @@ jobs:
         run: make ruff-lint
       - name: Mypy
         run: make mypy-check
+      # The reference is wiki/environment-variables.md. Where it or a make target for it is, the
+      # target must be there and pass; both may leave together, with a warning.
       - name: Environment-variable doc is current
-        run: make env-docs-check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          doc=wiki/environment-variables.md
+          rule='^([^#=[:space:]][^=#]*[[:space:]])?env-docs-check([[:space:]][^=#]*)?:([^=]|$)'
+          makefiles=(':(glob)**/Makefile' ':(glob)**/makefile' ':(glob)**/GNUmakefile' ':(glob)**/*.mk')
+          # target COMMIT...: whether a make file of the checkout, or of that commit, has the target.
+          target() {
+            local found=0
+            git grep -qE "$rule" "$@" -- "${makefiles[@]}" || found=$?
+            ((found < 2)) || exit "$found"
+            ((found == 0))
+          }
+          if [[ -e $doc ]] || target; then
+            if ! target && [[ -n $BASE_SHA ]] && target "$BASE_SHA"; then
+              echo "::error::the base has the env-docs-check target and $doc is still here: keep the target, or remove the file too"
+              exit 1
+            fi
+            make env-docs-check
+          elif [[ -n $BASE_SHA ]] && { target "$BASE_SHA" || [[ -n "$(git ls-tree --name-only "$BASE_SHA" -- "$doc")" ]]; }; then
+            echo "::warning title=Checks removed::the environment reference and its env-docs-check target are gone"
+          else
+            echo "no $doc and no env-docs-check target: nothing to check"
+          fi
       - id: result
         name: Note a failure
         if: always() && job.status != 'success'

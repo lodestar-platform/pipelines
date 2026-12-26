@@ -35,7 +35,23 @@ BACKEND_MARKS = ("src", "pyproject.toml", "uv.lock", "alembic.ini")
 # The backend is `unchanged` only when git shows no change here either.
 BACKEND_PATHS = (*BACKEND_MARKS, "alembic", "tests")
 # The docs checks read these too.
-DOCS_PATHS = ("lychee.toml", "Makefile", ":(glob)**/*.md")
+DOCS_PATHS = (
+    "lychee.toml",
+    "Makefile",
+    *(f":(glob)**/*{s}" for s in (".md", ".markdown", ".mdx", ".rst", ".adoc")),
+)
+# Documentation by its file name.
+DOC_SUFFIXES = (".md", ".markdown", ".mdx", ".rst", ".adoc")
+# The usual files at the top: alone they do not say that a project has documentation.
+USUAL_DOCS = tuple(
+    f"{name}{suffix}"
+    for name in (
+        "README CHANGELOG LICENSE CONTRIBUTING SECURITY CODE_OF_CONDUCT AGENTS CLAUDE NAMING"
+    ).split()
+    for suffix in DOC_SUFFIXES
+)
+# The paths that the `chart` block of project.yaml declares.
+CHART_PATHS = ("bootstrap_script", "secretstore_dir", "cloudflared_dir")
 # What `unchanged` needs git to leave alone beside a part's folder.
 ALSO_UNCHANGED = {
     "chart": (

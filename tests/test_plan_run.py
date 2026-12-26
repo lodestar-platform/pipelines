@@ -471,7 +471,7 @@ def test_unchanged_needs_git_to_see_no_change_either(project, tmp_path, changed,
 
 
 def test_markdown_alone_is_a_docs_part_without_a_site(project, tmp_path):
-    commit(project, {**BASE, "README.md": "x\n"})
+    commit(project, {**BASE, "notes.md": "x\n"})
     plan, _ = run(project, tmp_path, event="push")
     assert (plan["parts"]["docs"], plan["parts"]["site"]) == ("run", "absent")
     assert reasons(plan, "docs")["docs"] == ""
@@ -585,7 +585,7 @@ def test_a_removed_backend_takes_its_gates_with_it(project, tmp_path):
 
 
 def test_a_removed_docs_site_leaves_the_checks_of_the_markdown(project, tmp_path):
-    files = {**WHOLE, "README.md": "x\n"}
+    files = {**WHOLE, "notes.md": "x\n"}
     head = {"docs-site/a": None, "project.yaml": "frontends: [frontend-nextjs, frontend-astro]\n"}
     plan, _ = pr(project, tmp_path, files, head)
     assert (plan["parts"]["docs"], plan["parts"]["site"]) == ("run", "removed")
@@ -1256,3 +1256,50 @@ def test_the_plan_says_whether_a_job_calls_the_release(project, tmp_path, text, 
     commit(project, {**BASE, ".github/workflows/release.yml": text})
     plan, _ = run(project, tmp_path, event="push", at="refs/heads/main")
     assert plan["release-caller"] is expected
+
+
+@pytest.mark.parametrize("name", parts.USUAL_DOCS)
+def test_the_usual_files_at_the_top_alone_are_no_documentation(project, tmp_path, name):
+    commit(project, {**BASE, name: "x\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["docs"] == "absent"
+
+
+@pytest.mark.parametrize(
+    "name", ["docs/a.txt", "src/README.md", "USAGE.md", "a.mdx", "a.markdown", "a.rst", "x/a.adoc"]
+)
+def test_a_docs_folder_or_other_markdown_is_documentation(project, tmp_path, name):
+    commit(project, {**BASE, name: "x\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["docs"] == "run"
+
+
+def test_a_declared_chart_without_its_folder_runs(project, tmp_path):
+    commit(project, {**BASE, "project.yaml": "name: x\nchart:\n  rules: true\n"})
+    plan, _ = run(project, tmp_path, event="push")
+    assert plan["parts"]["chart"] == "run"
+
+
+@pytest.mark.parametrize("key", parts.CHART_PATHS)
+def test_a_change_at_a_declared_path_runs_the_chart(project, tmp_path, key):
+    files = {
+        **WITH_CHART,
+        ".github/changes.yml": FILTERS + "chart:\n  patterns: ['^charts/']\n",
+        "project.yaml": f"name: x\nchart:\n  {key}: ops/own\n",
+        "ops/own/a": "1\n",
+    }
+    base = commit(project, files)
+    commit(project, {"ops/own/a": "2\n"})
+    plan, _ = run(project, tmp_path, base=base)
+    assert plan["parts"]["chart"] == "run"
+    # The base's path counts when the pull request drops the line.
+    commit(project, {"project.yaml": "name: x\n"})
+    plan, _ = run(project, tmp_path, base=base)
+    assert plan["parts"]["chart"] == "run"
+
+
+def test_a_change_elsewhere_leaves_the_chart_unchanged(project, tmp_path):
+    changes = FILTERS + "chart:\n  patterns: ['^charts/']\n"
+    files = {**WITH_CHART, ".github/changes.yml": changes, "ops/own/a": "1\n"}
+    plan, _ = pr(project, tmp_path, files, {"ops/own/a": "2\n"})
+    assert plan["parts"]["chart"] == "unchanged"

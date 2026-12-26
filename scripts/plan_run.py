@@ -365,6 +365,19 @@ def settings_of(folder: Path, bases: list[str]) -> tuple[dict[str, str], set[str
     return own, changed, declared
 
 
+def declared_paths(projects: list[object]) -> list[str]:
+    """The paths that `chart` blocks name, as git's paths; a wrong one is left to the chart gate."""
+    found = []
+    for data in projects:
+        block = data.get("chart") if isinstance(data, dict) else None
+        for key in project_parts.CHART_PATHS if isinstance(block, dict) else ():
+            try:
+                found.append(f":(literal){project_parts.folder(str(block.get(key, '')), key)}")
+            except ValueError:
+                continue
+    return found
+
+
 def part_states(
     folder: Path, bases: list[str], filters: dict[str, bool], openapi: tuple[str, str]
 ) -> dict[str, str]:
@@ -386,7 +399,14 @@ def part_states(
     paths["live"], there["live"] = paths["images"], there["images"]
     paths["shell"] = sorted({n for found in files for n in found if n.endswith((".sh", ".bats"))})
     there["shell"] = [any(n.endswith((".sh", ".bats")) for n in found) for found in files]
-    markdown = [any(name.endswith(".md") for name in found) for found in files]
+    markdown = [
+        any(
+            name.startswith("docs/")
+            or (name.endswith(project_parts.DOC_SUFFIXES) and name not in project_parts.USUAL_DOCS)
+            for name in found
+        )
+        for found in files
+    ]
     there["docs"] = [a or b for a, b in zip(there["site"], markdown, strict=True)]
     paths["docs"] = paths["site"]
     # A pull request may remove a part only while the project keeps another with code.
@@ -397,6 +417,9 @@ def part_states(
 
     def listed_suites(part: str, data: object = project) -> bool:
         """Anything but no list or an empty one: a wrong list must not switch the gate off."""
+        if part == "chart":
+            # A declared chart without its folder must run, and be red.
+            return isinstance(data, dict) and "chart" in data
         found = data.get(f"{part}_suites", []) if isinstance(data, dict) else []
         return part in ("kind", "live") and found != []
 
@@ -420,6 +443,7 @@ def part_states(
         backend = [*project_parts.BACKEND_PATHS, openapi[0]]
         look = backend if part == "backend" else list(paths[part])
         look += project_parts.DOCS_PATHS if part == "docs" else []
+        look += declared_paths([project, *old]) if part == "chart" else []
         look += project_parts.ALSO_UNCHANGED.get(part, [])
         if part in ("images", "kind", "live"):
             look = [f":(literal){name}" for name in paths["images"]]

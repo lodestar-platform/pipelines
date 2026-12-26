@@ -200,8 +200,8 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 | `backend` | `src`, `pyproject.toml`, `uv.lock` or `alembic.ini` is there | `lint`, `migration-lint`, `unit-tests`, `integration-tests`, `api-compatibility` |
 | `frontend` | its folder is there | `lint`, `unit-tests`, `api-compatibility`, `accessibility`, `lighthouse` |
 | `frontend-astro` | its folder is there | `lint`, `unit-tests`, `accessibility`, `lighthouse` |
-| `docs` | the docs site's folder or a tracked Markdown file is there | `docs` |
-| `chart` | the chart's folder is there | `chart` |
+| `docs` | the docs site's folder, a `docs` folder or a tracked `.md`, `.markdown`, `.mdx`, `.rst` or `.adoc` file is there; the usual files at the top alone do not count | `docs` |
+| `chart` | the chart's folder is there, or `project.yaml` has a `chart` block | `chart` |
 | `images` | a tracked Dockerfile or `.github/container-images.yml` is there | `container-hardening` |
 | `shell` | a tracked `.sh` or `.bats` file is there; never `unchanged` | `shell-policy-tests` |
 | `policies` | the policy folder is there; never `unchanged` | `shell-policy-tests` (its Kyverno tests) |
@@ -211,8 +211,8 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 - `absent`: neither the pull request nor its base has it.
 - `unchanged`: only on a pull request to the default branch, when the base's filter file answers false for the part's
   name (`frontend_astro` for `frontend-astro`) **and** git shows no change there: the part's folder; for the backend its
-  four marks, `alembic` and `tests`; for `docs` the site's folder, every `.md` file, `lychee.toml` and `Makefile`; for
-  `chart` the folder, `project.yaml`, `Makefile`, `scripts`, `deploy`, `infra`, `.github`, `tools` and the mise files; for
+  four marks, `alembic` and `tests`; for `docs` the site's folder, every documentation file, `lychee.toml` and `Makefile`; for
+  `chart` the folder, the paths that its `chart` block declares (the base's too), `project.yaml`, `Makefile`, `scripts`, `deploy`, `infra`, `.github`, `tools` and the mise files; for
   `images` the Dockerfiles, the manifest and its contexts, both frontends' folders, the backend's paths, `.github`,
   `scripts`, `tools`, the mise files, `.dockerignore`, `.hadolint.yaml`, `.hadolint.yml`, `README.md`, `LICENSE` and
   `VERSION`. A manifest context of `.` adds nothing: **a folder at the top that a Dockerfile copies must be in the
@@ -239,6 +239,8 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 - A call of `reusable-ci.yml` runs when a part of one of its gates is `run` (the shell call: always). The frontend's call also runs for a change
   of the backend alone (the OpenAPI drift check) or of the static frontend alone (the guards); its other jobs are then
   skipped.
+- The usual files are `README.md`, `CHANGELOG.md`, `LICENSE.md`, `CONTRIBUTING.md`, `SECURITY.md`,
+  `CODE_OF_CONDUCT.md`, `AGENTS.md`, `CLAUDE.md` and `NAMING.md` (and the same names with the other suffixes).
 - The `docs` gate checks the Markdown's links and the guides' shell blocks. With a docs site it also builds and checks
   the site.
 
@@ -308,7 +310,7 @@ first entry) runs it after its own targets; no setting of the project chooses th
 A job's steps share the machine: the project's code (its make targets, scripts, tests, package installs) could replace
 this repository's scripts and tools, or set `BASH_ENV` for the steps after it. So the shared checks run first. The
 chart job starts with `ct lint`, which also fetches the chart's dependencies for the renders, and ends with
-`kubeconform` and `make ci-chart-tests`; the shell job runs the Kyverno tests before it
+`kubeconform` and, when declared, `make ci-chart-tests` ([what a chart declares](README.md#the-chart-gate)); the shell job runs the Kyverno tests before it
 installs the project's tools and runs its bats files.
 
 `kubeconform` checks against the schemas of the chart's `kubeVersion` floor (`tools/pins.tsv`, or `K8S_VERSION`); a floor

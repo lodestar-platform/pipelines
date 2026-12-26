@@ -377,3 +377,45 @@ nosha() {
   run -1 bash "${SCRIPT}"
   [[ "${output}" == *"kubeVersion floor is 1.1, the pinned schemas are 1.0.0"* ]]
 }
+
+@test "parts that are off: no bootstrap, no flavour columns, no template renders" {
+  BOOTSTRAP_SCRIPT="" BOOTSTRAP_GMP_ENV="" CHART_RULE_FLAVOURS="" CHART_TEMPLATE_RENDERS=false run -0 bash "${SCRIPT}"
+  [[ "${output}" == *"ok   dev edge: "* ]]
+  [[ "${lines[-1]}" == "kubeconform: all 3 renders valid"* ]]
+}
+
+@test "one named flavour is one column, without the other's switch" {
+  CHART_RULE_FLAVOURS=prometheus-operator CHART_TEMPLATE_RENDERS=false BOOTSTRAP_GMP_ENV="" run -0 bash "${SCRIPT}"
+  [[ "${output}" == *"ok   dev edge prometheus-operator"* ]]
+  [[ "${output}" != *"dev edge gmp"* ]]
+  run ! grep -q 'monitoring.flavour=gmp' "${STUB_LOG}"
+}
+
+@test "CHART_SWITCHES=false sets no monitoring flag" {
+  CHART_SWITCHES=false CHART_TEMPLATE_RENDERS=false run -0 bash "${SCRIPT}"
+  run ! grep -q -- '--set' "${STUB_LOG}"
+}
+
+@test "CHART_CRDS=false reads no schema from the chart" {
+  CHART_CRDS=false run -0 bash "${SCRIPT}"
+  run ! grep -q "${P}/charts/app/ci/crds" "${STUB_LOG}"
+}
+
+@test "without a mode the default values are validated too" {
+  rm "${P}/charts/app/ci/edge-values.yaml"
+  CHART_TEMPLATE_RENDERS=false run -0 bash "${SCRIPT}"
+  [[ "${output}" == *"ok   default values"* ]]
+  [[ "${output}" == *"ok   dev prometheus-operator"* ]]
+}
+
+@test "a mode or a bootstrap without any environment fails" {
+  rm "${P}/charts/app/values.dev.yaml"
+  run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"no charts/app/values.<env>.yaml"* ]]
+}
+
+@test "rule objects of a flavour that is not named fail" {
+  stub yq 'echo PrometheusRule'
+  CHART_RULE_FLAVOURS=gmp run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"chart.rules in project.yaml does not name"* ]]
+}

@@ -8,6 +8,14 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- `project.yaml` takes a `chart` block that declares what a chart has beside its values files: `resource_floor`,
+  `bootstrap_script`, `rules` (a list of flavours), `render_modes`, `optional_objects`, `gmp_environment`,
+  `crd_sources`, `secretstore_dir`, `cloudflared_dir`, `ci_tests`. The chart gate refuses a part's file that is not
+  declared and a declared part without its file; a part leaves with its line and its files, named in a warning, and a
+  pull request cannot lower the floor (`docs/README.md`, "The chart gate"). A project with such files adds the block
+  when it takes this version. A plain chart needs none, and `.github/ct.yaml` and `ci/identity.yaml` are optional.
+- The usual Markdown files at the top alone no longer turn the `docs` gate on, and `env-docs-check` runs only for a
+  project with an environment reference or that target (`docs/README.md`, "Targets and files a project writes").
 - A release of this repository cuts this file: the release pull request moves `[Unreleased]` under the version and the
   date, and the draft release's notes are that section (`docs/README.md`, "Release this repository").
 - A names gate, `tests/test_names.py`, checks tracked names against `NAMING.md` in `make python-check`; the exceptions

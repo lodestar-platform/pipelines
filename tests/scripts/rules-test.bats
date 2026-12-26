@@ -27,6 +27,8 @@ setup() {
   CHART="${BATS_TEST_TMPDIR}/chart"
   mkdir -p "${CHART}/tests/rules/gmp"
   : >"${CHART}/tests/rules/a.test.yaml"
+  mkdir -p "${CHART}/ci"
+  : >"${CHART}/ci/identity.yaml"
   : >"${CHART}/tests/rules/gmp/g.test.yaml"
   export CHART
   unset RULES_TEST_RELEASE RULES_TEST_NAMESPACE CHART_RULES_SET CHART_GMP_SET
@@ -176,4 +178,16 @@ if [[ "$*" == *"groups | length"* ]]; then echo 2; else echo "groups: []"; fi'
   run -1 bash "${SCRIPT}"
   [[ "${output}" == *"its Chart.yaml is a link"* ]]
   run ! stub_called "helm"
+}
+
+@test "a chart without ci/identity.yaml renders without it" {
+  rm "${CHART}/ci/identity.yaml"
+  run -0 bash "${SCRIPT}"
+  stub_called "helm template svc ${CHART} -n app --set monitoring.prometheusRule=true"
+}
+
+@test "one named flavour is checked alone, without any switch when CHART_SWITCHES is false" {
+  CHART_RULE_FLAVOURS=prometheus-operator CHART_SWITCHES=false run -0 bash "${SCRIPT}"
+  [[ "${lines[-1]}" == "rules-test: the rules of prometheus-operator pass promtool check and 1 unit-test file runs" ]]
+  run ! grep -q -- '--set' "${STUB_LOG}"
 }

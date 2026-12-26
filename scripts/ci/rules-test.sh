@@ -15,6 +15,7 @@
 # Exit codes: 0 both flavours pass; 1 no chart folder, a render failed, holds no rule group, or there is no unit test
 # file; promtool's own status when it fails; 2 an argument or a PROJECT_ROOT that is no folder; 127 a tool is missing.
 # RULES_TEST_RELEASE and RULES_TEST_NAMESPACE (default svc, app): the render that the test files' series use.
+# CHART_RULE_FLAVOURS: the flavours to check (default: prometheus-operator gmp). CHART_SWITCHES=false: no --set flag.
 # CHART_RULES_SET and CHART_GMP_SET: the helm --set flags (k=v,k=v) that turn the rules on and choose the gmp flavour
 # (defaults: the template chart's; empty: none).
 set -Eeuo pipefail
@@ -62,8 +63,8 @@ extract() {
   local flavour="$1" kinds="$2" dir="${WORK}/$1"
   shift 2
   mkdir -p "${dir}"
-  # ci/identity.yaml: the host and the runbook link values.yaml does not hold.
-  helm template "${RULES_TEST_RELEASE:-svc}" "${CHART}" -n "${RULES_TEST_NAMESPACE:-app}" -f "${CHART}/ci/identity.yaml" \
+  # ci/identity.yaml, when there: the host and the runbook link values.yaml does not hold.
+  helm template "${RULES_TEST_RELEASE:-svc}" "${CHART}" -n "${RULES_TEST_NAMESPACE:-app}" ${identity[@]+"${identity[@]}"} \
     ${rules_set[@]+"${rules_set[@]}"} "$@" >"${dir}/render.yaml" ||
     die "rules-test: ${flavour}: the render failed"
   yq ea "[select(${kinds}) | .spec.groups[]] | {\"groups\": .}" "${dir}/render.yaml" >"${dir}/rules.yaml"
@@ -77,14 +78,27 @@ extract() {
   count=$((count + ${#tests[@]} + ${#own[@]}))
 }
 
+identity=()
+[[ ! -e "${CHART}/ci/identity.yaml" ]] || identity=(-f "${CHART}/ci/identity.yaml")
 rules_set=() gmp_set=()
 value="${CHART_RULES_SET-monitoring.prometheusRule=true,monitoring.alerts.certificateExpiry.enabled=true}"
 [[ -z "${value}" ]] || rules_set=(--set "${value}")
 value="${CHART_GMP_SET-monitoring.flavour=gmp,monitoring.gmp.clusterRules.enabled=true}"
 [[ -z "${value}" ]] || gmp_set=(--set "${value}")
 
+if [[ "${CHART_SWITCHES:-true}" == false ]]; then
+  rules_set=() gmp_set=()
+fi
+read -r -a flavours <<<"${CHART_RULE_FLAVOURS-prometheus-operator gmp}"
+((${#flavours[@]})) || die "rules-test: CHART_RULE_FLAVOURS names no flavour"
 count=0
-extract prometheus-operator '.kind == "PrometheusRule"'
-extract gmp '.kind == "Rules" or .kind == "ClusterRules"' \
-  ${gmp_set[@]+"${gmp_set[@]}"}
-echo "rules-test: the rules of both flavours pass promtool check and ${count} unit-test file runs"
+for flavour in "${flavours[@]}"; do
+  case "${flavour}" in
+    prometheus-operator) extract "${flavour}" '.kind == "PrometheusRule"' ;;
+    gmp) extract "${flavour}" '.kind == "Rules" or .kind == "ClusterRules" or .kind == "GlobalRules"' ${gmp_set[@]+"${gmp_set[@]}"} ;;
+    *) die "rules-test: unknown flavour ${flavour}" ;;
+  esac
+done
+named="both flavours"
+((${#flavours[@]} > 1)) || named="${flavours[0]}"
+echo "rules-test: the rules of ${named} pass promtool check and ${count} unit-test file runs"
