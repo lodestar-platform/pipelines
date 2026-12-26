@@ -132,15 +132,20 @@ jobs:
       contents: read
     uses: ./.github/workflows/reusable-backend.yml
     with:
+      run-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' }}
       required-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.lint.mode == 'required' }}
+      run-migration-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.migration-lint.mode != 'off' }}
       required-migration-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.migration-lint.mode == 'required' }}
+      run-unit-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' }}
       required-unit-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode == 'required' }}
+      run-integration-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.integration-tests.mode != 'off' }}
       required-integration-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.integration-tests.mode == 'required' }}
       python-version: ${{ inputs.python-version }}
       python-versions: ${{ inputs.python-versions }}
       advisory-python-versions: ${{ inputs.advisory-python-versions }}
       unit-tools: ${{ inputs.unit-tools }}
       coverage-floor: ${{ inputs.coverage-floor }}
+      run-api-compatibility: ${{ fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode != 'off' }}
       required-api-compatibility: ${{ fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode == 'required' }}
       openapi-file: ${{ inputs.openapi-file }}
       openapi-base-file: ${{ fromJSON(needs.plan.outputs.plan).openapi_base }}
@@ -173,10 +178,15 @@ jobs:
       contents: read
     uses: ./.github/workflows/reusable-frontend.yml
     with:
+      run-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' }}
       required-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.lint.mode == 'required' }}
+      run-unit-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' }}
       required-unit-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode == 'required' }}
+      run-api-compatibility: ${{ fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode != 'off' }}
       required-api-compatibility: ${{ fromJSON(needs.plan.outputs.plan).gates.api-compatibility.mode == 'required' }}
+      run-accessibility: ${{ fromJSON(needs.plan.outputs.plan).gates.accessibility.mode != 'off' }}
       required-accessibility: ${{ fromJSON(needs.plan.outputs.plan).gates.accessibility.mode == 'required' }}
+      run-lighthouse: ${{ fromJSON(needs.plan.outputs.plan).gates.lighthouse.mode != 'off' }}
       required-lighthouse: ${{ fromJSON(needs.plan.outputs.plan).gates.lighthouse.mode == 'required' }}
       frontend-changed: ${{ fromJSON(needs.plan.outputs.plan).parts.frontend != 'unchanged' && fromJSON(needs.plan.outputs.plan).parts.frontend != 'absent' && fromJSON(needs.plan.outputs.plan).parts.frontend != 'removed' }}
       backend-present: ${{ fromJSON(needs.plan.outputs.plan).parts.backend != 'absent' && fromJSON(needs.plan.outputs.plan).parts.backend != 'removed' }}
@@ -199,9 +209,13 @@ jobs:
       contents: read
     uses: ./.github/workflows/reusable-frontend-astro.yml
     with:
+      run-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.lint.mode != 'off' }}
       required-lint: ${{ fromJSON(needs.plan.outputs.plan).gates.lint.mode == 'required' }}
+      run-unit-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode != 'off' }}
       required-unit-tests: ${{ fromJSON(needs.plan.outputs.plan).gates.unit-tests.mode == 'required' }}
+      run-accessibility: ${{ fromJSON(needs.plan.outputs.plan).gates.accessibility.mode != 'off' }}
       required-accessibility: ${{ fromJSON(needs.plan.outputs.plan).gates.accessibility.mode == 'required' }}
+      run-lighthouse: ${{ fromJSON(needs.plan.outputs.plan).gates.lighthouse.mode != 'off' }}
       required-lighthouse: ${{ fromJSON(needs.plan.outputs.plan).gates.lighthouse.mode == 'required' }}
       directory: ${{ inputs.astro-directory }}
       dockerfile: ${{ inputs.astro-dockerfile }}
@@ -291,6 +305,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/reusable-kind.yml
     with:
+      run-kind: ${{ fromJSON(needs.plan.outputs.plan).gates.kind.mode != 'off' }}
       required-kind: ${{ fromJSON(needs.plan.outputs.plan).gates.kind.mode == 'required' }}
       required-dast: ${{ fromJSON(needs.plan.outputs.plan).gates.dast.mode == 'required' }}
       run-dast: ${{ fromJSON(needs.plan.outputs.plan).gates.dast.mode != 'off' }}
@@ -340,9 +355,12 @@ jobs:
       required-secret-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.secret-scan.mode == 'required' }}
       required-workflow-hardening: ${{ fromJSON(needs.plan.outputs.plan).gates.workflow-hardening.mode == 'required' }}
       required-dependency-review: ${{ fromJSON(needs.plan.outputs.plan).gates.dependency-review.mode == 'required' }}
+      run-pins: ${{ fromJSON(needs.plan.outputs.plan).gates.pins.mode != 'off' }}
       required-pins: ${{ fromJSON(needs.plan.outputs.plan).gates.pins.mode == 'required' }}
       required-iac-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode == 'required' }}
+      run-advisory-scanners: ${{ fromJSON(needs.plan.outputs.plan).gates.advisory-scanners.mode != 'off' }}
       required-advisory-scanners: ${{ fromJSON(needs.plan.outputs.plan).gates.advisory-scanners.mode == 'required' }}
+      run-sast: ${{ fromJSON(needs.plan.outputs.plan).gates.sast.mode != 'off' }}
       required-sast: ${{ fromJSON(needs.plan.outputs.plan).gates.sast.mode == 'required' }}
       sast-fail-level: ${{ fromJSON(needs.plan.outputs.plan).settings.sast.fail_level }}
       run-scorecard: ${{ fromJSON(needs.plan.outputs.plan).gates.scorecard.mode != 'off' }}

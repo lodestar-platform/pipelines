@@ -6,16 +6,32 @@ name: Frontend (Astro)
 on:
   workflow_call:
     inputs:
+      run-lint:
+        description: false leaves the gate's jobs out.
+        type: boolean
+        default: true
       required-lint:
         description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      run-unit-tests:
+        description: false leaves the gate's jobs out.
         type: boolean
         default: true
       required-unit-tests:
         description: A failure blocks; false only reports it.
         type: boolean
         default: true
+      run-accessibility:
+        description: false leaves the gate's jobs out.
+        type: boolean
+        default: true
       required-accessibility:
         description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      run-lighthouse:
+        description: false leaves the gate's jobs out.
         type: boolean
         default: true
       required-lighthouse:
@@ -66,6 +82,7 @@ jobs:
   lint:
     name: Lint and types
     needs: [settings]
+    if: inputs.run-lint
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-lint }}
@@ -98,6 +115,7 @@ jobs:
   unit:
     name: Unit tests and build
     needs: [settings, lint]
+    if: ${{ !cancelled() && !failure() && (inputs.run-unit-tests || inputs.run-accessibility || inputs.run-lighthouse) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-unit-tests }}
@@ -127,6 +145,7 @@ jobs:
   e2e:
     name: Browser tests (Playwright and axe)
     needs: [settings, unit]
+    if: ${{ !cancelled() && !failure() && inputs.run-accessibility }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     continue-on-error: ${{ !inputs.required-accessibility }}
@@ -175,6 +194,7 @@ jobs:
   lighthouse:
     name: Lighthouse CI
     needs: [settings, unit]
+    if: ${{ !cancelled() && !failure() && inputs.run-lighthouse }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     continue-on-error: ${{ !inputs.required-lighthouse }}

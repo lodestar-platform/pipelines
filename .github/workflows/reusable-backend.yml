@@ -6,16 +6,32 @@ name: Backend
 on:
   workflow_call:
     inputs:
+      run-lint:
+        description: false leaves the gate's jobs out.
+        type: boolean
+        default: true
       required-lint:
         description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      run-migration-lint:
+        description: false leaves the gate's jobs out.
         type: boolean
         default: true
       required-migration-lint:
         description: A failure blocks; false only reports it.
         type: boolean
         default: true
+      run-unit-tests:
+        description: false leaves the gate's jobs out.
+        type: boolean
+        default: true
       required-unit-tests:
         description: A failure blocks; false only reports it.
+        type: boolean
+        default: true
+      run-integration-tests:
+        description: false leaves the gate's jobs out.
         type: boolean
         default: true
       required-integration-tests:
@@ -42,6 +58,10 @@ on:
         description: The least total coverage, 1 to 100, beside the project's own fail_under.
         type: number
         default: 85
+      run-api-compatibility:
+        description: false leaves the gate's jobs out.
+        type: boolean
+        default: true
       required-api-compatibility:
         description: A failure blocks; false only reports it.
         type: boolean
@@ -91,6 +111,7 @@ jobs:
   lint:
     name: Lint and types
     needs: [settings]
+    if: inputs.run-lint
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-lint }}
@@ -148,6 +169,7 @@ jobs:
   migration-lint:
     name: Migration lint
     needs: [settings]
+    if: inputs.run-migration-lint
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-migration-lint }}
@@ -172,6 +194,7 @@ jobs:
   unit:
     name: Unit (Python ${{ matrix.python-version }})
     needs: [settings]
+    if: inputs.run-unit-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     continue-on-error: ${{ !inputs.required-unit-tests }}
@@ -204,7 +227,7 @@ jobs:
   unit-advisory:
     name: Unit (Python ${{ matrix.python-version }})
     needs: [settings]
-    if: needs.settings.outputs.advisory-python-versions != '[]'
+    if: inputs.run-unit-tests && needs.settings.outputs.advisory-python-versions != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -229,6 +252,7 @@ jobs:
   integration:
     name: Integration
     needs: [settings]
+    if: inputs.run-integration-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     continue-on-error: ${{ !inputs.required-integration-tests }}
@@ -288,6 +312,7 @@ jobs:
   e2e:
     name: End to end
     needs: [settings]
+    if: inputs.run-integration-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     continue-on-error: ${{ !inputs.required-integration-tests }}
@@ -344,6 +369,7 @@ jobs:
   api-compatibility:
     name: API compatibility (oasdiff)
     needs: [settings]
+    if: inputs.run-api-compatibility
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required-api-compatibility }}

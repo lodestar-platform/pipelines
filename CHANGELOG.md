@@ -8,6 +8,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- A gate that is `off` runs no job, also inside a shared workflow that runs for another gate: each job follows a
+  `run-<gate>` input that `reusable-ci.yml` sets from the plan (`docs/gates.md`, "Modes inside a called workflow").
 - `policy/caller-actions.txt` lists every workflow and action behind the shared workflows, for a project's
   `.github/allowed-actions.txt` (`docs/README.md`, "The allow-list of `nested-actions-check.sh`").
 - The pinned tools are locked for 64-bit ARM Linux too, so an image can be built on its native runner.

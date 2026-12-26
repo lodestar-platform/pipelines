@@ -13,6 +13,8 @@ from scan_repo import Repo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import final_check  # noqa: E402
+import gate_report  # noqa: E402
 import parts  # noqa: E402
 
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -230,7 +232,8 @@ def test_every_call_has_a_row_in_the_table_of_parts():
 def test_the_advisory_versions_never_fail_and_never_count():
     job = BACKEND["jobs"]["unit-advisory"]
     assert "continue-on-error" not in job
-    assert job["if"] == "needs.settings.outputs.advisory-python-versions != '[]'"
+    wanted = "needs.settings.outputs.advisory-python-versions != '[]'"
+    assert job["if"] == f"inputs.run-unit-tests && {wanted}"
     (run,) = [s for s in steps(job) if "run-unit-tests" in s.get("uses", "")]
     assert run["with"]["advisory"] == "true"
     (run,) = [s for s in steps(BACKEND["jobs"]["unit"]) if "run-unit-tests" in s.get("uses", "")]
@@ -243,7 +246,7 @@ def test_no_backend_job_uses_a_setting_before_it_is_checked():
             continue
         assert "settings" in job["needs"], name
         for found in re.findall(r"inputs\.([\w-]+)", json.dumps(job)):
-            assert found.startswith("required-"), (name, found)
+            assert found.startswith(("required-", "run-")), (name, found)
 
 
 def test_the_backend_s_call_compares_the_committed_openapi_file_with_the_base_s():
@@ -270,7 +273,8 @@ def test_the_backend_s_call_compares_the_committed_openapi_file_with_the_base_s(
 def test_the_settings_have_today_s_defaults_in_both_workflows():
     for workflow in (CI, BACKEND):
         inputs = workflow["on"]["workflow_call"]["inputs"]
-        found = {n: s["default"] for n, s in inputs.items() if not n.startswith("required")}
+        modes = ("required", "run-")  # what reusable-ci takes from the plan
+        found = {n: s["default"] for n, s in inputs.items() if not n.startswith(modes)}
         base = {"openapi-base-file": PLACES["openapi-file"]}
         backend = {"openapi-file": PLACES["openapi-file"], **base}
         assert found == {**SETTINGS, **(PLACES if workflow is CI else backend)}
@@ -476,7 +480,7 @@ FRONTENDS = ("frontend", "frontend-astro", "docs-site")
 def test_a_frontend_call_gets_its_places_from_the_callers_settings(call):
     job = CI["jobs"][call]
     inputs = load(CALLED[call])["on"]["workflow_call"]["inputs"]
-    passed = {n: v for n, v in job["with"].items() if not n.startswith("required")}
+    passed = {n: v for n, v in job["with"].items() if not n.startswith(("required", "run-"))}
     changed = passed.pop("frontend-changed", None)
     there = passed.pop("backend-present", None), passed.pop("site", None)
     part = {"frontend": ("backend", there[0]), "docs-site": ("site", there[1])}.get(call)
@@ -501,7 +505,7 @@ def test_no_frontend_job_uses_a_setting_before_it_is_checked(call):
         assert "settings" in job["needs"], name
         for found in re.findall(r"inputs\.([\w-]+)", json.dumps(job)):
             switches = ("frontend-changed", "backend-present", "site")
-            assert found.startswith("required") or found in switches, (name, found)
+            assert found.startswith(("required", "run-")) or found in switches, (name, found)
 
 
 @pytest.mark.parametrize("call", FRONTENDS)
@@ -617,7 +621,8 @@ def job_runs(expression: str, **values: object) -> bool:
 @pytest.mark.parametrize("astro", ["true", "false"])
 def test_the_frontend_guards_run_when_either_frontend_is_there(present, astro):
     job = load("reusable-frontend.yml")["jobs"]["guards"]
-    found = job_runs(job["if"], **{"present": present, "astro-present": astro})
+    values = {"present": present, "astro-present": astro, "run-lint": True}
+    found = job_runs(job["if"], **values)
     assert found is ("true" in (present, astro))
 
 
@@ -634,6 +639,7 @@ def test_without_a_backend_there_is_no_drift_check_and_no_python_for_the_guards(
     drift = jobs["openapi-drift"]["if"]
     for backend, one, two in itertools.product((True, False), ("true", "false"), ("true", "false")):
         values = {"backend-present": backend, "present": one, "astro-present": two}
+        values["run-api-compatibility"] = True
         assert job_runs(drift, **values) is (backend and "true" in (one, two))
     (python,) = [s for s in steps(jobs["guards"]) if "setup-python" in s.get("uses", "")]
     assert python["if"] == "inputs.backend-present"
@@ -657,11 +663,8 @@ def test_without_a_docs_site_only_its_jobs_are_left_out():
 def test_a_call_of_group_3_gets_its_places_from_the_callers_settings(call):
     job = CI["jobs"][call]
     inputs = load(CALLED[call])["on"]["workflow_call"]["inputs"]
-    passed = {n: v for n, v in job["with"].items() if not n.startswith("required")}
+    passed = {n: v for n, v in job["with"].items() if not n.startswith(("required", "run-"))}
     passed.pop("policies", None)
-    dast = passed.pop("run-dast", None)
-    mode = "fromJSON(needs.plan.outputs.plan).gates.dast.mode"
-    assert dast == ("${{ " + mode + " != 'off' }}" if call == "kind" else None)
     assert passed == {n: "${{ inputs." + v + " }}" for n, v in NEW_PASSED[call].items()}
     for name, ours in NEW_PASSED[call].items():
         assert inputs[name]["default"] == {**SETTINGS, **PLACES}[ours]
@@ -963,7 +966,8 @@ def test_the_list_of_suites_is_read_before_any_project_code(call):
     assert steps(listing)[0]["with"] == {"persist-credentials": False, "fetch-depth": 0}
     job = jobs[RUN_JOB[call]]
     assert sorted(job["needs"]) == ["settings", "suites"]
-    assert job["if"] == "needs.suites.outputs.matrix != ''"
+    switch = "(inputs.run-kind || inputs.run-dast) && " if call == "kind" else ""
+    assert job["if"] == switch + "needs.suites.outputs.matrix != ''"
     assert job["strategy"]["matrix"] == "${{ fromJSON(needs.suites.outputs.matrix) }}"
     assert job["strategy"]["fail-fast"] is False
     for name, inner in jobs.items():
@@ -1225,12 +1229,15 @@ def test_the_security_gates_run_whatever_changed_each_in_a_job_of_its_own():
 def test_a_scan_job_reads_only_sees_the_history_and_runs_nothing_of_the_project(name):
     job = scan_job(name)
     assert job["permissions"] == {"contents": "read"}
-    # Only the dependency review is for pull requests, and only the plan can say there is no
-    # infrastructure code: no other scan is ever skipped.
+    # Only the dependency review is for pull requests, and only the plan can switch a gate off:
+    # a floor gate is never off, and its scan is never skipped.
+    gate = next(g for g, jobs in READING.items() if name in jobs)
     wanted = {
         "dependency-review": "github.event_name == 'pull_request'",
+        "pins": "inputs.run-pins",
         "iac-scan": "inputs.run-iac-scan",
-    }.get(name)
+        "advisory-scanners": "inputs.run-advisory-scanners",
+    }.get(gate)
     assert job.get("if") == wanted and "needs" not in job
     checkout = steps(job)[0]
     assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
@@ -1674,7 +1681,8 @@ def test_the_jobs_of_codeql_and_scorecard_run_nothing_of_the_project(name):
 def test_codeql_scans_each_language_whole_and_judges_its_own_result():
     job = scan_job("codeql")
     listed = "needs.codeql-languages.outputs.languages"
-    assert job["needs"] == ["codeql-languages"] and job["if"] == f"{listed} != ''"
+    assert job["needs"] == ["codeql-languages"]
+    assert job["if"] == f"inputs.run-sast && {listed} != ''"
     matrix = {"language": "${{ fromJSON(" + listed + ") }}"}
     assert job["strategy"] == {"fail-fast": False, "matrix": matrix}
     # On a pull request CodeQL would else leave out what is not in the changed lines.
@@ -1710,7 +1718,7 @@ def test_the_upload_runs_after_a_red_verdict_too_and_not_for_a_fork():
     job = scan_job("codeql-upload")
     assert job["needs"] == ["codeql-languages", "codeql"]
     listed = "needs.codeql-languages.outputs.languages"
-    assert job["if"] == "${{ !cancelled() && " + listed + " != '' }}"
+    assert job["if"] == "${{ !cancelled() && inputs.run-sast && " + listed + " != '' }}"
     assert job["strategy"] == scan_job("codeql")["strategy"]
     (kept,) = [s for s in action("check-codeql") if "upload-artifact" in s.get("uses", "")]
     assert kept["if"] == "always()" and kept["with"]["name"] == "codeql-${{ inputs.language }}"
@@ -2325,3 +2333,135 @@ def test_a_target_alone_on_the_base_may_leave(tmp_path):
     base = commit(tmp_path, {"Makefile": TARGET})
     code, out = env_docs(tmp_path, {"Makefile": "x:\n"}, base)
     assert code == 0 and "are gone" in out
+
+
+# A workflow with more than one gate is called when any of them is on: each leaves its own jobs out.
+SEVERAL = sorted(
+    path.name
+    for path in WORKFLOWS.glob("reusable-*.yml")
+    if len(
+        [
+            n
+            for n in (load(path.name)["on"].get("workflow_call") or {}).get("inputs", {})
+            if "required-" in n
+        ]
+    )
+    > 1
+)
+RULES = yaml.safe_load((ROOT / "policy/gates.yaml").read_text())["gates"]
+FLOOR = {gate["id"] for gate in RULES if gate.get("floor")}
+
+
+def test_the_workflows_with_several_gates_are_all_called():
+    assert SEVERAL == sorted(CALLED[c] for c in CALLED if len(job_map()[c]) > 1) and SEVERAL
+
+
+@pytest.mark.parametrize("workflow", SEVERAL)
+def test_a_job_of_a_gate_that_may_be_off_takes_the_plan_s_switch(workflow):
+    spec = load(workflow)
+    inputs = spec["on"]["workflow_call"]["inputs"]
+    ((call, _),) = [(c, w) for c, w in CALLED.items() if w == workflow]
+    seen = set()
+    for name, job in spec["jobs"].items():
+        found = re.fullmatch(
+            r"\$\{\{ !inputs\.required-([\w-]+) \}\}", str(job.get("continue-on-error"))
+        )
+        if not found or found[1] in FLOOR:
+            continue
+        gate = found[1]
+        seen.add(gate)
+        assert re.search(rf"inputs\.run-{gate}(?![\w-])", job.get("if", "")), (name, gate)
+        assert inputs[f"run-{gate}"]["type"] == "boolean", gate
+        assert inputs[f"run-{gate}"]["default"] is True, gate
+        mode = f"fromJSON(needs.plan.outputs.plan).gates.{gate}.mode"
+        assert CI["jobs"][call]["with"][f"run-{gate}"] == "${{ " + mode + " != 'off' }}", gate
+    assert seen == set(job_map()[call]) - FLOOR
+
+
+def jobs_that_run(workflow: str, on: set) -> set:
+    """The jobs GitHub starts in a run without failures, with the gates of `on` switched on."""
+    jobs = load(workflow)["jobs"]
+    ran: dict[str, bool] = {}
+
+    def ancestors(name: str) -> set:
+        needs = jobs[name].get("needs", [])
+        return set(needs).union(*(ancestors(n) for n in needs))
+
+    def value(found: re.Match) -> str:
+        source, key = found[1], found[2]
+        if source == "inputs":
+            return repr(key.removeprefix("run-") in on if key.startswith("run-") else True)
+        if source == "github":
+            return repr("pull_request")
+        job = source.split(".")[1]
+        if not ran[job]:
+            return repr("")
+        return repr('["3.14"]' if key == "advisory-python-versions" else "true")
+
+    def start(name: str) -> bool:
+        if name not in ran:
+            for need in jobs[name].get("needs", []):
+                start(need)
+            text = jobs[name].get("if", "true").removeprefix("${{").removesuffix("}}").strip()
+            # Without a status function GitHub adds success(): a skipped ancestor skips the job.
+            by_status = "!cancelled()" in text
+            text = text.replace("!cancelled()", "True").replace("!failure()", "True")
+            text = re.sub(r"(inputs|github|needs\.[\w-]+\.outputs)\.([\w-]+)", value, text)
+            text = text.replace("&&", " and ").replace("||", " or ")
+            found = eval(text, {"__builtins__": {}, "true": True})
+            ran[name] = bool(found) and (by_status or all(ran[n] for n in ancestors(name)))
+        return ran[name]
+
+    return {name for name in jobs if name != "report" and start(name)}
+
+
+# Jobs that also run for another gate, which needs what they make: a build, the cluster for ZAP.
+ALSO_FOR = {
+    "reusable-frontend.yml": {"build": {"accessibility", "lighthouse"}},
+    "reusable-frontend-astro.yml": {"unit": {"accessibility", "lighthouse"}},
+    "reusable-kind.yml": {"suites": {"dast"}, "kind": {"dast"}},
+}
+
+
+@pytest.mark.parametrize("workflow", SEVERAL)
+def test_a_gate_that_is_off_runs_nothing_and_takes_no_other_gate_with_it(workflow):
+    listed = listed_gates(workflow)
+    jobs = load(workflow)["jobs"]
+    optional = sorted(set(listed) - FLOOR)
+    for size in range(len(optional) + 1):
+        for off in itertools.combinations(optional, size):
+            on = set(listed) - set(off)
+            if not on:
+                continue  # the call itself is skipped
+            wanted = {job for gate in on for job in listed[gate]}
+            wanted |= {"settings"} & set(jobs)  # every other job needs it
+            wanted |= {job for job, gates in ALSO_FOR.get(workflow, {}).items() if gates & on}
+            if "unit-tests" in on and "unit-advisory" in jobs:
+                wanted.add("unit-advisory")
+            assert jobs_that_run(workflow, on) == wanted, off
+
+
+@pytest.mark.parametrize("workflow", SEVERAL)
+@pytest.mark.parametrize("mode", ["required", "advisory", "off"])
+def test_a_skipped_job_passes_ci_ok_only_when_its_gate_is_off(workflow, mode):
+    listed = listed_gates(workflow)
+    for gate, names in listed.items():
+        for skipped in names:
+            results = {j: {"result": "success"} for found in listed.values() for j in found}
+            results[skipped] = {"result": "skipped"}
+            report = {
+                g: min(
+                    (gate_report.result_of(results[j]) for j in found),
+                    key=gate_report.WORST_FIRST.index,
+                )
+                for g, found in listed.items()
+            }
+            modes = {g: mode if report[g] == "skipped" else "required" for g in listed}
+            skippable = {g for g in listed if modes[g] == "off"}
+            problems, _ = final_check.check_report(modes, "call", list(listed), report, skippable)
+            wanted = [
+                f"call: gate {g} ({mode}): its job was skipped"
+                for g in listed
+                if report[g] == "skipped" and mode != "off"
+            ]
+            assert report[gate] == "skipped" and problems == wanted

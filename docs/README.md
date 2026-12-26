@@ -229,7 +229,8 @@ reason a pull request to another branch has to meet the default branch's bar too
 The planning job takes the base commit of a pull request from GitHub and fetches it when the checkout lacks it.
 It sets `paths-unchanged` only on a pull request to the default branch, from the base's `.github/changes.yml`; without
 that file or a part's name that part runs. It sets `no-database` when neither the pull request nor its base has
-`alembic.ini`. A gate that is `off` inside a workflow that runs all the same runs as advisory.
+`alembic.ini`. A gate that is `off` inside a workflow that runs all the same runs none of its jobs
+([gates.md](gates.md#modes-inside-a-called-workflow)).
 
 ### Release the images
 
