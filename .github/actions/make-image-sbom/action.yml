@@ -48,6 +48,7 @@ runs:
         # A project of its own for the script: one service, this image.
         work="$RUNNER_TEMP/sbom-project"
         mkdir -p "$work/infra/security" "$RUNNER_TEMP/sbom"
+        git init -q "$work" # run.sh refuses a folder where it cannot see what is committed
         printf 'image:\n  services:\n    - {name: img, env_var: IMG_IMAGE}\n' >"$work/infra/security/config.yaml"
         printf 'IMG_IMAGE=%s:by-digest\n' "$REPOSITORY" >"$work/scan.env"
         printf 'IMG_IMAGE_DIGEST=%s\n' "$DIGEST" >"$work/image-digests.env"

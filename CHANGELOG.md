@@ -132,6 +132,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- The image workflow reads the digest of a new index where `docker buildx imagetools create` writes it, and its SBOM
+  step works on a runner. The licence check names every package it refuses.
 - The hardening lint takes no shell comment for a proof of signing or verifying, and the nested-actions check fetches a
   shared workflow's tag as a tag, so a branch of the same name is not taken.
 - The nested-actions check retries a failed fetch 7 times, not 3 (about two minutes in all): GitHub's file server can
