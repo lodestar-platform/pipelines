@@ -564,6 +564,8 @@ def tree(tmp_path: Path, image="backend", arches=("amd64",)) -> Path:
     for arch in arches:
         sbom = {
             "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "serialNumber": f"urn:uuid:00000000-0000-4000-8000-{arches.index(arch):012d}",
             "metadata": {"component": {"version": PLATFORM[arch]}},
             "components": [
                 {"type": "library", "name": "both", "version": "1"},
@@ -624,12 +626,29 @@ def test_the_sbom_of_two_platforms_names_each_component_once(tmp_path):
     merged = json.loads(Path(out["sbom"]).read_text())
     assert sorted(c["name"] for c in merged["components"]) == ["amd64", "arm64", "both"]
     assert merged["metadata"]["component"]["version"] == DIGEST
+    # actions/attest takes a CycloneDX document only with these three. The serial is the index's.
+    assert merged["bomFormat"] == "CycloneDX" and merged["specVersion"]
+    serial = merged["serialNumber"]
+    assert re.fullmatch(r"urn:uuid:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", serial)
+    assert not serial.startswith("urn:uuid:00000000")
+    _, out = sign_inputs(tmp_path, arches=("amd64", "arm64"))
+    assert json.loads(Path(out["sbom"]).read_text())["serialNumber"] == serial
 
 
 @pytest.mark.parametrize(
     ("path", "content"),
     [
         ("sbom/backend.linux-amd64.image.sbom.cdx.json", '{"bomFormat": "SPDX"}'),
+        (
+            "sbom/backend.linux-amd64.image.sbom.cdx.json",
+            json.dumps(
+                {
+                    "bomFormat": "CycloneDX",
+                    "specVersion": "1.6",
+                    "metadata": {"component": {"version": PLATFORM["amd64"]}},
+                }
+            ),
+        ),
         ("evidence/licences.json", "{"),
         ("evidence/licences.json", document("licences", result="failed")),
         ("evidence/licences.json", document("licences", commit="f" * 40)),
