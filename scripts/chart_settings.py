@@ -34,6 +34,7 @@ import re
 import sys
 import tarfile
 import tempfile
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import yaml
@@ -68,7 +69,7 @@ CHART_TESTS = re.compile(
     r"^(?![ \t#])[^=#\n]*(?<![\w-])ci-chart-tests(?![\w-])[^=#\n]*:(?!=)", re.M
 )
 RULE_KIND = re.compile(
-    r"""^[ \t-]*["']?kind["']?[ \t]*:[ \t]*["']?"""
+    r"""(?:^[ \t-]*|[{,][ \t]*)["']?kind["']?[ \t]*:[ \t]*["']?"""
     r"(PrometheusRule|Rules|ClusterRules|GlobalRules)(?![\w-])",
     re.M,
 )
@@ -123,26 +124,26 @@ def files(where: str, pattern: str) -> list[Path]:
     return sorted(Path(where).glob(pattern))
 
 
-def rule_templates(chart: str) -> dict[str, str]:
-    """rule kind -> a template of the chart or of a subchart that writes it, switched on or not."""
-    found: dict[str, str] = {}
+def rule_templates(chart: str) -> tuple[dict[str, str], dict[str, str]]:
+    """rule kind -> a template that writes it, switched on or not: the chart's own, a subchart's."""
+    own: dict[str, str] = {}
+    below: dict[str, str] = {}
 
-    def look(name: str, text: str) -> None:
+    def look(found: dict[str, str], name: str, text: str) -> None:
         for kind in RULE_KIND.findall(text):
             found.setdefault(kind, name)
 
-    for path in files(chart, "**/templates/**/*"):
-        if path.is_file():
-            look(str(path), path.read_text(errors="replace"))
+    for found, pattern in ((own, "templates/**/*"), (below, "charts/**/templates/**/*")):
+        for path in files(chart, pattern):
+            if path.is_file():
+                look(found, str(path), path.read_text(errors="replace"))
     for archive in files(f"{chart}/charts", "*.tgz"):
         with tarfile.open(archive) as packed:
             for member in packed:
                 if member.isfile() and "/templates/" in member.name:
-                    look(
-                        f"{archive}: {member.name}",
-                        packed.extractfile(member).read().decode("utf-8", "replace"),
-                    )  # type: ignore[union-attr]
-    return found
+                    text = packed.extractfile(member).read().decode("utf-8", "replace")  # type: ignore[union-attr]
+                    look(below, f"{archive}: {member.name}", text)
+    return own, below
 
 
 def chart_values(chart: str) -> dict:
@@ -159,6 +160,16 @@ def has_value(values: object, dotted: str) -> bool:
             return False
         values = values[name]
     return True
+
+
+def template_monitoring(values: dict) -> bool:
+    """Whether values.yaml has the template chart's monitoring values, in their form."""
+    found = values.get("monitoring")
+    return (
+        isinstance(found, dict)
+        and "flavour" in found
+        and all(isinstance(found.get(key), bool) for key in ("prometheusRule", "serviceMonitor"))
+    )
 
 
 def problems(chart: str, found: dict) -> list[str]:
@@ -184,7 +195,7 @@ def problems(chart: str, found: dict) -> list[str]:
     def wanted(flavour: str) -> str:
         return f"rules: [{', '.join(f for f in FLAVOURS if f in rules or f == flavour)}]"
 
-    templates = rule_templates(chart)
+    templates, _ = rule_templates(chart)
     for flavour, kinds in FLAVOURS.items():
         if flavour not in rules:
             for kind in kinds:
@@ -249,10 +260,9 @@ def problems(chart: str, found: dict) -> list[str]:
     optional = found.get("optional_objects")
     if not optional:
         values = chart_values(chart)
-        for key in OPTIONAL_VALUES:
-            if has_value(values, key):
-                undeclared(f"{key} in {chart}/values.yaml", "optional_objects: true")
-                break
+        keys = [key for key in OPTIONAL_VALUES if has_value(values, key)]
+        if len(keys) > 1:
+            undeclared(f"{' and '.join(keys)} in {chart}/values.yaml", "optional_objects: true")
     elif not Path(chart, "ci/gateway-values.yaml").is_file():
         missing("optional_objects", f"{chart}/ci/gateway-values.yaml")
 
@@ -265,6 +275,19 @@ def problems(chart: str, found: dict) -> list[str]:
     return said
 
 
+def subchart_rules(chart: str, rules: list[str]) -> list[str]:
+    """A subchart's rules of a flavour that is not named: its switch may be off, so only said."""
+    own, below = rule_templates(chart)
+    return [
+        f"a {kind} in {below[kind]} is checked only if a render holds it, and then needs "
+        f"{flavour} in chart.rules"
+        for flavour, kinds in FLAVOURS.items()
+        if flavour not in rules
+        for kind in kinds
+        if kind in below and kind not in own
+    ]
+
+
 def dropped(head: dict, base: dict) -> list[str]:
     """The parts that the base declares and the checkout no longer does."""
     said = [key for key in (*SWITCHES, *CHART_PATHS) if base.get(key) and not head.get(key)]
@@ -274,13 +297,42 @@ def dropped(head: dict, base: dict) -> list[str]:
     return said
 
 
+def changed(head: dict, base: dict) -> list[str]:
+    """Settings of the base that the checkout changes to something that checks other things."""
+    keys = [key for key in CHART_PATHS if base.get(key) and head.get(key)]
+    keys = [key for key in keys if head[key] != base[key]]
+    floor = base.get("resource_floor")
+    if floor is not None and head.get("resource_floor", 1) < floor:
+        keys.append("resource_floor")
+    elif floor is not None and "resource_floor" not in head:
+        keys.append("resource_floor")
+    if "gmp_environment" in base and head.get("gmp_environment") != base["gmp_environment"]:
+        keys.append("gmp_environment")
+    return [f"chart.{key}: {base[key]} is now {head.get(key, 'not set')}" for key in keys]
+
+
 def moved(head: dict, base: dict) -> list[str]:
-    """A declared path of the base that the checkout no longer names while its file stays."""
-    return [
-        f"chart.{key}: the base names {base[key]}, which is still there: remove it or keep the line"
-        for key in CHART_PATHS
-        if key in base and head.get(key) != base[key] and tracked("HEAD", base[key])
-    ]
+    """A declared path of the base that the checkout no longer names while its files stay."""
+    said = []
+    for key in CHART_PATHS:
+        if key not in base or head.get(key) == base[key]:
+            continue
+        found = tracked("HEAD", base[key])
+        if key in DIRS:
+            # Only what the gate read there: other files may stay in the folder.
+            pattern = DIRS[key][1]
+            found = [
+                name
+                for name in found
+                if name.rpartition("/")[0] == base[key]
+                and fnmatchcase(name.rpartition("/")[2], pattern)
+            ]
+        if found:
+            said.append(
+                f"chart.{key}: the base names {base[key]}, which is still there: "
+                "remove it or keep the line"
+            )
+    return said
 
 
 def environments(commit: str, chart: str) -> set[str]:
@@ -307,6 +359,7 @@ def settings() -> tuple[dict[str, str], str, list[str]]:
     for commit, old in zip(bases, blocks, strict=True):
         said += moved(head, old)
         warnings += [f"no more checks for the chart's {what}" for what in dropped(head, old)]
+        warnings += changed(head, old)
         before = environments(commit, chart)
         left = {path.name for path in files(chart, "values.*.yaml")}
         if before and not left:
@@ -326,6 +379,7 @@ def settings() -> tuple[dict[str, str], str, list[str]]:
         gmp = [n for n in names if Path(chart, f"values.{n}.yaml").is_file()]
         # A name without a values file is still rendered when the checkout asks for it.
         gmp = list(dict.fromkeys([head.get("gmp_environment", "prod"), *gmp]))
+    warnings += subchart_rules(chart, rules)
     values = chart_values(chart)
     out = {
         "floor": str(max(side.get("resource_floor", 1) for side in (head, *blocks))),
@@ -333,7 +387,7 @@ def settings() -> tuple[dict[str, str], str, list[str]]:
         "bootstrap": script,
         "rules": " ".join(rules),
         # The template chart's --set switches, for a chart that has values for them.
-        "switches": str("monitoring" in values).lower(),
+        "switches": str(template_monitoring(values)).lower(),
         "optional": str(head.get("optional_objects", False)).lower(),
         "gmp": " ".join(gmp),
         "crds": str(head.get("crd_sources", False)).lower(),
@@ -357,7 +411,7 @@ def main() -> int:
             print(f"chart_settings: {clean(line)}", file=sys.stderr)
         return 2
     for warning in warnings:
-        print(f"::warning title=Checks removed::{clean(warning)}")
+        print(f"::warning title=Chart checks::{clean(warning)}")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
         file.write(shown)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as file:

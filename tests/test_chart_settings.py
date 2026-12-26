@@ -36,7 +36,10 @@ ENVIRONMENTS = ("dev", "local", "preview", "prod", "qa")
 TEMPLATE = {
     "charts/app/Chart.yaml": "name: app\n",
     "charts/app/ci/identity.yaml": "a: 1\n",
-    "charts/app/values.yaml": "monitoring: {}\nwaf: {enabled: false}\n",
+    "charts/app/values.yaml": (
+        "monitoring: {flavour: a, prometheusRule: false, serviceMonitor: false}\n"
+        "waf: {enabled: false}\ncloudSqlProxy: {enabled: false}\n"
+    ),
     **{f"charts/app/values.{e}.yaml": "a: 1\n" for e in ENVIRONMENTS},
     **{f"charts/app/ci/{m}-values.yaml": "a: 1\n" for m in DECLARED["render_modes"]},
     "charts/app/ci/scan-iac.yaml": "a: 1\n",
@@ -130,18 +133,22 @@ UNDECLARED = {
         "{{- if .Values.on }}\nkind: PrometheusRule\n{{- end }}\n",
         "rules: [prometheus-operator]",
     ),
-    "subchart rule": (
-        "charts/app/charts/db/templates/r.yaml",
-        '- kind: "ClusterRules"\n',
-        "rules: [gmp]",
-    ),
     "render_modes": ("charts/app/ci/edge-values.yaml", "x\n", "render_modes: [edge]"),
     "mode form": ("charts/app/ci/Edge_1-values.yaml", "x\n", "ci/<mode>-values.yaml"),
     "mode suffix": ("charts/app/ci/edge-values.yml", "x\n", "ci/<mode>-values.yaml"),
     "values dash": ("charts/app/values-prod.yaml", "x\n", "values.<env>.yaml"),
     "values yml": ("charts/app/values.prod.yml", "x\n", "values.<env>.yaml"),
     "values dash yml": ("charts/app/values-prod.yml", "x\n", "values.<env>.yaml"),
-    "optional values": ("charts/app/values.yaml", "waf: {enabled: false}\n", "optional_objects"),
+    "optional values": (
+        "charts/app/values.yaml",
+        "waf: {enabled: false}\ncloudSqlProxy: {enabled: false}\n",
+        "optional_objects",
+    ),
+    "flow form": (
+        "charts/app/templates/r.yaml",
+        "items:\n  - {apiVersion: v1, kind: Rules}\n",
+        "rules: [gmp]",
+    ),
     "crd sources": ("charts/app/ci/crds/sources.tsv", "x\n", "crd_sources: true"),
     "crd schemas": ("charts/app/ci/crds/g/w_v1.json", "{}\n", "crd_sources: true"),
     "crd file": ("charts/app/ci/crds", "x\n", "crd_sources: true"),
@@ -161,13 +168,41 @@ def test_a_file_of_an_undeclared_part_is_refused_with_its_line(repo, tmp_path, p
     assert line in settings(repo, tmp_path, code=2)
 
 
-def test_a_rule_in_a_packed_subchart_is_found(repo, tmp_path):
+@pytest.mark.parametrize("packed", [False, True])
+def test_a_rule_only_in_a_subchart_is_a_warning(repo, tmp_path, packed, capfd):
     commit(repo, {"project.yaml": project_yaml(), "charts/app/Chart.yaml": "a\n"})
-    (tmp_path / "r.yaml").write_text("kind: Rules\n")
-    (repo / "charts/app/charts").mkdir()
-    with tarfile.open(repo / "charts/app/charts/db-1.tgz", "w:gz") as packed:
-        packed.add(tmp_path / "r.yaml", "db/templates/r.yaml")
-    assert "rules: [gmp]" in settings(repo, tmp_path, code=2)
+    (tmp_path / "r.yaml").write_text('- kind: "ClusterRules"\n')
+    below = repo / "charts/app/charts"
+    if packed:
+        below.mkdir()
+        with tarfile.open(below / "db-1.tgz", "w:gz") as archive:
+            archive.add(tmp_path / "r.yaml", "db/templates/r.yaml")
+    else:
+        (below / "db/templates").mkdir(parents=True)
+        shutil.copy(tmp_path / "r.yaml", below / "db/templates/r.yaml")
+    assert settings(repo, tmp_path)["rules"] == ""
+    said = (tmp_path / "summary").read_text()
+    assert "a ClusterRules in charts/app/charts/db" in said and "needs gmp" in said
+
+
+def test_one_optional_value_alone_asks_for_no_line(repo, tmp_path):
+    files = {"project.yaml": project_yaml(), "charts/app/Chart.yaml": "a\n"}
+    commit(repo, {**files, "charts/app/values.yaml": "cloudSqlProxy: {enabled: false}\n"})
+    assert settings(repo, tmp_path)["optional"] == "false"
+
+
+@pytest.mark.parametrize(
+    "monitoring",
+    [
+        "{prometheusRule: {enabled: true}, serviceMonitor: false, flavour: a}",
+        "{prometheusRule: true, serviceMonitor: true}",
+        "{}",
+    ],
+)
+def test_another_chart_s_monitoring_values_get_no_switch(repo, tmp_path, monitoring):
+    files = {"project.yaml": project_yaml(), "charts/app/Chart.yaml": "a\n"}
+    commit(repo, {**files, "charts/app/values.yaml": f"monitoring: {monitoring}\n"})
+    assert settings(repo, tmp_path)["switches"] == "false"
 
 
 def test_a_bootstrap_at_the_usual_place_is_named_beside_another(repo, tmp_path):
@@ -270,6 +305,48 @@ def test_a_part_leaves_with_its_line_and_its_files(repo, tmp_path, part, capfd):
 def test_a_line_that_leaves_without_its_files_is_refused(repo, tmp_path, part):
     after = {"project.yaml": project_yaml(REMOVED[part][1])}
     assert pull_request(repo, tmp_path, template(), after, code=2)
+
+
+# Files that the gate never read stay in the folders, as in the template.
+BESIDE = {
+    "deploy/external-secrets/external-secrets-values.yaml": "a: 1\n",
+    "deploy/external-secrets/README.md": "x\n",
+    "deploy/cloudflared/README.md": "x\n",
+}
+
+
+@pytest.mark.parametrize("key", ["secretstore_dir", "cloudflared_dir"])
+def test_a_folder_s_part_leaves_while_other_files_stay(repo, tmp_path, key):
+    names, chart = REMOVED[key]
+    after = {"project.yaml": project_yaml(chart), **dict.fromkeys(names)}
+    pull_request(repo, tmp_path, {**template(), **BESIDE}, after)
+    assert f"no more checks for the chart's {key}" in (tmp_path / "summary").read_text()
+    assert settings(repo, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("chart", "warning"),
+    [
+        (without(resource_floor=3), "chart.resource_floor: 27 is now 3"),
+        (without("resource_floor"), "chart.resource_floor: 27 is now not set"),
+        (without(gmp_environment="qa"), "chart.gmp_environment: prod is now qa"),
+        (without("gmp_environment"), "chart.gmp_environment: prod is now not set"),
+    ],
+)
+def test_a_weaker_setting_is_named(repo, tmp_path, chart, warning):
+    pull_request(repo, tmp_path, template(), {"project.yaml": project_yaml(chart)})
+    assert warning in (tmp_path / "summary").read_text()
+
+
+def test_a_moved_path_is_named(repo, tmp_path):
+    after = {
+        "project.yaml": project_yaml(without(cloudflared_dir="ops/tunnel")),
+        "deploy/cloudflared/deployment.yaml": None,
+        "ops/tunnel/a.yaml": "x\n",
+    }
+    pull_request(repo, tmp_path, template(), after)
+    said = (tmp_path / "summary").read_text()
+    assert "chart.cloudflared_dir: deploy/cloudflared is now ops/tunnel" in said
 
 
 def test_a_pull_request_cannot_lower_the_floor_and_the_first_step_is_green_on_main(repo, tmp_path):
@@ -648,7 +725,7 @@ def test_the_gate_passes_the_template_s_declaration(repo, tmp_path):
         ".github/s.yaml": (CT_DEFAULT / "chart_schema.yaml").read_text(),
     }
     values = {
-        "charts/app/values.yaml": "monitoring: {}\nwaf: {enabled: false}\n",
+        "charts/app/values.yaml": TEMPLATE["charts/app/values.yaml"],
         "charts/app/values.prod.yaml": "a: 1\n",
     }
     more = {"resource_floor": 3, "gmp_environment": "prod"}
@@ -681,5 +758,35 @@ def test_a_rule_object_of_another_flavour_is_red(repo, tmp_path, named, kind):
     # Written by a template the text search cannot read.
     hidden = custom(kind, RULE).replace(f"kind: {kind}", f'kind: {{{{ "{kind}" }}}}')
     synthetic(repo, tmp_path, [named], files={"charts/app/templates/hidden.yaml": hidden})
+    with pytest.raises(AssertionError, match="does not name"):
+        walk(repo, tmp_path)
+
+
+@real_tools
+def test_a_chart_with_its_own_monitoring_values_passes(repo, tmp_path):
+    gated = (
+        "{{- if .Values.monitoring.prometheusRule.enabled }}\n"
+        + custom("PrometheusRule", RULE)
+        + "{{- end }}\n"
+    )
+    files = {
+        "charts/app/values.yaml": "monitoring: {prometheusRule: {enabled: true}}\n",
+        "charts/app/templates/po.yaml": gated,
+    }
+    synthetic(repo, tmp_path, ["prometheus-operator"], files=files)
+    assert "the rules of prometheus-operator pass" in walk(repo, tmp_path)
+
+
+@real_tools
+def test_a_subchart_s_rendered_rule_of_another_flavour_is_red(repo, tmp_path):
+    files = {
+        "charts/app/Chart.yaml": (
+            "apiVersion: v2\nname: app\nversion: 0.1.0\n"
+            "dependencies:\n  - {name: db, version: 0.1.0}\n"
+        ),
+        "charts/app/charts/db/Chart.yaml": "apiVersion: v2\nname: db\nversion: 0.1.0\n",
+        "charts/app/charts/db/templates/r.yaml": custom("Rules", RULE),
+    }
+    synthetic(repo, tmp_path, ["prometheus-operator"], files=files)
     with pytest.raises(AssertionError, match="does not name"):
         walk(repo, tmp_path)

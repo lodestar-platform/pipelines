@@ -2297,18 +2297,31 @@ def test_the_environment_reference_is_checked_where_it_is(tmp_path, files, passe
     assert (code == 0) is passes and said in out
 
 
-def test_a_pull_request_that_drops_the_reference_and_its_target_fails(tmp_path):
+def test_the_reference_and_its_target_may_leave_together(tmp_path):
     from test_plan_run import commit, git
 
     git(tmp_path, "init", "-q")
     base = commit(tmp_path, {DOC: "x\n", "Makefile": TARGET})
     (tmp_path / DOC).unlink()
-    assert env_docs(tmp_path, {"Makefile": "x:\n"}, base)[0] != 0
+    code, out = env_docs(tmp_path, {"Makefile": "x:\n"}, base)
+    assert code == 0 and "::warning title=Checks removed::" in out
 
 
-def test_a_pull_request_that_drops_the_target_of_the_base_fails(tmp_path):
+def test_a_target_that_leaves_while_the_reference_stays_names_the_ways_out(tmp_path):
+    from test_plan_run import commit, git
+
+    git(tmp_path, "init", "-q")
+    base = commit(tmp_path, {DOC: "x\n", "Makefile": TARGET})
+    code, out = env_docs(tmp_path, {"Makefile": "x:\n"}, base)
+    assert code != 0
+    assert "the base has the env-docs-check target" in out
+    assert "keep the target, or remove the file too" in out
+
+
+def test_a_target_alone_on_the_base_may_leave(tmp_path):
     from test_plan_run import commit, git
 
     git(tmp_path, "init", "-q")
     base = commit(tmp_path, {"Makefile": TARGET})
-    assert env_docs(tmp_path, {"Makefile": "x:\n"}, base)[0] != 0
+    code, out = env_docs(tmp_path, {"Makefile": "x:\n"}, base)
+    assert code == 0 and "are gone" in out
