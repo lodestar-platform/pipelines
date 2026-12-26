@@ -798,7 +798,7 @@ step() {
   stub_curl
   uses acme/wrap
   run -0 "${SCRIPT}"
-  grep -q -- '--retry 3 --retry-connrefused --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 60 ' "${CURL_LOG}"
+  grep -q -- '--retry 7 --retry-connrefused --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 60 ' "${CURL_LOG}"
 }
 
 @test "a \$/ step in a called workflow file of another repository is read there, and has to be on the allow-list" {

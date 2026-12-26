@@ -111,7 +111,8 @@ fetch_file() {
   # The repo's download convention (scripts/tools.sh): bounded retries, a connect timeout and a stall limit. No -f, so a
   # 404 (try action.yaml) is told apart from an outage; curl retries 429 and 5xx itself; --max-time bounds each attempt.
   # -q: no curlrc. No -L: a redirect is a failed fetch, so the header goes to this host only.
-  code="$(curl -q -sS --proto '=https' --tlsv1.2 --retry 3 --retry-connrefused --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 60 \
+  # 7 retries wait about two minutes in all: the file server has answered 503 for longer than a few seconds.
+  code="$(curl -q -sS --proto '=https' --tlsv1.2 --retry 7 --retry-connrefused --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 60 \
     "${HDR[@]}" -o "${TMP}/body" -w '%{http_code}' "${url}")" || return 1
   case "${code}" in
     200) ;;

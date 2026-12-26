@@ -109,6 +109,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- The nested-actions check retries a failed fetch 7 times, not 3 (about two minutes in all): GitHub's file server can
+  answer 503 for longer than a few seconds.
 - The download of the CRD sources waits longer for a busy server: five attempts over about two minutes, not three over
   25 seconds.
 - `scripts/tools.sh` tries a download from a busy server for about two minutes, not for seven seconds.
