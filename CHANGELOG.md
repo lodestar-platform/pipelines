@@ -8,6 +8,10 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- A release of this repository cuts this file: the release pull request moves `[Unreleased]` under the version and the
+  date, and the draft release's notes are that section (`docs/README.md`, "Release this repository").
+- A names gate, `tests/test_names.py`, checks tracked names against `NAMING.md` in `make python-check`; the exceptions
+  are in `tools/naming-exceptions.txt`.
 - `policy/generate/admission_policy.py` writes a project's Kyverno admission policies from its gate profile: signed by
   the shared build at a final tag, with provenance, SBOM and the statements the profile requires; other spellings of
   the image path and image volumes of the project are refused. For public repositories only (`docs/admission.md`).
