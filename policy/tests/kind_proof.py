@@ -37,6 +37,8 @@ SBOM = {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []}
 WEAKER = {"lite": "standard", "standard": "lite", "production": "standard"}
 # A case whose answer is not known beforehand: it is reported and never fails the run.
 OBSERVE = "observe"
+# The path of the images of the round with --accept-own-signer.
+OWN = "own-signer"
 FOREIGN_IMAGE = "docker.io/library/busybox:1.37"
 NO_SIGNATURE = "no signature"
 VOLUME = "is mounted as a volume"
@@ -86,6 +88,38 @@ def cases(profile: str) -> list[tuple[str, str, dict, str | None]]:
     found.append(("foreign-failed-statement", "backend", foreign, None))
     found.append(("no-signature", "backend", {"unsigned": True}, OBSERVE))
     return found
+
+
+def own_signer_cases() -> list[tuple[str, str, dict, str | None]]:
+    """With --accept-own-signer, profile production: the project's own build needs a signature and
+    provenance and nothing else; whatever it did not make still needs everything."""
+    own = {"key": "own", "only": ["provenance"]}
+    failed = ("licences", {"result": "failed"})
+    return [
+        ("own", "backend", own, None),
+        ("own-no-provenance", "backend", {"key": "own", "only": []}, NO_SIGNATURE),
+        ("other-key", "backend", {"key": "other"}, NO_SIGNATURE),
+        ("unsigned", "backend", {"key": None}, NO_SIGNATURE),
+        ("platform", "backend", {}, None),
+        ("platform-no-sbom", "backend", {"missing": "sbom"}, "no SBOM statement"),
+        ("platform-only-provenance", "backend", {"only": ["provenance"]}, "no SBOM statement"),
+        (
+            "platform-failed-licences",
+            "backend",
+            {"change": failed},
+            "the licences statement does not say passed",
+        ),
+    ]
+
+
+def own_signer_pods(registry: str) -> list[tuple[str, list[str], str | None]]:
+    """(case, the images of one Pod, the refusal or None): the exception is per image."""
+    image = f"{registry}/{OWN}/backend:"
+    return [
+        ("own-and-platform", [f"{image}own", f"{image}platform"], None),
+        ("own-and-unsigned", [f"{image}own", f"{image}unsigned"], NO_SIGNATURE),
+        ("own-and-platform-no-sbom", [f"{image}own", f"{image}platform-no-sbom"], "no SBOM"),
+    ]
 
 
 def container(name: str, image: str) -> dict:
@@ -162,10 +196,13 @@ class Proof:
         return done
 
     def keys(self) -> dict[str, str]:
-        for name in ("trusted", "other"):
+        for name in ("trusted", "own", "other"):
             self.run("cosign", "generate-key-pair", "--output-key-prefix", name)
         self.run("cosign", "signing-config", "create", "--out", "signing-config.json")
-        return {"platform": (self.work / "trusted.pub").read_text()}
+        return {
+            "platform": (self.work / "trusted.pub").read_text(),
+            "own": (self.work / "own.pub").read_text(),
+        }
 
     def send(self, method: str, url: str, data: bytes | None, kind: str):
         request = urllib.request.Request(url, data, {"Content-Type": kind}, method=method)
@@ -213,13 +250,13 @@ class Proof:
         self.send("PUT", f"{base}/manifests/{tag}", manifest, MANIFEST)
         return "sha256:" + hashlib.sha256(manifest).hexdigest()
 
-    def image(self, profile: str, case: str, image: str, how: dict) -> str:
-        """Push, sign and attest one case's image; its digest."""
-        digest = self.push(f"{profile}/{image}", case)
+    def image(self, path: str, profile: str, case: str, image: str, how: dict) -> str:
+        """Push, sign and attest one case's image below `path`; its digest."""
+        digest = self.push(f"{path}/{image}", case)
         key = how.get("key", "trusted")
         if key is None:
             return digest
-        ref = f"{self.host}/{profile}/{image}@{digest}"
+        ref = f"{self.host}/{path}/{image}@{digest}"
         common = ["--yes", "--signing-config", "signing-config.json", "--key", f"{key}.key"]
         common += ["--registry-cacert", str(self.ca)]
         if not how.get("unsigned"):
@@ -229,6 +266,8 @@ class Proof:
             if kind != "dast" or image == "backend":
                 statements[kind] = (url, {"result": "passed", "profile": profile})
         statements.pop(how.get("missing"), None)
+        if "only" in how:
+            statements = {kind: statements[kind] for kind in how["only"]}
         if "change" in how:
             kind, change = how["change"]
             url, predicate = statements[kind]
@@ -293,20 +332,20 @@ class Proof:
             time.sleep(1)
         return name
 
-    def apply(self, profile: str, keys: dict[str, str]) -> tuple[str, str]:
-        """The profile's two policies, ready and refusing; their names."""
-        files = admission_policy.render(profile, f"Proof/{profile}", False)
+    def apply(self, path: str, profile: str, keys: dict[str, str]) -> tuple[str, str]:
+        """The two policies for the images below `path`, ready and refusing; their names."""
+        files = admission_policy.render(profile, f"Proof/{path}", path == OWN)
         document = kind_variant.variant(
             yaml.safe_load(files["verify-images.yaml"]),
-            f"ghcr.io/proof/{profile}/",
-            f"{self.name}/{profile}/",
+            f"ghcr.io/proof/{path}/",
+            f"{self.name}/{path}/",
             keys,
         )
-        verify = self.ready(document, f"{self.name}/{profile}/probe@sha256:{'0' * 64}")
+        verify = self.ready(document, f"{self.name}/{path}/probe@sha256:{'0' * 64}")
         name = yaml.safe_load(files["deny-image-aliases.yaml"])["metadata"]["name"]
         host, _, port = self.name.partition(":")
         alias = self.ready(
-            kind_variant.alias(name, self.name, profile), f"{host}:0{port}/{profile}/probe"
+            kind_variant.alias(name, self.name, path), f"{host}:0{port}/{path}/probe"
         )
         return verify, alias
 
@@ -376,16 +415,23 @@ def main() -> int:
     proof.wait_for_registry()
     keys = proof.keys()
     tally = Tally()
-    for profile in admission_policy.gate_planner.PROFILES:
-        rows = [(*row, proof.image(profile, *row[:3])) for row in cases(profile)]
-        verify, alias = proof.apply(profile, keys)
+    rounds = [(name, name, cases(name)) for name in admission_policy.gate_planner.PROFILES]
+    for path, profile, wanted in [*rounds, (OWN, "production", own_signer_cases())]:
+        rows = [(*row, proof.image(path, profile, *row[:3])) for row in wanted]
+        verify, alias = proof.apply(path, profile, keys)
         for case, image, _, refusal, digest in rows:
-            ref = f"{proof.name}/{profile}/{image}:{case}"
+            ref = f"{proof.name}/{path}/{image}:{case}"
             done = proof.create({"containers": [container("app", ref)]})
-            tally.report(
-                profile, case, done, refusal, judge(done, f"{ref}@{digest}", verify, refusal)
-            )
-        if profile == "standard":
+            tally.report(path, case, done, refusal, judge(done, f"{ref}@{digest}", verify, refusal))
+        if path == OWN:
+            digests = {case: digest for case, *_, digest in rows}
+            for case, images, refusal in own_signer_pods(proof.name):
+                done = proof.create(
+                    {"containers": [container(f"c{n}", ref) for n, ref in enumerate(images)]}
+                )
+                first = f"{images[0]}@{digests['own']}"
+                tally.report(path, case, done, refusal, judge(done, first, verify, refusal))
+        if path == "standard":
             good = next(digest for case, *_, digest in rows if case == "good")
             prove_pods(proof, tally, verify, alias, good)
     verdict = "FAILED" if tally.bad else "PASSED"
