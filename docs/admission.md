@@ -24,7 +24,10 @@ Apply the output as it is:
 .tools/venv/bin/python policy/generate/admission_policy.py --profile standard --repository Owner/Repo | kubectl apply -f -
 ```
 
-Then check that it works: a server-side dry run of an unsigned image of the project must be refused. Make the files
+Then check that it works: a server-side dry run of an unsigned image of the project must be refused. Trust that answer
+more than the column READY of `kubectl get imagevalidatingpolicies`: it was `true` for every policy of the kind proof, but once, in
+a trial with the keyless identity, it said `false` while the policy refused what it should. The cause is not known.
+Make the files
 again after a change of the profile, and after an update of this repository that changes them. The policy names hold
 the repository, so projects do not overwrite each other. A private package of a public repository also needs
 registry credentials in the policy's `spec.credentials`. Run at least two admission replicas: with `failurePolicy: Fail` no pod starts while
@@ -104,3 +107,6 @@ test of the second policy. The keyless identity, the log and GitHub's own bundle
 `--accept-own-signer` also admits an image with a signature and provenance by the project's own `reusable-build.yml`
 at `main` or a `v*` tag, as the template's policy does today. Such an image needs no SBOM and no statement. It is for
 the change-over to the shared build; the option goes once no release of the project's own build is left running.
+
+`kind-proof.sh` tries this too, with a second key as the project's own: its image is admitted alone and beside one of
+the shared build. Without provenance, with another key, or beside an unsigned image, the Pod is refused.

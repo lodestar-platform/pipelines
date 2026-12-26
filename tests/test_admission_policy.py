@@ -269,6 +269,15 @@ def test_a_predicate_without_a_gate_is_not_left_out_silently(tmp_path, monkeypat
         admission_policy.statements("lite")
 
 
+def test_the_kind_proof_tries_the_own_signer_and_what_it_must_not_open():
+    found = {case: refusal for case, _, _, refusal in kind_proof.own_signer_cases()}
+    assert [case for case, refusal in found.items() if refusal is None] == ["own", "platform"]
+    assert found["own-no-provenance"] == found["other-key"] == kind_proof.NO_SIGNATURE
+    pods = {case: refusal for case, _, refusal in kind_proof.own_signer_pods("reg:5000")}
+    assert pods["own-and-platform"] is None
+    assert pods["own-and-unsigned"] == kind_proof.NO_SIGNATURE
+
+
 def test_the_kind_proof_has_the_cases_of_the_security_review():
     found = {case: refusal for case, _, _, refusal in kind_proof.cases("standard")}
     assert found["foreign-failed-statement"] is None
