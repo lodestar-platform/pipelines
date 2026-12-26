@@ -2,7 +2,6 @@
 # GitHub checks nested uses: too. tests/test_caller_actions.py keeps the list equal to what the workflows reach.
 # An action of another repository may call more: scripts/ci/nested-actions-check.sh in the project's gate finds that.
 actions/attest-build-provenance@*
-actions/attest-sbom@*
 actions/attest@*
 actions/cache/restore@*
 actions/cache/save@*
