@@ -428,6 +428,41 @@ jobs:
 The App, its variable and its secret are named at the top of `release-please.yml`. The names gate
 (`tests/test_names.py`, part of `make python-check`) checks names against `NAMING.md`.
 
+### Before a release: the candidate run
+
+Before the release pull request is merged (step 3), try its commit on a real project, without a tag:
+
+```sh
+make candidate-run                                   # the one open release pull request, on the template
+make candidate-run PR=12 PROJECT=OWNER/REPO
+```
+
+It needs `gh` signed in, SSH access to GitHub and `make tools`. The pull request must be open, from this repository,
+with a green `CI OK`. It shows what it will do and asks for the project's name typed out. Without a terminal it refuses;
+`scripts/candidate-run.sh --yes` skips the question. The first use comes with the template's switch to these
+workflows: a project without a caller of them is refused.
+
+What it changes:
+
+- In the project: the branch `candidate/pipelines-SHORT`, whose callers name the commit, and a draft pull request. Both
+  are gone at the end. The commit's author is the login's noreply address.
+- Here: the commit status `candidate` on the release pull request's head (`pending`, then the result).
+
+Expected: the draft's runs start, and after them the run says `green`, writes `success` and exits 0. It waits at most
+90 minutes (`CANDIDATE_MINUTES`).
+
+Red (`failure`, exit 1): a run of the commit did not end `success` or `skipped`, or there was not exactly one successful
+`CI OK` check. Open the draft that the status links to, fix it here, merge, and run it again on the new head. `error`
+means no verdict: interrupted, out of time or a step failed. A result "for the old commit" means that the release pull
+request moved during the run.
+
+If the clean-up failed, the run prints the commands. By hand:
+
+```sh
+gh pr close URL-OF-THE-DRAFT
+git push git@github.com:OWNER/REPO.git --delete candidate/pipelines-SHORT
+```
+
 ## The gate scripts
 
 Each script in `scripts/ci/` checks the project in `PROJECT_ROOT` (default: the current folder) and finds its own

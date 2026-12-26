@@ -86,7 +86,7 @@ WILDCARDS_ONLY = re.compile(r"^[*?/:\[\]]+$")
 WILDCARD = re.compile(r"[*?\[\]]")
 FUNCTION = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][\w:.-]*)\s*\(\)\s*\{?")
 # N4.1: the area words. NAMING.md is copied word for word and names none, so they are here.
-AREAS = {"python", "scripts", "secrets", "workflows"}
+AREAS = {"candidate", "python", "scripts", "secrets", "workflows"}
 HEADER = re.compile(r"<!-- lodestar-naming \S+ sha256=([0-9a-f]{64}) -->\n")
 SHARED = re.compile(r"<!-- naming:shared:start -->\n(.*)<!-- naming:shared:end -->", re.DOTALL)
 OWN_LABEL = "lodestar-platform.github.io/"  # N7.3
