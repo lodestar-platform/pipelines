@@ -469,7 +469,7 @@ jobs:
           subject-digest: ${{ steps.checked.outputs.digest }}
           push-to-registry: true
       - name: Attest the SBOM of the index
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
         with:
           sbom-path: ${{ steps.checked.outputs.sbom }}
           subject-name: ${{ matrix.repository }}
@@ -477,7 +477,7 @@ jobs:
           push-to-registry: true
       - name: Attest the SBOM of linux/amd64
         if: steps.checked.outputs.amd64-digest != ''
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
         with:
           sbom-path: ${{ steps.checked.outputs.amd64-sbom }}
           subject-name: ${{ matrix.repository }}
@@ -485,7 +485,7 @@ jobs:
           push-to-registry: true
       - name: Attest the SBOM of linux/arm64
         if: steps.checked.outputs.arm64-digest != ''
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
         with:
           sbom-path: ${{ steps.checked.outputs.arm64-sbom }}
           subject-name: ${{ matrix.repository }}
