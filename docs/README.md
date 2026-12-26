@@ -13,7 +13,7 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `scripts/pins-refresh.sh`, `scripts/pins_refresh.py` | the pinned checksums against the vendors (below) |
 | `scripts/ci-ok.sh` | this repository's final check: every job must have succeeded |
 | `scripts/ci/` | the gate scripts that run in a project's folder (below) |
-| `.github/scripts/`, `scripts/release/`, `infra/security/local/` | the image manifest reader, the chart push and the base image check (below) |
+| `.github/scripts/`, `scripts/release/`, `infra/security/local/` | the image manifest reader, the chart push, the changelog cut and release notes, and the base image check (below) |
 | `infra/security/` | the scanner scripts (frozen), their default policy files and `run.sh` (below) |
 | `.github/actions/` | `setup-python` and `setup-node`, the setup steps of a project (below) |
 | `renovate/default.json5` | the Renovate preset a project extends ([renovate.md](renovate.md)) |
@@ -407,6 +407,25 @@ jobs:
       contents: read
     uses: lodestar-platform/pipelines/.github/workflows/reusable-override-report.yml@vX.Y.Z
 ```
+
+## Release this repository
+
+1. Every `feat` and `fix` pull request adds its entry under `[Unreleased]` in `CHANGELOG.md`.
+2. On each push to `main`, `release-please.yml` opens or updates the release pull request. It then commits the cut to
+   that branch (`scripts/release/cut-release-pr.sh`): `[Unreleased]` becomes `## [X.Y.Z] - DATE`, with an empty
+   `[Unreleased]` above it. With nothing under `[Unreleased]` the run is red; add the entries on `main`, and the next
+   push cuts again.
+3. The owner reads the version and the changelog, and approves and merges the release pull request. Its CI is red as
+   long as the changelog is not cut.
+4. The run on that merge creates the `vX.Y.Z` tag and a draft release, and writes the draft's notes from the version's
+   section (`scripts/release/release_notes.py`). If only the notes step failed, a re-run does not repeat it. Run at
+   the tag:
+   `python3 scripts/release/release_notes.py --version X.Y.Z --repo OWNER/REPO --tag vX.Y.Z CHANGELOG.md > notes.md`,
+   then `gh release edit vX.Y.Z --notes-file notes.md`.
+5. The owner reads the draft and publishes it.
+
+The App, its variable and its secret are named at the top of `release-please.yml`. The names gate
+(`tests/test_names.py`, part of `make python-check`) checks names against `NAMING.md`.
 
 ## The gate scripts
 

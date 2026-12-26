@@ -16,6 +16,10 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   when it takes this version. A plain chart needs none, and `.github/ct.yaml` and `ci/identity.yaml` are optional.
 - The usual Markdown files at the top alone no longer turn the `docs` gate on, and `env-docs-check` runs only for a
   project with an environment reference or that target (`docs/README.md`, "Targets and files a project writes").
+- A release of this repository cuts this file: the release pull request moves `[Unreleased]` under the version and the
+  date, and the draft release's notes are that section (`docs/README.md`, "Release this repository").
+- A names gate, `tests/test_names.py`, checks tracked names against `NAMING.md` in `make python-check`; the exceptions
+  are in `tools/naming-exceptions.txt`.
 - The checks of a project take the shared CI as `docs/README.md` calls it: a job's call of an offered workflow at a
   final tag `vX.Y.Z`, and a job that calls the image or chart release with exactly the documented grants
   (`docs/README.md`, "The shared workflows by tag"). Beside such a call, every own job that could publish

@@ -2,8 +2,68 @@
 N1 scripts/ci/*.sh:PROJECT_ROOT  # another concept than the glossary's repository root: the folder of the project that a shared gate checks, not the script's own repository
 N1 scripts/ci/*.py:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
 N1 scripts/ci/*.mjs:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
-N1 .github/actions/setup-node/action.yml:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
+N1 .github/actions/*/action.yml:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
 N1 infra/security/run.sh:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
 N1 scripts/release/*.sh:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
 N1 infra/security/local/*.sh:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
 N1 .github/scripts/*.py:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
+N1 scripts/locks-check.sh:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
+N1 scripts/pins-refresh.sh:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
+N1 scripts/pins_refresh.py:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
+N1 scripts/plan_run.py:PROJECT_ROOT  # the same concept as in scripts/ci/*.sh
+
+# The frozen scripts in infra/security/ are not changed for a name (tests/test_frozen.py).
+N2.9 infra/security/_helpers.sh  # frozen script
+N5.3 infra/security/_helpers.sh:_bar  # frozen script
+N5.3 infra/security/_helpers.sh:_join  # frozen script
+N5.3 infra/security/_helpers.sh:_lib_cleanup_run  # frozen script
+N5.3 infra/security/_helpers.sh:_show_run  # frozen script
+N5.3 infra/security/_helpers.sh:_skipped_scan  # frozen script
+N5.3 infra/security/_helpers.sh:_ts  # frozen script
+N5.3 infra/security/_helpers.sh:assert_non_root  # frozen script
+N5.3 infra/security/_helpers.sh:cfg  # frozen script
+N5.3 infra/security/_helpers.sh:confirm  # frozen script
+N5.3 infra/security/_helpers.sh:confirm_break_glass  # frozen script
+N5.3 infra/security/_helpers.sh:die  # frozen script
+N5.3 infra/security/_helpers.sh:error  # frozen script
+N5.3 infra/security/_helpers.sh:fail  # frozen script
+N5.3 infra/security/_helpers.sh:lib_banner  # frozen script
+N5.3 infra/security/_helpers.sh:lib_cleanup_register  # frozen script
+N5.3 infra/security/_helpers.sh:lib_sep  # frozen script
+N5.3 infra/security/_helpers.sh:log  # frozen script
+N5.3 infra/security/_helpers.sh:mask  # frozen script
+N5.3 infra/security/_helpers.sh:mask_conn  # frozen script
+N5.3 infra/security/_helpers.sh:need_cmd  # frozen script
+N5.3 infra/security/_helpers.sh:need_docker_daemon  # frozen script
+N5.3 infra/security/_helpers.sh:pass  # frozen script
+N5.3 infra/security/_helpers.sh:require_env_vars  # frozen script
+N5.3 infra/security/_helpers.sh:resolve_sec_output_dir  # frozen script
+N5.3 infra/security/_helpers.sh:run  # frozen script
+N5.3 infra/security/_helpers.sh:run_ro  # frozen script
+N5.3 infra/security/_helpers.sh:safe_load_env  # frozen script
+N5.3 infra/security/_helpers.sh:skipped  # frozen script
+N5.3 infra/security/_helpers.sh:success  # frozen script
+N5.3 infra/security/_helpers.sh:summary  # frozen script
+N5.3 infra/security/_helpers.sh:timestamp  # frozen script
+N5.3 infra/security/_helpers.sh:trap_err  # frozen script
+N5.3 infra/security/_helpers.sh:warn  # frozen script
+N5.3 infra/security/_helpers.sh:_sec_env_register  # frozen script; the file keeps flat names
+N5.3 infra/security/_helpers.sh:_sec_mask  # frozen script; the file keeps flat names
+N5.3 infra/security/_helpers.sh:_sec_redact_insert  # frozen script; the file keeps flat names
+N5.3 infra/security/_helpers.sh:_sec_redact_line  # frozen script; the file keeps flat names
+N5.3 infra/security/_helpers.sh:_sec_redact_stream  # frozen script; the file keeps flat names
+N5.3 infra/security/_helpers.sh:_sec_redact_url_value  # frozen script; the file keeps flat names
+N5.3 infra/security/_helpers.sh:helpers_redact_add  # frozen script; the file keeps flat names
+N5.3 infra/security/_helpers.sh:helpers_redact_add_url  # frozen script; the file keeps flat names
+N3.6 infra/security/sbom-generate.sh:SBOM_ENABLE_*  # frozen script
+N5.2 infra/security/scan-vulnerabilities.sh:GROUPING  # frozen script
+
+# Names a tool or platform defines, and code of another language inside a shell file.
+N3.3 scripts/lib/common.sh:LC_ALL  # upstream name: the POSIX locale variable, read to choose UTF-8 or ASCII glyphs
+N3.3 scripts/release/cut-release-pr.sh:GH_REPO  # upstream name: the repository gh reads, checked before the first gh call
+N5.2 infra/security/local/scan-iac.sh:f.lower  # a different concept: a Python call inside the program the script holds, not a shell function
+
+# Names from before the gate. Renaming them changes the callers in the same change.
+N2.4 infra/security/local/scan_common.sh  # until it is renamed to scan-common.sh with the scripts that source it
+N2.4 infra/security/project_checks.sh  # until it is renamed to project-checks.sh with run.sh and the docs
+N8.1 .github/workflows/reusable-live-suite.yml  # the run is shown as "Live suites"; until it is "Live suite"

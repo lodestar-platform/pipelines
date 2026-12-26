@@ -5,6 +5,8 @@ name: Release please
 # GitHub App's: a pull request made with GITHUB_TOKEN triggers no workflow. The App's client id is the repository
 # variable RELEASE_APP_ID and its private key the `release` environment secret RELEASE_APP_PRIVATE_KEY. Without the
 # variable the run stays green and a notice says release-please was skipped.
+# The same job cuts CHANGELOG.md on the release pull request's branch (scripts/release/cut-release-pr.sh), and, once
+# a release is drafted, writes its notes from that section (scripts/release/release_notes.py).
 on:
   push:
     branches: [main]
@@ -51,8 +53,36 @@ jobs:
           permission-pull-requests: write
           permission-issues: write
       - name: Open the release pull request, or tag and draft the release
+        id: rp
         uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         with:
           token: ${{ steps.app.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.rp.outputs.pr != '' || steps.rp.outputs.release_created == 'true'
+        with:
+          persist-credentials: false
+      - name: Install the pinned jq
+        if: steps.rp.outputs.pr != ''
+        run: scripts/tools.sh only jq
+      # `pr` is empty when this run created or updated no release pull request.
+      - name: Cut the changelog on the release pull request
+        if: steps.rp.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_PR: ${{ steps.rp.outputs.pr }}
+        run: |
+          PATH="$PWD/.tools/bin:$PATH"
+          bash scripts/release/cut-release-pr.sh
+      - name: Write the release notes from the changelog
+        if: steps.rp.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.rp.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/release_notes.py --version "${TAG#v}" --repo "${GH_REPO}" --tag "${TAG}" CHANGELOG.md > "${RUNNER_TEMP}/notes.md"
+          gh release edit "${TAG}" --notes-file "${RUNNER_TEMP}/notes.md"
