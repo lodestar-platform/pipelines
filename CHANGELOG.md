@@ -8,6 +8,12 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- The checks of a project take the shared CI as `docs/README.md` calls it: a job's call of an offered workflow at a
+  final tag `vX.Y.Z`, and a job that calls the image or chart release with exactly the documented grants
+  (`docs/README.md`, "The shared workflows by tag"). Beside such a call, a project's own `reusable-build.yml`
+  that pushes must still show its provenance, called or not. An example in `docs/README.md` gets the comments on its
+  permissions that the lint asks for.
+
 - A Renovate preset, `renovate/default.json5`: grouped updates, 7 days of release age, our own releases at once and by
   final tag, no automerge (`docs/renovate.md`).
 - `reusable-chart-release.yml`: on a `v*` tag it packages the project's chart at the tag's version, pushes it once to

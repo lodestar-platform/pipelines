@@ -376,7 +376,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `.gitleaksignore` | the base's, and only fingerprints of one commit (`commit:file:rule:line`); others are dropped and named |
 | `gitleaks:allow` comments | not honoured |
 | `.gitattributes` (`-diff`, `binary`) | not read; binary files are scanned as text |
-| `.github/zizmor.yml`, `zizmor.yml` | the base's; a change is named |
+| `.github/zizmor.yml`, `zizmor.yml` | the base's; a change is named. For a shared workflow [called by tag](README.md#the-shared-workflows-by-tag) a `ref-pin` policy of that path is added |
 | `# zizmor: ignore` comments | a new one is refused; those of the base stay and hold |
 | `.github/actionlint.yaml` | not read, and named (self-hosted labels are therefore unknown) |
 | `# shellcheck disable` in a `run:` block | allowed: a reader of the change sees it (actionlint runs shellcheck with `--norc`) |

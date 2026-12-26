@@ -3,8 +3,9 @@
 
 Usage: check_workflows.py [--root DIR] [--project] [--files LIST]
 --project checks another repository's workflows: rules a and b take `./` for what lies in it, b also
-another repository's workflow at a full commit with its version comment; rules c and d, which are
-about this repository, are off.
+another repository's workflow at a full commit with its version comment, and the shared workflows of
+ci_hardening_lint.SHARED_WORKFLOWS at a final tag vX.Y.Z; rules c and d, which are about this
+repository, are off.
 
 Rules (docs/README.md says them in plain words):
   a  a step's `uses:` is a full commit with a `# vX.Y.Z` comment, or `$/.github/actions/<name>`
@@ -29,6 +30,9 @@ import sys
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infra" / "security"))
+from ci_hardening_lint import ACCEPTED_BY_TAG, shared_tag_call  # noqa: E402
 
 OWN_REPOSITORY = "lodestar-platform/pipelines"
 PINNED_USES = re.compile(r"[\w.-]+/[\w.-]+(/[\w.-]+)*@[0-9a-f]{40}")
@@ -233,8 +237,9 @@ class File:
         if uses is not None:
             target = text_of(uses)
             if self.project and "/.github/workflows/" in target and not target.startswith("./"):
-                if not self.pinned(uses):
-                    self.add(uses, "b", f"job `{name}`: pin `{target}` to a commit, `# vX.Y.Z`")
+                if not (shared_tag_call(target) or self.pinned(uses)):
+                    message = f"job `{name}`: pin `{target}` to a commit, `# vX.Y.Z`"
+                    self.add(uses, "b", f"{message}; by tag, only {ACCEPTED_BY_TAG}")
             elif not LOCAL_WORKFLOW.fullmatch(target):
                 self.add(uses, "b", f"job `{name}` may only call `./.github/workflows/<file>`")
             elif not (self.root / target).is_file():

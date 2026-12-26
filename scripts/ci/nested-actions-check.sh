@@ -14,7 +14,9 @@
 # actions use must be on the allow-list too. A reference that is
 # not a full 40-digit commit fails: for an action GitHub itself refuses it (the repository setting sha_pinning_required);
 # for a reusable workflow it is this check's rule. A job-level OWNER/REPO/.github/workflows/FILE.yml@COMMIT is
-# fetched as that workflow file and read as one; inside it a job-level `uses: ./.github/workflows/inner.yml` means the
+# fetched as that workflow file and read as one. One exception to the full commit: a job-level call of a workflow that
+# lodestar-platform/pipelines offers to callers, at a final tag vX.Y.Z; it is read at that tag, and its own ./ and $/
+# calls mean the same tag; inside it a job-level `uses: ./.github/workflows/inner.yml` means the
 # same repository at the same commit, so it is read too (it counts for the limit and appears in the chain), while a
 # step-level `uses: ./path` there means the caller's checkout and is skipped. In the project's own files every
 # step-level `uses: ./PATH` is read and followed, wherever the folder is; one without an action.yml or action.yaml,
@@ -152,18 +154,29 @@ uses_values() {
   }
 }
 
-# spec_of VALUE LABEL -> sets SPEC to path@ref, or "" for ./ and docker://; anything else is an error naming LABEL.
+# The shared workflows that a job may call by a final tag. infra/security/ci_hardening_lint.py holds the list
+# (SHARED_WORKFLOWS); a test compares this copy with it.
+NUMBER='(0|[1-9][0-9]*)'
+SHARED_REPOSITORY='lodestar-platform/pipelines'
+SHARED_WORKFLOWS='reusable-ci|reusable-build-sign-attest|reusable-chart-release|reusable-override-report'
+FINAL_TAG="v${NUMBER}\.${NUMBER}\.${NUMBER}"
+SHARED_RE="^${SHARED_REPOSITORY}/\.github/workflows/(${SHARED_WORKFLOWS})\.yml@${FINAL_TAG}\$"
+
+# spec_of VALUE LABEL [LEVEL] -> sets SPEC to path@ref, or "" for ./ and docker://; anything else is an error naming LABEL.
 # A ref that is not a full commit (40 hex digits) is an error too, but the check goes on (fail=1): the repository
-# setting sha_pinning_required makes GitHub refuse such a reference at run time.
+# setting sha_pinning_required makes GitHub refuse such a reference at run time. LEVEL job: a shared workflow at a
+# final tag is fine; LEVEL same: the reference stands for a ./ or $/ of such a workflow. Both set TAGGED=1.
 spec_of() {
-  SPEC=""
+  SPEC="" TAGGED=0
   if [[ "$1" =~ ${LOCAL_RE} ]]; then return 0; fi
   if [[ "$1" =~ ${ACTION_RE} ]]; then
     local apath="${BASH_REMATCH[1]}" aref="${BASH_REMATCH[3]}"
     SPEC="${apath}@${aref}"
-    if [[ ! "${aref}" =~ ^[0-9a-f]{40}$ ]]; then
+    if [[ "${3:-}" == same || ("${3:-}" == job && "${SPEC}" =~ ${SHARED_RE}) ]]; then
+      TAGGED=1
+    elif [[ ! "${aref}" =~ ^[0-9a-f]{40}$ ]]; then
       if [[ "${apath}" =~ ^[^/]+/[^/]+/\.github/workflows/[^/]+\.ya?ml$ ]]; then
-        say "error: $2: uses: ${SPEC} is not pinned to a full commit (40 hex digits); this repository requires it for a reusable workflow too (GitHub's own rule covers actions only)."
+        say "error: $2: uses: ${SPEC} is not pinned to a full commit (40 hex digits); this repository requires it for a reusable workflow too (GitHub's own rule covers actions only). By tag, only a job may call ${SHARED_REPOSITORY}'s (${SHARED_WORKFLOWS}).yml at vX.Y.Z."
       else
         say "error: $2: uses: ${SPEC} is not pinned to a full commit (40 hex digits); the repository setting sha_pinning_required makes GitHub refuse it at run time."
       fi
@@ -245,7 +258,7 @@ if [[ -d .github/actions ]]; then
 fi
 LC_ALL=C sort -u "${TMP}/files" >"${TMP}/sorted"
 
-declare -A PIN=() SEEN=() READ=() LISTED=()
+declare -A PIN=() SEEN=() READ=() LISTED=() DERIVED=()
 FILES=()
 while read -r kind file; do
   FILES+=("${kind} ${file}")
@@ -292,15 +305,23 @@ for ((f = 0; f < ${#FILES[@]}; f++)); do
   kind="${FILES[f]%% *}" file="${FILES[f]#* }"
   yaml_ok "${file}" "${file}" || exit 1
   values="$(uses_values "${file}" "${kind}" "${file}")" || exit 1
-  steps="${values}"
-  if [[ "${kind}" == workflow ]]; then steps="$(uses_values "${file}" steps "${file}")" || exit 1; fi
+  steps="${values}" jobs=""
+  if [[ "${kind}" == workflow ]]; then
+    steps="$(uses_values "${file}" steps "${file}")" || exit 1
+    jobs="$(uses_values "${file}" jobs "${file}")" || exit 1
+  fi
   while IFS= read -r value; do
     [[ "${value}" =~ ^\"\./[^\"\\]*\"$ ]] || continue
     add_local "${value}" "${file}" || exit 1
   done <<<"${steps}"
+  # The values are the jobs' calls first, then the steps'.
+  left=0
+  [[ -z "${jobs}" ]] || { left="${jobs//[!$'\n']/}" && left=$((${#left} + 1)); }
   while IFS= read -r value; do
     [[ -n "${value}" ]] || continue
-    spec_of "${value}" "${file}" || exit 1
+    level=step
+    if ((left > 0)); then level=job left=$((left - 1)); fi
+    spec_of "${value}" "${file}" "${level}" || exit 1
     [[ -n "${SPEC}" ]] || continue
     # Our own actions must be on the allow-list too: the list is built from lines, which miss a flow map or a quoted key.
     if ! allowed "${SPEC%@*}" && [[ -z "${SEEN["own ${file} ${SPEC%@*}"]:-}" ]]; then
@@ -309,7 +330,7 @@ for ((f = 0; f < ${#FILES[@]}; f++)); do
       say "       Fix: add it to the allow-list (ALLOWED_ACTIONS_FILE) and to the repository's Actions settings."
       fail=1
     fi
-    if [[ "${SPEC}" =~ @[0-9a-f]{40}$ ]]; then PIN[${SPEC}]=1; fi
+    if ((TAGGED)) || [[ "${SPEC}" =~ @[0-9a-f]{40}$ ]]; then PIN[${SPEC}]=1; fi
   done <<<"${values}"
 done
 PINNED=()
@@ -344,6 +365,10 @@ for ((i = 0; i < ${#QUEUE[@]}; i++)); do
   cur_path="${current%@*}"
   remote_yml "${current}" || exit 1
   values="$(uses_values "${TMP}/action.yml" "${KIND}" "${chain}")" || exit 1
+  # What ./ and $/ stand for, when the file that holds them is ours at a final tag.
+  DERIVED=()
+  own_tag=0
+  [[ ! "${current}" =~ ^${SHARED_REPOSITORY}/[^@]+@${FINAL_TAG}$ ]] || own_tag=1
   # In a reusable workflow of another repository a job-level ./.github/workflows/F.yml is that repository at the same
   # commit: judged and read like any other call.
   if [[ "${KIND}" == workflow ]]; then
@@ -351,7 +376,9 @@ for ((i = 0; i < ${#QUEUE[@]}; i++)); do
     IFS=/ read -r owner repo _ <<<"${cur_path}"
     while IFS= read -r value; do
       [[ "${value}" =~ ^\"\./\.github/workflows/([^\"\\/]+\.ya?ml)\"$ ]] || continue
-      values+=$'\n'"\"${owner}/${repo}/.github/workflows/${BASH_REMATCH[1]}@${current##*@}\""
+      derived="\"${owner}/${repo}/.github/workflows/${BASH_REMATCH[1]}@${current##*@}\""
+      values+=$'\n'"${derived}"
+      DERIVED[${derived}]=1
     done <<<"${jobs}"
   fi
   while IFS= read -r value; do
@@ -360,8 +387,11 @@ for ((i = 0; i < ${#QUEUE[@]}; i++)); do
     if [[ "${value}" =~ ^\"\$/([^\"\\]+)\"$ ]]; then
       IFS=/ read -r owner repo _ <<<"${cur_path}"
       value="\"${owner}/${repo}/${BASH_REMATCH[1]}@${current##*@}\""
+      DERIVED[${value}]=1
     fi
-    spec_of "${value}" "${chain}" || exit 1
+    level=step
+    if ((own_tag)) && [[ -n "${DERIVED[${value}]:-}" ]]; then level=same; fi
+    spec_of "${value}" "${chain}" "${level}" || exit 1
     nested="${SPEC}"
     [[ -n "${nested}" ]] || continue
     nest_path="${nested%@*}"
