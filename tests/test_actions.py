@@ -123,3 +123,40 @@ def test_the_uv_cache_is_keyed_on_the_lock_and_python_and_pruned_before_it_is_sa
     (save,) = [s for s in steps if "cache/save@" in s.get("uses", "")]
     (prune,) = [s for s in steps if "cache prune --ci" in s.get("run", "")]
     assert steps.index(prune) < steps.index(save) and prune["if"] == save["if"]
+
+
+def own_action_steps(body):
+    for step in body.get("steps") or []:
+        if "/.github/actions/" in str(step.get("uses")):
+            yield step, str(step["uses"]).split("@")[0].split("/")[-1]
+
+
+def test_every_output_and_input_of_our_actions_is_declared():
+    # GitHub reads an output that the action does not declare as empty, and says nothing.
+    root = Path(__file__).resolve().parents[1] / ".github"
+    actions = {
+        p.parent.name: yaml.safe_load(p.read_text()) for p in root.glob("actions/*/action.yml")
+    }
+    bodies = [(f"action {name}", action["runs"], action) for name, action in actions.items()]
+    for path in root.glob("workflows/*.yml"):
+        jobs = yaml.safe_load(path.read_text())["jobs"]
+        bodies += [(f"{path.name}: {job}", body, body) for job, body in jobs.items()]
+    uses, wrong = 0, []
+    for where, body, whole in bodies:
+        names = {}
+        for step, name in own_action_steps(body):
+            names[step.get("id")] = name
+            inputs = actions[name].get("inputs") or {}
+            given = set(step.get("with") or {})
+            wrong += [f"{where}: {name} takes no {key}" for key in given - set(inputs)]
+            needed = {k for k, v in inputs.items() if v.get("required") and "default" not in v}
+            wrong += [f"{where}: {name} needs {key}" for key in needed - given]
+        for step, output in re.findall(
+            r"steps\.([\w-]+)\.outputs\.([\w-]+)", yaml.safe_dump(whole)
+        ):
+            if step in names:
+                uses += 1
+                if output not in (actions[names[step]].get("outputs") or {}):
+                    wrong.append(f"{where}: {names[step]} has no output {output}")
+    assert uses > 100
+    assert not wrong, "\n".join(wrong)
