@@ -1,0 +1,4 @@
+# chart-testing settings for a chart without .github/ct.yaml. The maintainers check looks up accounts over the network,
+# and the version-increment check needs a target branch.
+validate-maintainers: false
+check-version-increment: false

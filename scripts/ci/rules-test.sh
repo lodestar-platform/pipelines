@@ -62,8 +62,8 @@ extract() {
   local flavour="$1" kinds="$2" dir="${WORK}/$1"
   shift 2
   mkdir -p "${dir}"
-  # ci/identity.yaml: the host and the runbook link values.yaml does not hold.
-  helm template "${RULES_TEST_RELEASE:-svc}" "${CHART}" -n "${RULES_TEST_NAMESPACE:-app}" -f "${CHART}/ci/identity.yaml" \
+  # ci/identity.yaml, when there: the host and the runbook link values.yaml does not hold.
+  helm template "${RULES_TEST_RELEASE:-svc}" "${CHART}" -n "${RULES_TEST_NAMESPACE:-app}" ${identity[@]+"${identity[@]}"} \
     ${rules_set[@]+"${rules_set[@]}"} "$@" >"${dir}/render.yaml" ||
     die "rules-test: ${flavour}: the render failed"
   yq ea "[select(${kinds}) | .spec.groups[]] | {\"groups\": .}" "${dir}/render.yaml" >"${dir}/rules.yaml"
@@ -77,6 +77,8 @@ extract() {
   count=$((count + ${#tests[@]} + ${#own[@]}))
 }
 
+identity=()
+[[ ! -e "${CHART}/ci/identity.yaml" ]] || identity=(-f "${CHART}/ci/identity.yaml")
 rules_set=() gmp_set=()
 value="${CHART_RULES_SET-monitoring.prometheusRule=true,monitoring.alerts.certificateExpiry.enabled=true}"
 [[ -z "${value}" ]] || rules_set=(--set "${value}")

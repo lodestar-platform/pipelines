@@ -1,9 +1,10 @@
 name: Check the chart
 description: >-
-  The chart gate: ct lint, every values file, the CRD schemas against their pins, promtool, kubeconform strict and
-  offline and, last, the project's own chart tests (make ci-chart-tests; a missing target fails). Nothing of this
-  repository runs after the project's code. The tools, their pins and
-  the scripts are those of this action's commit; the workspace is the project's checkout.
+  The chart gate: ct lint, every values file, kubeconform strict and offline and, as the `chart` block of project.yaml
+  declares them (scripts/chart_settings.py), the CRD schemas against their pins, promtool and, last, the project's own
+  chart tests (make ci-chart-tests; a missing target fails). Nothing of this repository runs after the project's code.
+  The tools, their pins and the scripts are those of this action's commit; the workspace is the project's checkout with
+  its whole history.
 inputs:
   chart-directory:
     description: The chart's folder.
@@ -31,6 +32,18 @@ runs:
           python3 -I -m venv "$RUNNER_TEMP/$tool"
           "$RUNNER_TEMP/$tool/bin/python" -I -m pip install --quiet --require-hashes --no-deps -r "$OWN/tools/requirements/$tool.txt"
         done
+    # Refuses a file of a part that is not declared, and a declared part without its file.
+    - name: What the chart declares
+      id: settings
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART_DIRECTORY: ${{ inputs.chart-directory }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: '"$RUNNER_TEMP/pyyaml/bin/python" "$OWN/scripts/chart_settings.py"'
     - name: Resolve the release name
       id: release
       shell: bash
@@ -51,7 +64,14 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
         CHART: ${{ inputs.chart-directory }}
-      run: PATH="$OWN/.tools/bin:$RUNNER_TEMP/yamllint/bin:$RUNNER_TEMP/yamale/bin:$PATH" ct lint --config .github/ct.yaml --charts "$CHART" --validate-chart-schema=true --validate-yaml=true --exclude-deprecated=false
+        CT: ${{ steps.settings.outputs.ct }}
+      run: |
+        if [[ "$CT" == project ]]; then
+          set -- --config .github/ct.yaml
+        else
+          set -- --config "$OWN/policy/ct/ct.yaml" --lint-conf "$OWN/policy/ct/lintconf.yaml" --chart-yaml-schema "$OWN/policy/ct/chart_schema.yaml"
+        fi
+        PATH="$OWN/.tools/bin:$RUNNER_TEMP/yamllint/bin:$RUNNER_TEMP/yamale/bin:$PATH" ct lint "$@" --charts "$CHART" --validate-chart-schema=true --validate-yaml=true --exclude-deprecated=false
     - name: Lint and render every values file
       shell: bash
       env:
@@ -60,6 +80,7 @@ runs:
         SERVICE_NAME: ${{ steps.release.outputs.name }}
       run: DEPLOY_RELEASE="$SERVICE_NAME" bash "$OWN/scripts/ci/chart-values.sh"
     - name: The vendored CRD schemas match their pinned sources
+      if: steps.settings.outputs.crds == 'true'
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
@@ -68,6 +89,7 @@ runs:
         python3 -I "$OWN/scripts/ci/kube_schemas.py" crds fetch
         "$RUNNER_TEMP/pyyaml/bin/python" -I "$OWN/scripts/ci/kube_schemas.py" crds check
     - name: promtool checks the rules of both flavours and runs their unit tests (offline)
+      if: steps.settings.outputs.rules == 'true'
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
@@ -79,11 +101,19 @@ runs:
         OWN: ${{ github.action_path }}/../../..
         CHART: ${{ inputs.chart-directory }}
         SERVICE_NAME: ${{ steps.release.outputs.name }}
+        RENDER_FLOOR: ${{ steps.settings.outputs.floor }}
+        BOOTSTRAP_SCRIPT: ${{ steps.settings.outputs.bootstrap }}
+        BOOTSTRAP_GMP_ENV: ${{ steps.settings.outputs.gmp }}
+        CHART_RULES: ${{ steps.settings.outputs.rules }}
+        CHART_TEMPLATE_RENDERS: ${{ steps.settings.outputs.gateway }}
+        SECRETSTORE_DIR: ${{ steps.settings.outputs.secretstores }}
+        CLOUDFLARED_DIR: ${{ steps.settings.outputs.cloudflared }}
       run: |
         set -o pipefail
         DEPLOY_RELEASE="$SERVICE_NAME" bash "$OWN/scripts/ci/kubeconform.sh" | tee "$RUNNER_TEMP/kubeconform.txt"
         echo "- $(tail -n 1 "$RUNNER_TEMP/kubeconform.txt")" >>"$GITHUB_STEP_SUMMARY"
     - name: The project's chart tests (unit tests, golden renders, its own guards)
+      if: steps.settings.outputs.ci-tests == 'true'
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..

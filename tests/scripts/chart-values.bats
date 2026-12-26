@@ -48,11 +48,12 @@ echo "kind: ConfigMap"'
   stub_called "helm template other "
 }
 
-@test "a chart without a values file fails" {
-  rm "${P}/charts/app/values.dev.yaml" "${P}/charts/app/values.prod.yaml" "${P}/charts/app/ci/edge-values.yaml"
+@test "a chart without a values file or an identity renders its default values" {
+  rm "${P}/charts/app/values.dev.yaml" "${P}/charts/app/values.prod.yaml" "${P}"/charts/app/ci/*.yaml
   run bash "${SCRIPT}"
-  [ "${status}" -eq 1 ]
-  [[ "${output}" == *"no values"* ]]
+  [ "${status}" -eq 0 ]
+  stub_called "helm lint ${P}/charts/app"
+  stub_called "helm template myservice ${P}/charts/app"
 }
 
 @test "no chart folder, an argument or no project folder is refused" {

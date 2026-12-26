@@ -36,6 +36,13 @@ BACKEND_MARKS = ("src", "pyproject.toml", "uv.lock", "alembic.ini")
 BACKEND_PATHS = (*BACKEND_MARKS, "alembic", "tests")
 # The docs checks read these too.
 DOCS_PATHS = ("lychee.toml", "Makefile", ":(glob)**/*.md")
+# The usual files at the top: alone they do not say that a project has documentation.
+USUAL_MARKDOWN = tuple(
+    f"{name}.md"
+    for name in (
+        "README CHANGELOG LICENSE CONTRIBUTING SECURITY CODE_OF_CONDUCT AGENTS CLAUDE NAMING"
+    ).split()
+)
 # What `unchanged` needs git to leave alone beside a part's folder.
 ALSO_UNCHANGED = {
     "chart": (

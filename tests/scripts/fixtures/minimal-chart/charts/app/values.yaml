@@ -1,0 +1,4 @@
+# The release signs images by digest: set it to install.
+image:
+  repository: ghcr.io/lodestar-platform/release-trial/backend
+  digest: ""

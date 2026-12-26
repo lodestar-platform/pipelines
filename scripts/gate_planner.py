@@ -39,7 +39,8 @@ NOT_APPLICABLE = tuple(
     + ["paths-unchanged"]
 )
 PROJECT_KEYS = set(
-    "profile name frontends dockerfiles docs_site manifest_folders kind_suites live_suites".split()
+    "profile name frontends dockerfiles docs_site manifest_folders kind_suites live_suites "
+    "chart".split()
 )
 MAX_DAYS = 90
 

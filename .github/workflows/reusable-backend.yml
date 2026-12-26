@@ -113,8 +113,19 @@ jobs:
         run: make ruff-lint
       - name: Mypy
         run: make mypy-check
+      # The reference is wiki/environment-variables.md. Where it is, on the base too, or where the
+      # Makefile has the target, the target must be there and pass.
       - name: Environment-variable doc is current
-        run: make env-docs-check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          doc=wiki/environment-variables.md
+          if [[ -e $doc ]] || { [[ -n $BASE_SHA ]] && [[ -n "$(git ls-tree --name-only "$BASE_SHA" -- "$doc")" ]]; } ||
+            grep -qsE '^env-docs-check[[:space:]]*:' Makefile ./*.mk; then
+            make env-docs-check
+          else
+            echo "no $doc and no env-docs-check target: nothing to check"
+          fi
       - id: result
         name: Note a failure
         if: always() && job.status != 'success'

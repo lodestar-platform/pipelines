@@ -386,7 +386,14 @@ def part_states(
     paths["live"], there["live"] = paths["images"], there["images"]
     paths["shell"] = sorted({n for found in files for n in found if n.endswith((".sh", ".bats"))})
     there["shell"] = [any(n.endswith((".sh", ".bats")) for n in found) for found in files]
-    markdown = [any(name.endswith(".md") for name in found) for found in files]
+    markdown = [
+        any(
+            name.startswith("docs/")
+            or (name.endswith(".md") and name not in project_parts.USUAL_MARKDOWN)
+            for name in found
+        )
+        for found in files
+    ]
     there["docs"] = [a or b for a, b in zip(there["site"], markdown, strict=True)]
     paths["docs"] = paths["site"]
     # A pull request may remove a part only while the project keeps another with code.
@@ -397,6 +404,9 @@ def part_states(
 
     def listed_suites(part: str, data: object = project) -> bool:
         """Anything but no list or an empty one: a wrong list must not switch the gate off."""
+        if part == "chart":
+            # A declared chart without its folder must run, and be red.
+            return isinstance(data, dict) and "chart" in data
         found = data.get(f"{part}_suites", []) if isinstance(data, dict) else []
         return part in ("kind", "live") and found != []
 

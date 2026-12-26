@@ -1,0 +1,6 @@
+apiVersion: v2
+name: release-trial
+description: A throwaway chart for the trial of the shared release. Not to be used.
+type: application
+version: 0.0.0
+appVersion: "0.0.0"

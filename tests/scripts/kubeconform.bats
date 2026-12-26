@@ -377,3 +377,28 @@ nosha() {
   run -1 bash "${SCRIPT}"
   [[ "${output}" == *"kubeVersion floor is 1.1, the pinned schemas are 1.0.0"* ]]
 }
+
+@test "parts that are off: no bootstrap, no flavour columns, no template renders" {
+  BOOTSTRAP_SCRIPT="" BOOTSTRAP_GMP_ENV="" CHART_RULES=false CHART_TEMPLATE_RENDERS=false run -0 bash "${SCRIPT}"
+  [[ "${output}" == *"ok   dev edge: "* ]]
+  [[ "${lines[-1]}" == "kubeconform: all 3 renders valid"* ]]
+}
+
+@test "without a mode the default values are validated too" {
+  rm "${P}/charts/app/ci/edge-values.yaml"
+  CHART_TEMPLATE_RENDERS=false run -0 bash "${SCRIPT}"
+  [[ "${output}" == *"ok   default values"* ]]
+  [[ "${output}" == *"ok   dev prometheus-operator"* ]]
+}
+
+@test "a mode or a bootstrap without any environment fails" {
+  rm "${P}/charts/app/values.dev.yaml"
+  run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"no charts/app/values.<env>.yaml"* ]]
+}
+
+@test "rule objects in a render without rules declared fail" {
+  stub yq 'echo PrometheusRule'
+  CHART_RULES=false run -1 bash "${SCRIPT}"
+  [[ "${output}" == *"add \`rules: true\`"* ]]
+}

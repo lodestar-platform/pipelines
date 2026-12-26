@@ -8,6 +8,12 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- `project.yaml` takes a `chart` block that declares what a chart has beside its values files. The chart gate refuses a
+  part's file that is not declared and a declared part without its file, and a pull request cannot lower its own block
+  (`docs/README.md`, "The chart gate"). A project with such files adds the block when it takes this version. A plain
+  chart needs none, and `.github/ct.yaml` and `ci/identity.yaml` are optional.
+- The usual Markdown files at the top alone no longer turn the `docs` gate on, and `env-docs-check` runs only for a
+  project with an environment reference or that target (`docs/README.md`, "Targets and files a project writes").
 - The checks of a project take the shared CI as `docs/README.md` calls it: a job's call of an offered workflow at a
   final tag `vX.Y.Z`, and a job that calls the image or chart release with exactly the documented grants
   (`docs/README.md`, "The shared workflows by tag"). Beside such a call, every own job that could publish
