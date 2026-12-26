@@ -144,6 +144,13 @@ setup() {
   [[ "${output}" == *"==> k8s-openapi "* && "${output}" != *"==> mise "* && "${output}" != *python* ]]
 }
 
+@test "tools kyverno-chart installs only the chart" {
+  unset PINS
+  run bash "${script}" --dry-run kyverno-chart
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"==> kyverno-chart "* && "${output}" != *"==> mise "* && "${output}" != *python* ]]
+}
+
 @test "no uv call reads the configuration of the folder or the UV_ and PIP_ of the caller" {
   unset PINS
   root="$(cd "${BATS_TEST_DIRNAME}/.." && pwd -P)"

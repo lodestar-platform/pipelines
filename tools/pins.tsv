@@ -20,3 +20,5 @@ yamale	6.1.0	any	uv:yamale	-
 yamllint	1.38.0	any	uv:yamllint	-
 # The audit of the advisory scanners (scripts/pip_audit.py).
 pip-audit	2.10.1	any	uv:pip-audit	-
+# The Helm chart of the Kyverno release matching the CLI in mise.toml (policy/tests/kind-proof.sh); move the two together.
+kyverno-chart	3.10.0	any	https://kyverno.github.io/kyverno/kyverno-3.10.0.tgz	55961392dc0821eb367323f0e9585c061dd4407ef7ada921bd56ea1642c2a301

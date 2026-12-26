@@ -20,6 +20,7 @@ gates ([gates.md](gates.md): profiles, overrides, the planner and the final chec
 | `policy/` | the gates, the three profiles and the schema of the override file |
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
 | `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/part_settings.py`, `scripts/config_guard.py`, `scripts/unbuilt_dockerfiles.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
+| `policy/generate/admission_policy.py`, `policy/tests/` | the Kyverno policies that admit a project's images ([admission.md](admission.md)) |
 | `scripts/evidence.py`, `policy/predicates/` | the documents that are signed for an image ([evidence.md](evidence.md)) |
 | `scripts/chart_release.py`, `scripts/ci/chart-release.sh` | the chart release's plan, checks and package ([Release the chart](#release-the-chart)) |
 | `scripts/image_release.py`, `scripts/ci/release-image.sh`, `scripts/ci/gate-run.sh` | the image workflow's plan, checks, documents and registry steps ([Release the images](#release-the-images)) |
