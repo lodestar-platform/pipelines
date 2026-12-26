@@ -192,6 +192,34 @@ def test_the_values_of_the_iac_render_are_the_base_s(repo):
     assert "c/ci/scan-iac.yaml" in done.summary and "d/ci/scan-iac.yaml" in done.summary
 
 
+@pytest.mark.parametrize("scan", ["iac", "k8s"])
+def test_the_identity_of_a_chart_is_the_base_s_unless_the_change_adds_the_chart(repo, scan):
+    charts = ("old", "none")
+    base = repo.commit(
+        {f"{c}/Chart.yaml": f"name: {c}\n" for c in charts}
+        | {"old/ci/identity.yaml": "a: 1\n", CONFIG: "exceptions: {}\n"}
+    )
+    repo.commit(
+        {
+            "old/ci/identity.yaml": "a: off\n",
+            "none/ci/identity.yaml": "a: off\n",
+            "new/Chart.yaml": "name: new\n",
+            "new/ci/identity.yaml": "a: 2\n",
+            "new/ci/scan-iac.yaml": "a: off\n",
+            "loose/ci/identity.yaml": "a: 3\n",
+        }
+    )
+    done = guard(repo, repo.pull_request(base), scan, work(repo))
+    assert done.returncode == 0, done.said
+    assert (repo.path / "old/ci/identity.yaml").read_text() == "a: 1\n"
+    assert (repo.path / "new/ci/identity.yaml").read_text() == "a: 2\n"
+    # No chart is there, or the chart is an old one: nothing of the change is used.
+    for gone in ("none/ci/identity.yaml", "loose/ci/identity.yaml", "new/ci/scan-iac.yaml"):
+        assert not (repo.path / gone).exists(), gone
+        assert f"`{gone}` differs" in done.summary
+    assert "`new/ci/identity.yaml` belongs to a new chart" in done.summary
+
+
 def test_a_removed_chart_is_named(repo):
     base = repo.commit({"c/Chart.yaml": "name: c\n"})
     repo.commit({"c/Chart.yaml": None})

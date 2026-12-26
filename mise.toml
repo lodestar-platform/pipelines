@@ -7,7 +7,7 @@ lockfile = true
 locked = true
 # A version is locked only if it was released at least 7 days ago (the project's pin rule), also when a lock is rewritten.
 minimum_release_age = "7d"
-lockfile_platforms = ["linux-x64", "macos-arm64"]
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
 # Release data comes from the forge and the vendor, not from a mirror, and no usage report is sent.
 use_versions_host = false
 use_versions_host_track = false
@@ -48,7 +48,7 @@ _.path = [".tools/bin"]
 node = "26.13.1"
 "aqua:helm/chart-testing" = "3.15.0"
 # helm-unittest ships one binary per platform, named in its plugin.yaml; mise would shorten the name to untt.
-"github:helm-unittest/helm-unittest" = { version = "1.3.0", platforms = { linux-x64 = { rename_exe = "untt-linux-amd64" }, macos-arm64 = { rename_exe = "untt-macos-arm64" } } }
+"github:helm-unittest/helm-unittest" = { version = "1.3.0", platforms = { linux-x64 = { rename_exe = "untt-linux-amd64" }, linux-arm64 = { rename_exe = "untt-linux-arm64" }, macos-arm64 = { rename_exe = "untt-macos-arm64" } } }
 "aqua:kyverno/kyverno" = "1.20.0"
 # The cluster of the kind gate; its node images are in tools/kind-nodes.tsv.
 "aqua:kubernetes-sigs/kind" = "0.33.0"

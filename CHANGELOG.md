@@ -8,6 +8,11 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- `policy/caller-actions.txt` lists every workflow and action behind the shared workflows, for a project's
+  `.github/allowed-actions.txt` (`docs/README.md`, "The allow-list of `nested-actions-check.sh`").
+- The pinned tools are locked for 64-bit ARM Linux too, so an image can be built on its native runner.
+- Checkov and Kubescape render a chart with its `ci/identity.yaml`, then its `ci/scan-iac.yaml`. On a pull request both
+  are the base's; a chart that the change adds brings its own `ci/identity.yaml` (`docs/gates.md`).
 - `project.yaml` takes a `chart` block that declares what a chart has beside its values files: `resource_floor`,
   `bootstrap_script`, `rules` (a list of flavours), `render_modes`, `optional_objects`, `gmp_environment`,
   `crd_sources`, `secretstore_dir`, `cloudflared_dir`, `ci_tests`. The chart gate refuses a part's file that is not

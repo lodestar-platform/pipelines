@@ -885,6 +885,21 @@ _spy() {
   grep -qF '{{ required' "${root}/charts/app/templates/cm.yaml" # the project is not written to
 }
 
+@test "a chart is rendered with its ci/identity.yaml, and its ci/scan-iac.yaml wins over that" {
+  _spy
+  root="$(_chart)"
+  printf 'host: from-identity\n' >"${root}/charts/app/ci/identity.yaml"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  grep -qxF '  name: from-scan-values' "${KUBESCAPE_SEEN}/charts/app/templates/cm.yaml"
+  rm "${root}/charts/app/ci/scan-iac.yaml"
+  export KUBESCAPE_SEEN="${BATS_TEST_TMPDIR}/seen-2"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"charts/app is rendered with its ci/identity.yaml, which sets: host"* ]]
+  grep -qxF '  name: from-identity' "${KUBESCAPE_SEEN}/charts/app/templates/cm.yaml"
+}
+
 @test "the shared CI's list of parts is left out of a chart project's scan, but not one that could be a manifest" {
   root="$(_chart)"
   mkdir -p "${root}/.github"

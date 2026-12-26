@@ -1169,7 +1169,7 @@ def test_a_refresh_runs_the_projects_mise_lock_only_when_the_lock_lags(tmp_path:
     tools_sh.chmod(0o755)
     _mise_files(tmp_path, _lagging(), MISE_LOCK.read_text())
     assert pr.main([]) == 0
-    assert log.read_text() == "mise lock --platform linux-x64,macos-arm64\n"
+    assert log.read_text() == "mise lock --platform linux-x64,linux-arm64,macos-arm64\n"
     assert pr.main([]) == 0
     assert log.read_text().count("\n") == 1
 
@@ -1347,7 +1347,7 @@ def _jq_url(lock: str) -> str:
 def test_a_platform_list_cannot_hide_the_linux_url(platforms: str) -> None:
     config, lock = _real_mise()
     url = _jq_url(lock)
-    config = config.replace('["linux-x64", "macos-arm64"]', platforms)
+    config = config.replace('["linux-x64", "linux-arm64", "macos-arm64"]', platforms)
     found = pr.mise_problems(config, lock.replace(url, url.replace("jqlang/jq", "evil/jq")))
     assert any("evil/jq" in line for line in found), found
     assert any("linux-x64 is not in lockfile_platforms" in line for line in found), found

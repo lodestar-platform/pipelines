@@ -516,6 +516,8 @@ a pull request to `main` and use `--all` for another base, or run the workflow o
 One pattern a line, as in the repository's Actions settings. An action is allowed only by its own line
 `OWNER/REPO[/PATH]@*`; other forms allow nothing. A link under `.github/workflows` or `.github/actions` is refused.
 In another repository's file `$/PATH` is that repository at the same commit, and needs its line too.
+A project that calls the shared workflows copies the lines of [`policy/caller-actions.txt`](../policy/caller-actions.txt),
+at the version it calls: a test keeps that file equal to what the workflows reach.
 A shared workflow called [by tag](#the-shared-workflows-by-tag) is read at that tag, and its own `./` and `$/` calls
 mean the same tag. A step's `uses: ./PATH` is followed wherever the folder is; it needs an `action.yml` or `action.yaml`, behind no link and
 inside the project.
@@ -615,7 +617,7 @@ PROJECT_ROOT=../service bash infra/security/run.sh sbom-generate.sh -q
 | `verify-image-digest.sh` | an image reference has the digest captured at build | none |
 | `scan-osv.sh` | known vulnerabilities and malicious packages in the lockfiles | osv-scanner, jq |
 | `scan-iac.sh` | misconfigurations in Terraform, CloudFormation, Kubernetes files and rendered Helm charts | checkov, helm, jq, python3 |
-| `scan-k8s.sh` | manifests and charts (rendered as `scan-iac.sh` renders them, with `ci/scan-iac.yaml`) against the NSA-CISA and MITRE frameworks, without a network | kubescape and its framework files, helm (with a chart), jq, python3, yq |
+| `scan-k8s.sh` | manifests and charts (rendered as `scan-iac.sh` renders them, with `ci/identity.yaml` and `ci/scan-iac.yaml`) against the NSA-CISA and MITRE frameworks, without a network | kubescape and its framework files, helm (with a chart), jq, python3, yq |
 | `scan-malware-heuristic.sh` | direct dependencies whose name imitates a known package | guarddog, git, jq, python3, yq |
 | `scan-dast.sh` | the OWASP ZAP baseline against a running app | Docker, curl, jq |
 

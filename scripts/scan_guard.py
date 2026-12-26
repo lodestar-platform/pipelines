@@ -9,8 +9,9 @@ Usage: scan_guard.py KIND [ARG...], in the project's checkout with its whole his
   hardening LIST    infra/security/ci_hardening_lint.py over LIST, without osv-coverage
   pins              which rows to check, and whether there are Python locks
   config OUT        the scanners' configuration into OUT/config.yaml
-  iac OUT           the same, the values of the IaC render (ci/scan-iac.yaml), and on a pull
-                    request the base's tree in OUT/base, for a second scan
+  iac OUT           the same, the values of the IaC render (ci/identity.yaml and
+                    ci/scan-iac.yaml), and on a pull request the base's tree in OUT/base, for a
+                    second scan
   k8s OUT           the configuration, and on a pull request the base's render values and
                     .kubescapeignore
   skips HEAD BASE   refuse a check that Checkov skipped in HEAD's records and not in BASE's
@@ -56,6 +57,7 @@ ACTIONLINT = (".github/actionlint.yaml", ".github/actionlint.yml")
 ZIZMOR_SKIP = r"zizmor:[[:space:]]*ignore"
 CHECKOV_SKIP = r"(checkov|bridgecrew|cortex):skip|(checkov\.io|bridgecrew\.(cloud|io))/skip"
 VALUES = "ci/scan-iac.yaml"
+IDENTITY = "ci/identity.yaml"
 # What scan-iac.sh gives Checkov to read, chart helpers included.
 IAC_FILES = [f":(glob,icase)**/*.{end}" for end in "tf tofu yaml yml json template tpl".split()]
 CALLED = re.compile(r"\./\.github/workflows/[^/]+\.ya?ml")
@@ -391,7 +393,24 @@ def iac(args: list[str]) -> None:
     for name in sorted(old):
         if name.rpartition("/")[2] == "Chart.yaml" and name not in head:
             removed(name)
-    wanted = {n for n in set(head) | set(old) if n == VALUES or n.endswith(f"/{VALUES}")}
+    render_values(base, head, old)
+
+
+def render_values(base: str, head: dict[str, str], old: dict[str, str]) -> None:
+    """A chart is rendered for a scan with the base's values: they can switch a template off.
+
+    A chart that the change adds may need its placeholders to render at all: its own identity file
+    is taken, and named."""
+    wanted = set()
+    for name in set(head) | set(old):
+        for values in (VALUES, IDENTITY):
+            if name != values and not name.endswith(f"/{values}"):
+                continue
+            chart = f"{name.removesuffix(values)}Chart.yaml"
+            if values == IDENTITY and chart in head and chart not in old:
+                summary(f"`{shown(name)}` belongs to a new chart: the render takes it")
+            else:
+                wanted.add(name)
     of_base(base, wanted, "the render takes the old one")
 
 
@@ -417,8 +436,7 @@ def k8s(args: list[str]) -> None:
     for name in sorted(old):
         if name.rpartition("/")[2] == "Chart.yaml" and name not in head:
             removed(name)
-    wanted = {n for n in set(head) | set(old) if n == VALUES or n.endswith(f"/{VALUES}")}
-    of_base(base, wanted, "the render takes the old one")
+    render_values(base, head, old)
     ignore = {".kubescapeignore"} & (set(head) | set(old))
     of_base(base, ignore, "Kubescape takes the old one")
 

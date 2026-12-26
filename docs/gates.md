@@ -363,7 +363,7 @@ OSV-Scanner, Checkov and Kubescape go to code scanning ([below](#findings-in-cod
 | `iac-scan` | Checkov (`scan-iac.sh`) over the files and rendered charts, the bootstrap chart among them; on a pull request over the base too | report `GREEN` and exit 0, and no skipped check that the base does not have |
 | `sast` | CodeQL, `security-extended`, without a build, for Python and for JavaScript and TypeScript | every language of the project was scanned to the end, and in `production` nothing new is high or critical ([below](#codeql)) |
 | `scorecard` | OpenSSF Scorecard, on the default branch only | a readable result, and in `production` the limits ([below](#scorecard)) |
-| `advisory-scanners` | pip-audit (from every tracked `uv.lock`), OSV-Scanner, GuardDog, Kubescape (`scan-k8s.sh`) over the manifests and the charts as they render with their `ci/scan-iac.yaml` | each read everything and found nothing; exit 1, 2, 3 and 127 all fail the job, but Kubescape is off, and green, only with neither a chart nor a manifest ([below](#findings-in-code-scanning)) |
+| `advisory-scanners` | pip-audit (from every tracked `uv.lock`), OSV-Scanner, GuardDog, Kubescape (`scan-k8s.sh`) over the manifests and the charts as they render with their `ci/identity.yaml` and `ci/scan-iac.yaml` | each read everything and found nothing; exit 1, 2, 3 and 127 all fail the job, but Kubescape is off, and green, only with neither a chart nor a manifest ([below](#findings-in-code-scanning)) |
 
 No variable switches a scan off: `CODE_SECURITY` of today's workflows is not read. The dependency graph is free on
 public repositories; a private one needs the paid feature, or the floor gate fails.
@@ -384,7 +384,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `# shellcheck disable` in a `run:` block | allowed: a reader of the change sees it (actionlint runs shellcheck with `--norc`) |
 | `.checkov.yaml`, `.checkov.yml` at the top | refused |
 | `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused; a plain new comment is refused before the scan |
-| `<chart>/ci/scan-iac.yaml` (the render's values) | the base's |
+| `<chart>/ci/identity.yaml`, then `<chart>/ci/scan-iac.yaml` (the render's values) | the base's. A chart that the change adds brings its own `ci/identity.yaml`, which is named. In a chart that is there already, add that file in one pull request and the value it is needed for in the next |
 | `.kubescapeignore` | the base's; a change is named. `.github/changes.yml` needs no entry: in a project with a chart it is left out while it holds no `apiVersion` |
 | `infra/security/config.yaml` (exceptions of Checkov and OSV) | the base's, printed |
 | `infra/security/grant.yaml`, `.github/dependency-review-exceptions.txt` | the base's, printed |
