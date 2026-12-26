@@ -133,6 +133,12 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   it, in CI and weekly. A url must be exactly the vendor's address for its version, and every entry and platform of
   `mise.lock` is checked.
 
+### Changed
+
+- The SBOM statements are made by `actions/attest`; `actions/attest-sbom` is deprecated and only called it. The
+  statements stay the same. `check-ci-hardening.sh` takes both as an SBOM statement, `actions/attest` only with an
+  `sbom-path`, and `policy/caller-actions.txt` no longer lists the old one.
+
 ### Fixed
 
 - The image workflow reads the digest of a new index where `docker buildx imagetools create` writes it, and its SBOM

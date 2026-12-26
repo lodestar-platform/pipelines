@@ -620,11 +620,17 @@ def _attest_pushes(step: LDict, action: str) -> bool:
     )
 
 
+def _attests_sbom(step: LDict) -> bool:
+    """`actions/attest` with an `sbom-path`, or `actions/attest-sbom`, its deprecated wrapper."""
+    if _attest_pushes(step, "attest-sbom"):
+        return True
+    return _attest_pushes(step, "attest") and bool(str(step["with"].get("sbom-path") or "").strip())
+
+
 def _sbom_attested(doc: Doc) -> bool:
     """Some job of the file attests the SBOM with push-to-registry and the exact guard."""
     return any(
-        _step_index(list(j.get("steps", [])), lambda s: _attest_pushes(s, "attest-sbom"))
-        is not None
+        _step_index(list(j.get("steps", [])), _attests_sbom) is not None
         for _, j in doc.jobs()
     )
 
@@ -654,7 +660,8 @@ def _signing_gaps(doc: Doc, job_id: str, job: LDict) -> list[Finding]:
     ]
     if not _sbom_attested(doc):
         gaps.append(
-            f"actions/attest-sbom with push-to-registry: true and the guard `if: {ATTEST_GUARD}`"
+            "actions/attest with sbom-path (or the deprecated actions/attest-sbom), "
+            f"push-to-registry: true and the guard `if: {ATTEST_GUARD}`"
         )
     perms = job.get("permissions")
     gaps += [
@@ -895,6 +902,8 @@ RELEASE_ACTIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "actions/upload-artifact": _FREE,
     # docker/login-action 8aa5831fb8d48d8f76594c7ddde61ae58019f550
     "docker/login-action": _FREE,
+    # actions/attest 59d89421af93a897026c735860bf21b6eb4f7b26
+    "actions/attest": _FREE,
     # actions/attest-sbom c604332985a26aa8cf1bdc465b92731239ec6b9e
     "actions/attest-sbom": _FREE,
     # actions/attest-build-provenance 4d101475d8b20a2381f78447822ac1eab6504dd8
