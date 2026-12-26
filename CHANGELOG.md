@@ -134,6 +134,7 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 - The image workflow reads the digest of a new index where `docker buildx imagetools create` writes it, and its SBOM
   step works on a runner. The licence check names every package it refuses.
+- The release's DAST scans the backend image. It got an empty name, so it failed at once and scanned nothing.
 - The merged SBOM of an image for two platforms has a serial number, without which GitHub's attestation refuses it.
 - The hardening lint takes no shell comment for a proof of signing or verifying, and the nested-actions check fetches a
   shared workflow's tag as a tag, so a branch of the same name is not taken.

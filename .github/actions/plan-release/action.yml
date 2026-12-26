@@ -15,6 +15,9 @@ inputs:
     description: Every repository lies below it.
     required: true
 outputs:
+  backend:
+    description: See scripts/image_release.py.
+    value: ${{ steps.plan.outputs.backend }}
   backend-slot:
     description: See scripts/image_release.py.
     value: ${{ steps.plan.outputs.backend-slot }}
