@@ -6,6 +6,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-26
+
 ### Fixed
 
 - **`CI OK` could not pass on a pull request with the profile `standard` or `production`.** `ai-review` is advisory
