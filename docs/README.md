@@ -825,13 +825,16 @@ exceptions:
 
 - `kind` and `name` are required, and compared exactly, case included. `namespace` is optional: **without it the entry
   counts in every namespace**, and for a resource that has none.
-- There are no wildcards. An empty list, another key or a character that is not of a Kubernetes name is refused (exit 2).
+- A name is as Kubernetes allows it: a DNS subdomain, for a Role or ClusterRole any name without `/`, `%` and control
+  characters (`system:metrics` is one). A namespace is a DNS label. There are no wildcards: `*` in the name of a Role is
+  only that character. An empty list or another key is refused (exit 2).
 - `namespace` is the one of the scanned render, which can differ from the cluster's: a chart is rendered with its default
-  values and its `ci/identity.yaml`. The log names each finding's resource with `KUBESCAPE_VERBOSE=1`, and
-  `kubescape.json` of the scan has them in `resourceID`.
+  values and its `ci/identity.yaml`. A render with an empty release gives namespaces such as `-dev`, which no entry can
+  name: leave `namespace` out then. `kubescape.json` of the scan has each finding's resource in `resourceID`.
 - **For a finding about rights, name the Role or ClusterRole.** Kubescape reports it for a subject, with the binding and
-  the role beside it, and an entry that names any one of the three counts. So an entry that names a RoleBinding also
-  covers whatever role that binding grants, today or after a change.
+  the role beside it. The entry counts for that role, whoever is bound to it. `RoleBinding`, `ClusterRoleBinding`,
+  `ServiceAccount`, `User` and `Group` are refused, in any letter case: such an entry would also cover a role bound
+  later.
 - The same holds for any finding that lists several objects: naming one of them excepts it.
 - A named resource that excepts no finding is warned about in the log. The scan does not fail for it.
 

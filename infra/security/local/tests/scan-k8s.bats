@@ -646,14 +646,26 @@ EOF
   cat >"${BATS_TEST_TMPDIR}/c.yaml" <<'YAML'
 exceptions:
   kubescape:
-    - {id: C-0015, reason: r, resources: [{kind: Role, name: a.b-c, namespace: ns}, {kind: Role, name: "system:x"}]}
+    - {id: C-0015, reason: r, resources: [{kind: Role, name: a.b-c, namespace: ns}, {kind: Role, name: "system:x"}, {kind: ClusterRole, name: "a*+?()|[]{}^$\\b"}]}
     - {id: C-0270, reason: r}
-    - {id: C-0037, reason: r, resources: []}
 YAML
   CONFIG_FILE="${BATS_TEST_TMPDIR}/c.yaml" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
   [ "${status}" -eq 0 ]
   [ "$(jq -c '[.[] | [.posturePolicies[].controlID, .resources[].attributes]]' "${BATS_TEST_TMPDIR}/exceptions")" = \
-    '[["C-0015",{"kind":"^Role$","name":"^a\\.b-c$","namespace":"^ns$"}],["C-0015",{"kind":"^Role$","name":"^system:x$"}],["C-0270",{"kind":".*"}]]' ]
+    '[["C-0015",{"kind":"^Role$","name":"^a\\.b-c$","namespace":"^ns$"}],["C-0015",{"kind":"^Role$","name":"^system:x$"}],["C-0015",{"kind":"^ClusterRole$","name":"^a\\*\\+\\?\\(\\)\\|\\[\\]\\{\\}\\^\\$\\\\b$"}],["C-0270",{"kind":".*"}]]' ]
+}
+
+@test "without run.sh a binding or a pattern in resources stops the scan too, exit 2" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  local bad
+  for bad in '{kind: rolebinding, name: a}' '{kind: User, name: a}' '{kind: Deployment, name: ".*"}' '{kind: Role, name: ""}'; do
+    echo "exceptions: {kubescape: [{id: C-0015, reason: r, resources: [${bad}]}]}" >"${BATS_TEST_TMPDIR}/c.yaml"
+    CONFIG_FILE="${BATS_TEST_TMPDIR}/c.yaml" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+    [ "${status}" -eq 2 ] || { echo "${bad}: ${status}"; return 1; }
+    [[ "${output}" == *"exceptions.kubescape: "* ]]
+  done
+  [ ! -s "${KUBESCAPE_ARGV}" ]
 }
 
 @test "a resource of an exception that excepted no finding is warned about, and the scan does not fail for it" {

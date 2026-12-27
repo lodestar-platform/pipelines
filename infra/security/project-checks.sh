@@ -66,6 +66,16 @@ check_names() {
     "$1" >/dev/null 2>&1 || bad "image.env_file and image.digest_file must each be one line that names a file"
 }
 
+# check_kubescape_resources JSON: the named resources of Kubescape's exceptions, by the rules that scan-k8s.sh also
+# holds to (local/kubescape-resources.jq).
+check_kubescape_resources() {
+  local why
+  why="$(jq -r -L "${sec}/local" 'include "kubescape-resources"; .exceptions.kubescape // []
+    | if names_a_binding then binding_refused elif resources_are_exact then empty else resources_refused end' "$1")" ||
+    bad "exceptions.kubescape: its resources cannot be checked"
+  [[ -z "${why}" ]] || bad "${why}"
+}
+
 # check_exceptions SCRIPT JSON: what the project takes out of a scan: ids and literal paths, each with a reason. A
 # Kubescape entry may name the resources it counts for. The log names those of this scan.
 check_exceptions() {
@@ -82,17 +92,7 @@ check_exceptions() {
     "${json}" >/dev/null 2>&1 ||
     bad "exceptions: osv, checkov and kubescape hold {id, reason} entries, checkov_paths {path, reason} ones: exact ids," \
       "plain paths from the project's root, a reason of one line"
-  # Kubescape reads kind, name and namespace as regular expressions, and an empty one as any: only characters of a
-  # Kubernetes name pass, and scan-k8s.sh escapes and anchors them.
-  jq -e 'def word($re): type == "string" and test("\\A(?:" + $re + ")\\z");
-    .exceptions.kubescape // [] | all(.[] | select(has("resources")) | .resources;
-      type == "array" and length > 0 and all(.[]; type == "object" and (keys - ["kind", "name", "namespace"]) == []
-        and (.kind | word("[A-Z][A-Za-z0-9]*"))
-        and (.name | word("[A-Za-z0-9]([A-Za-z0-9._:-]*[A-Za-z0-9])?"))
-        and ((has("namespace") | not) or (.namespace | word("[a-z0-9-]+")))))' \
-    "${json}" >/dev/null 2>&1 ||
-    bad "exceptions.kubescape: resources is a list, not empty, of {kind, name} and if wanted namespace, each an exact" \
-      "name with no pattern characters; leave resources out to except the control for every resource"
+  check_kubescape_resources "${json}"
   while IFS= read -r path; do
     there "${path}" || bad "exceptions.checkov_paths: no such file or folder: $(q "${path}")"
   done < <(jq -r '.exceptions.checkov_paths // [] | .[].path' "${json}")
@@ -107,10 +107,11 @@ check_exceptions() {
       say "exceptions.${key}: $(q "${path}"), reason: $(q "${reason}")"
     done < <(jq -r --arg k "${key}" '.exceptions[$k] // [] | .[] | (.id // .path) + "\t" + .reason' "${json}")
     [[ "${key}" == kubescape ]] || continue
-    while IFS= read -r path; do
-      say "exceptions.${key}: ${path}"
+    local id kind where name
+    while IFS=$'\t' read -r id kind where name; do
+      say "exceptions.${key}: ${id} only for kind ${kind}, ${where}, name $(q "${name}")"
     done < <(jq -r '.exceptions.kubescape // [] | .[] | .id as $id | .resources // [] | .[]
-      | "\($id) only for kind \(.kind), name \(.name), " + (if .namespace then "namespace \(.namespace)" else "every namespace" end)' "${json}")
+      | [$id, .kind, (if .namespace then "namespace \(.namespace)" else "every namespace" end), .name] | join("\t")' "${json}")
   done
 }
 

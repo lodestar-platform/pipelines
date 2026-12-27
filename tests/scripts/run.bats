@@ -550,23 +550,36 @@ YAML
   project_config <<'YAML'
 exceptions:
   kubescape:
-    - {id: C-0015, reason: r, resources: [{kind: Role, name: bootstrap-deployer, namespace: my-app}, {kind: Role, name: "system:a.b"}, {kind: Role, name: a, namespace: "-dev"}]}
+    - {id: C-0015, reason: r, resources: [{kind: Role, name: bootstrap-deployer, namespace: my-app}, {kind: Role, name: "system:a.b"}, {kind: ClusterRole, name: "a*b (c)|d"}, {kind: Deployment, name: web.v1}]}
 YAML
   run_sh scan-k8s.sh
   [ "${status}" -eq 0 ]
-  [[ "${stderr}" == *"exceptions.kubescape: C-0015 only for kind Role, name bootstrap-deployer, namespace my-app"* ]]
-  [[ "${stderr}" == *"exceptions.kubescape: C-0015 only for kind Role, name system:a.b, every namespace"* ]]
+  [[ "${stderr}" == *"exceptions.kubescape: C-0015 only for kind Role, namespace my-app, name bootstrap-deployer"* ]]
+  [[ "${stderr}" == *"exceptions.kubescape: C-0015 only for kind Role, every namespace, name system:a.b"* ]]
+  [[ "${stderr}" == *'only for kind ClusterRole, every namespace, name a\*b\ \(c\)\|d'* ]]
+}
+
+@test "a resource of an exception that is a binding or a subject is refused, in any letter case" {
+  local kind
+  for kind in RoleBinding ClusterRoleBinding ServiceAccount User Group rolebinding CLUSTERROLEBINDING serviceAccount user gRoUp; do
+    project_config <<<"exceptions: {kubescape: [{id: C-0015, reason: r, resources: [{kind: Role, name: a}, {kind: ${kind}, name: a}]}]}"
+    refused_for "name the Role or ClusterRole" scan-k8s.sh || { echo "${kind}"; return 1; }
+    [[ "${stderr}" == *"would also cover a role bound later"* ]]
+  done
 }
 
 @test "a resource of an exception that could mean more than one object is refused" {
   local bad
-  for bad in '[]' 'null' 'x' '[x]' '[{}]' '[{kind: Role}]' '[{name: a}]' '[{kind: Role, name: ""}]' '[{kind: Role, name: ".*"}]' \
-    '[{kind: Role, name: "a*"}]' '[{kind: Role, name: "a|b"}]' '[{kind: Role, name: "^a"}]' '[{kind: Role, name: "a$"}]' '[{kind: Role, name: "a(b)"}]' \
-    '[{kind: Role, name: "a\nb"}]' '[{kind: Role, name: 1}]' '[{kind: ".*", name: a}]' '[{kind: "Role|ClusterRole", name: a}]' '[{kind: [Role], name: a}]' \
-    '[{kind: Role, name: a, namespace: ""}]' '[{kind: Role, name: a, namespace: null}]' '[{kind: Role, name: a, namespace: "a.*"}]' \
-    '[{kind: Role, name: a, labels: x}]' '[{kind: Role, name: a, Namespace: b}]' '[{kind: Role, name: a}, {kind: Role}]'; do
+  for bad in '[]' 'null' 'x' '[x]' '[{}]' '[{kind: Role}]' '[{name: a}]' '[{kind: Role, name: ""}]' '[{kind: Role, name: .}]' \
+    '[{kind: Role, name: ..}]' '[{kind: Role, name: a/b}]' '[{kind: Role, name: "a%b"}]' '[{kind: Role, name: "a\nb"}]' \
+    '[{kind: Role, name: 1}]' '[{kind: Deployment, name: ".*"}]' '[{kind: Deployment, name: "a|b"}]' '[{kind: Deployment, name: A}]' \
+    '[{kind: Deployment, name: "a:b"}]' '[{kind: Deployment, name: -a}]' '[{kind: Deployment, name: a..b}]' '[{kind: ".*", name: a}]' \
+    '[{kind: "Role|ClusterRole", name: a}]' '[{kind: [Role], name: a}]' '[{kind: Role, name: a, namespace: ""}]' \
+    '[{kind: Role, name: a, namespace: null}]' '[{kind: Role, name: a, namespace: "a.*"}]' '[{kind: Role, name: a, namespace: -dev}]' \
+    '[{kind: Role, name: a, namespace: a.b}]' '[{kind: Role, name: a, labels: x}]' '[{kind: Role, name: a, Namespace: b}]' \
+    '[{kind: Role, name: a}, {kind: Role}]'; do
     project_config <<<"exceptions: {kubescape: [{id: C-0015, reason: r, resources: ${bad}}]}"
-    refused_for "exceptions.kubescape" scan-k8s.sh || { echo "${bad}"; return 1; }
+    refused_for "exceptions.kubescape: resources is a list" scan-k8s.sh || { echo "${bad}"; return 1; }
   done
   # only Kubescape's entries take resources
   project_config <<<'exceptions: {osv: [{id: GHSA-1, reason: r, resources: [{kind: Role, name: a}]}]}'

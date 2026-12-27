@@ -113,6 +113,11 @@ need_scanner jq
 need_scanner yq
 need_scanner python3
 need_scanner kubescape
+# run.sh checks the named resources; the same rules hold for a call without it.
+refused="$(cfg '.exceptions.kubescape // [] | @json' | jq -r -L "$(dirname "${BASH_SOURCE[0]}")" 'include "kubescape-resources";
+  if names_a_binding then binding_refused elif resources_are_exact then empty else resources_refused end')" ||
+  die "exceptions.kubescape cannot be checked"
+[[ -z "${refused}" ]] || die "${refused}"
 # An entry without resources counts for every kind. With resources there is one policy for each, so that the report
 # tells which of them excepted nothing. Kubescape reads each attribute as a regular expression: escaped and anchored.
 cfg '.exceptions.kubescape // [] | @json' | jq -s '
