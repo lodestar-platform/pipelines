@@ -2,6 +2,7 @@
 
 For each profile: its policy in the kind variant (kind_variant.py), one image per case in the test
 registry, signed and attested with a throwaway key, and a server-side dry run of a Pod for it.
+Then, for a project of each profile, the policies of the environments, in a namespace for each.
 """
 
 from __future__ import annotations
@@ -43,6 +44,8 @@ FOREIGN_IMAGE = "docker.io/library/busybox:1.37"
 NO_SIGNATURE = "no signature"
 VOLUME = "is mounted as a volume"
 SPELLING = "use the lowercase image name"
+# The environments that the proof names, each with the namespace proof-<environment>.
+PLACES = ("dev", "qa", "production")
 
 
 def cases(profile: str) -> list[tuple[str, str, dict, str | None]]:
@@ -110,6 +113,22 @@ def own_signer_cases() -> list[tuple[str, str, dict, str | None]]:
             "the licences statement does not say passed",
         ),
     ]
+
+
+def environment_cases() -> list[tuple[str, str, str, str | None]]:
+    """(the project's profile, where, the image, the refusal or None). `default` is a namespace
+    that no option names: the project's own level holds there."""
+    floors = admission_policy.load_environments()
+    found = []
+    for profile in admission_policy.gate_planner.PROFILES:
+        for place in (*PLACES, "default"):
+            asked = profile
+            if place != "default":
+                asked = admission_policy.level(profile, place, floors)
+            refusal = None if asked == profile else admission_policy.hint(place, asked)
+            found.append((profile, place, "good", refusal))
+            found.append((profile, place, "unsigned", NO_SIGNATURE))
+    return found
 
 
 def own_signer_pods(registry: str) -> list[tuple[str, list[str], str | None]]:
@@ -286,11 +305,13 @@ class Proof:
         (self.work / "predicate.json").write_text(json.dumps(predicate))
         self.run("cosign", "attest", *common, "--type", url, "--predicate", "predicate.json", ref)
 
-    def create(self, spec: dict, name: str = "proof", dry_run: bool = True):
+    def create(
+        self, spec: dict, name: str = "proof", dry_run: bool = True, namespace: str = "default"
+    ):
         pod = {
             "apiVersion": "v1",
             "kind": "Pod",
-            "metadata": {"name": name, "namespace": "default"},
+            "metadata": {"name": name, "namespace": namespace},
             "spec": spec,
         }
         flags = ["--dry-run=server"] if dry_run else []
@@ -310,8 +331,8 @@ class Proof:
         path = f"/api/v1/namespaces/default/pods/{name}/ephemeralcontainers?dryRun=All"
         return self.run("kubectl", "replace", "--raw", path, "-f", "ephemeral.json", check=False)
 
-    def ready(self, document: dict, probe: str) -> str:
-        """Apply a policy and wait until it refuses `probe`; its name."""
+    def ready(self, document: dict, probe: str, namespace: str = "default") -> str:
+        """Apply a policy and wait until it refuses `probe` in `namespace`; its name."""
         name = document["metadata"]["name"]
         resource = f"{document['kind'].lower()}.policies.kyverno.io/{name}"
         end = time.monotonic() + 120
@@ -326,7 +347,8 @@ class Proof:
             "--for=jsonpath={.status.conditionStatus.ready}=true",
         )  # fmt: skip
         # Ready is the webhook's configuration: wait until the API server calls it.
-        while self.create({"containers": [container("app", probe)]}).returncode == 0:
+        spec = {"containers": [container("app", probe)]}
+        while self.create(spec, namespace=namespace).returncode == 0:
             if time.monotonic() > end:
                 raise RuntimeError(f"{name} never refused anything")
             time.sleep(1)
@@ -335,19 +357,23 @@ class Proof:
     def apply(self, path: str, profile: str, keys: dict[str, str]) -> tuple[str, str]:
         """The two policies for the images below `path`, ready and refusing; their names."""
         files = admission_policy.render(profile, f"Proof/{path}", path == OWN)
-        document = kind_variant.variant(
-            yaml.safe_load(files["verify-images.yaml"]),
-            f"ghcr.io/proof/{path}/",
-            f"{self.name}/{path}/",
-            keys,
-        )
-        verify = self.ready(document, f"{self.name}/{path}/probe@sha256:{'0' * 64}")
+        verify = self.verify_ready(files["verify-images.yaml"], path, keys)
         name = yaml.safe_load(files["deny-image-aliases.yaml"])["metadata"]["name"]
         host, _, port = self.name.partition(":")
         alias = self.ready(
             kind_variant.alias(name, self.name, path), f"{host}:0{port}/{path}/probe"
         )
         return verify, alias
+
+    def verify_ready(
+        self, text: str, path: str, keys: dict[str, str], namespace: str = "default"
+    ) -> str:
+        """An image policy in the kind variant, ready and refusing in `namespace`; its name."""
+        document = kind_variant.variant(
+            yaml.safe_load(text), f"ghcr.io/proof/{path}/", f"{self.name}/{path}/", keys
+        )
+        probe = f"{self.name}/{path}/probe@sha256:{'0' * 64}"
+        return self.ready(document, probe, namespace)
 
 
 def judge(done, image: str, policy: str, refusal: str | None) -> str | None:
@@ -405,6 +431,39 @@ def prove_pods(proof: Proof, tally: Tally, verify: str, alias: str, digest: str)
     tally.report("standard", "unsigned-ephemeral-container", done, NO_SIGNATURE, wrong)
 
 
+def prove_environments(proof: Proof, tally: Tally, keys: dict[str, str]) -> None:
+    for place in PLACES:
+        proof.run("kubectl", "create", "namespace", f"proof-{place}")
+    for profile in admission_policy.gate_planner.PROFILES:
+        path = f"env-{profile}"
+        digests = {
+            case: proof.image(path, profile, case, "backend", how)
+            for case, how in (("good", {}), ("unsigned", {"key": None}))
+        }
+        # The environments' policies first: only they can refuse their probes until the
+        # cluster-wide ones are there.
+        named = {}
+        for place in PLACES:
+            namespace = f"proof-{place}"
+            files = admission_policy.render(profile, f"Proof/{path}", False, place, [namespace])
+            if text := files.get(f"verify-images-{place}.yaml"):
+                named[place] = proof.verify_ready(text, path, keys, namespace)
+        verify, _ = proof.apply(path, profile, keys)
+        for of, place, case, refusal in environment_cases():
+            if of != profile:
+                continue
+            namespace = place if place == "default" else f"proof-{place}"
+            ref = f"{proof.name}/{path}/backend:{case}"
+            done = proof.create({"containers": [container("app", ref)]}, namespace=namespace)
+            policy = verify
+            if refusal == NO_SIGNATURE:
+                policy = "verify-images-"  # in a named namespace either image policy may answer
+            elif refusal:
+                policy = named[place]
+            wrong = judge(done, f"{ref}@{digests[case]}", policy, refusal)
+            tally.report(path, f"{case} in {place}", done, refusal, wrong)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     for flag in ("--registry", "--name"):
@@ -434,6 +493,7 @@ def main() -> int:
         if path == "standard":
             good = next(digest for case, *_, digest in rows if case == "good")
             prove_pods(proof, tally, verify, alias, good)
+    prove_environments(proof, tally, keys)
     verdict = "FAILED" if tally.bad else "PASSED"
     print(f"kind-proof: {verdict}, {tally.total - tally.bad} of {tally.total} cases as expected")
     return 1 if tally.bad else 0

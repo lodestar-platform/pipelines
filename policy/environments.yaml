@@ -1,0 +1,7 @@
+# The lowest admission level of each environment (docs/admission.md). The level of a project there is
+# the stricter of this and the project's profile. Read by policy/generate/admission_policy.py.
+environments:
+  preview: lite
+  dev: lite
+  qa: standard
+  production: production

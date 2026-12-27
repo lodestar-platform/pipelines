@@ -6,6 +6,13 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- **Admission asks for more proof in qa and production.** `admission_policy.py` takes `--environment` and
+  `--namespace`, and writes a third policy when the environment's level (`policy/environments.yaml`) is stricter than
+  the project's profile (`docs/admission.md`, "Environments"). A cluster enforces this only once the policies are
+  applied there.
+
 ### Fixed
 
 - **The pins check did not compare most checksums of `mise.lock` with their vendor.** Only `github:` tools were
