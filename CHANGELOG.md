@@ -6,6 +6,11 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- **The pins check did not compare most checksums of `mise.lock` with their vendor.** Only `github:` tools were
+  compared, so a wrong sha256 of another tool passed as `ok mise.lock`. Every tool and platform is compared now.
+
 ## [1.0.1] - 2026-12-26
 
 ### Fixed

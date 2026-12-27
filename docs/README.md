@@ -573,7 +573,7 @@ inside the project.
 | `PINS` (`tools/pins.tsv`) | each row's sha256 against its vendor; the source of each name is `SOURCES` in the script |
 | `SECURITY_CONFIG` (`infra/security/config.yaml`) | each scanner release still has a checksum; a `tools_pip` version equals its lock's |
 | `REQS` (`tools/requirements`) | every hash of every lock is on PyPI, and its file is 7 days old |
-| `MISE_TOML`, `MISE_LOCK` (`mise.toml`, `mise.lock`) | the lock follows the config, from the right origin; `github:` tools against the vendor's file |
+| `MISE_TOML`, `MISE_LOCK` (`mise.toml`, `mise.lock`) | the lock follows the config, from the right origin; every sha256 against its vendor (below) |
 | `CRD_SOURCES` (`charts/app/ci/crds/sources.tsv`) | the sha256 of each CRD file |
 | `PNPM_DOCKERFILE`, `PNPM_DOCKERFILE_ASTRO` (`Dockerfile.frontend`, `Dockerfile.frontend-astro`) | the image's pnpm follows mise and the release |
 
@@ -585,6 +585,11 @@ in a requirements lock once. `--check` writes nothing and runs nothing of the pr
 `mise.lock` is rewritten by the project's `scripts/tools.sh mise lock`.
 `mise.toml` may hold only the settings and options the check knows: a setting such as `url_replacements` would send
 every download to another server. A new one is first added to `CONFIG_SETTINGS` or `CONFIG_OPTIONS` in `pins_refresh.py`.
+
+Each sha256 of `mise.lock`, of every platform, is compared by its url: `github:` tools with the vendor's checksum file;
+helm, kubectl and node with the file on the vendor's site; another release asset with the digest GitHub lists. An asset
+without a digest is printed as `not compared`; an asset the release does not list, or an unknown origin, is a fault.
+A tag archive is downloaded and hashed. The release digests are api.github.com requests: set `GITHUB_TOKEN`.
 
 Not every download has a vendor checksum: Kubescape's framework files, the spec and the CRD files have no vendor checksum and are hashed
 on download; `squawk` publishes none, so its lock holds the digest GitHub computes; `uv` verifies Python itself.

@@ -1215,6 +1215,144 @@ def test_a_vendor_checksum_that_differs_or_cannot_be_read_fails(
     assert "ERROR mise.lock: 404" in out or "DRIFT mise.lock: github:oasdiff" in out
 
 
+# --- every locked checksum against its vendor ---
+
+JQ_DL = "https://github.com/jqlang/jq/releases/download/jq-1.0.0/"
+JQ_API = "https://api.github.com/repos/jqlang/jq/releases/tags/jq-1.0.0"
+TAG_ARCHIVE = "https://github.com/bats-core/bats-core/archive/refs/tags/v1.0.0.tar.gz"
+
+
+def _locked(key: str, platforms: dict[str, tuple[str, str]]) -> tuple[str, str]:
+    """A config and a lock of one tool: platform -> (url, sha256)."""
+    lock = f'[[tools."{key}"]]\nversion = "1.0.0"\n' + "".join(
+        f'[tools."{key}"."platforms.{name}"]\nchecksum = "sha256:{sha}"\nurl = "{url}"\n'
+        for name, (url, sha) in platforms.items()
+    )
+    return f'[tools]\n"{key}" = "1.0.0"\n', lock
+
+
+def _release(assets: dict[str, str | None]) -> bytes:
+    listed = [{"name": n, "digest": d and f"sha256:{d}"} for n, d in assets.items()]
+    return json.dumps({"assets": listed}).encode()
+
+
+def test_a_wrong_sha256_of_a_platform_that_ci_does_not_install_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config, lock = _locked(
+        "aqua:jqlang/jq",
+        {"linux-x64": (JQ_DL + "a", "a" * 64), "macos-arm64": (JQ_DL + "b", "c" * 64)},
+    )
+    seen = _stub(monkeypatch, {JQ_API: _release({"a": "a" * 64, "b": "b" * 64})})
+    assert VENDOR_CROSS_CHECK(config, lock) == [
+        f"aqua:jqlang/jq: macos-arm64 lock has {'c' * 64}, vendor {'b' * 64}"
+    ]
+    assert seen == [JQ_API]  # two platforms of one release are one request
+
+
+@pytest.mark.parametrize(
+    ("key", "url", "sums", "answer"),
+    [
+        (
+            "aqua:helm/helm",
+            "https://get.helm.sh/helm-v1.0.0-linux-arm64.tar.gz",
+            "https://get.helm.sh/helm-v1.0.0-linux-arm64.tar.gz.sha256sum",
+            "{sha}  helm-v1.0.0-linux-arm64.tar.gz\n",
+        ),
+        (
+            "aqua:kubernetes/kubernetes/kubectl",
+            "https://dl.k8s.io/v1.0.0/bin/linux/arm64/kubectl",
+            "https://dl.k8s.io/v1.0.0/bin/linux/arm64/kubectl.sha256",
+            "{sha}",
+        ),
+        (
+            "core:node",
+            "https://nodejs.org/dist/v1.0.0/node-v1.0.0-linux-arm64.tar.gz",
+            "https://nodejs.org/dist/v1.0.0/SHASUMS256.txt",
+            "{sha}  node-v1.0.0-linux-arm64.tar.gz\n",
+        ),
+    ],
+    ids=["helm", "kubectl", "node"],
+)
+def test_a_vendor_site_checksum_is_compared(
+    monkeypatch: pytest.MonkeyPatch, key: str, url: str, sums: str, answer: str
+) -> None:
+    seen = _stub(monkeypatch, {sums: answer.format(sha="b" * 64).encode()})
+    assert VENDOR_CROSS_CHECK(*_locked(key, {"linux-arm64": (url, "b" * 64)})) == []
+    assert VENDOR_CROSS_CHECK(*_locked(key, {"linux-arm64": (url, "a" * 64)})) == [
+        f"{key}: linux-arm64 lock has {'a' * 64}, vendor {'b' * 64}"
+    ]
+    assert seen == [sums, sums]
+
+
+def test_an_asset_that_the_release_does_not_list_is_a_problem(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub(monkeypatch, {JQ_API: _release({"other": "a" * 64})})
+    config, lock = _locked("aqua:jqlang/jq", {"linux-x64": (JQ_DL + "a", "a" * 64)})
+    assert VENDOR_CROSS_CHECK(config, lock) == [
+        "aqua:jqlang/jq: linux-x64 the release does not list a"
+    ]
+
+
+def test_an_asset_without_a_digest_is_named_and_is_no_fault(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub(monkeypatch, {JQ_API: _release({"a": None})})
+    config, lock = _locked("aqua:jqlang/jq", {"linux-x64": (JQ_DL + "a", "a" * 64)})
+    assert VENDOR_CROSS_CHECK(config, lock) == []
+    assert capsys.readouterr().out == (
+        "not compared: aqua:jqlang/jq linux-x64 (the release lists no digest)\n"
+    )
+
+
+def test_an_unknown_origin_is_a_problem_and_nothing_is_fetched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _stub(monkeypatch, {})
+    url = "https://example.org/jq"
+    config, lock = _locked("aqua:jqlang/jq", {"linux-x64": (url, "a" * 64)})
+    assert VENDOR_CROSS_CHECK(config, lock) == [
+        f"aqua:jqlang/jq: linux-x64 no vendor checksum source for {url}"
+    ]
+    assert seen == []
+
+
+def test_percent_encoded_tag_and_asset_names_are_compared_decoded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = "kubernetes-sigs/kustomize"
+    url = f"https://github.com/{repo}/releases/download/kustomize%2Fv1.0.0/a%2Bb"
+    api = f"https://api.github.com/repos/{repo}/releases/tags/kustomize%2Fv1.0.0"
+    _stub(monkeypatch, {api: _release({"a+b": "a" * 64})})
+    assert VENDOR_CROSS_CHECK(*_locked(f"aqua:{repo}", {"linux-x64": (url, "a" * 64)})) == []
+    assert VENDOR_CROSS_CHECK(*_locked(f"aqua:{repo}", {"linux-x64": (url, "c" * 64)})) == [
+        f"aqua:{repo}: linux-x64 lock has {'c' * 64}, vendor {'a' * 64}"
+    ]
+
+
+def test_a_github_tool_without_a_vendor_file_is_compared_with_the_release_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = "https://github.com/sbdchd/squawk/releases/download/v1.0.0/"
+    api = "https://api.github.com/repos/sbdchd/squawk/releases/tags/v1.0.0"
+    _stub(monkeypatch, {api: _release({"a": "b" * 64})})
+    config, lock = _locked("github:sbdchd/squawk", {"linux-x64": (base + "a", "a" * 64)})
+    found = VENDOR_CROSS_CHECK(config, lock)
+    assert len(found) == 1, found
+    assert "linux-x64 lock has" in found[0]
+
+
+def test_a_tag_archive_is_hashed_on_download_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    sha = hashlib.sha256(b"archive").hexdigest()
+    seen = _stub(monkeypatch, {TAG_ARCHIVE: b"archive"})
+    both = {"linux-x64": (TAG_ARCHIVE, sha), "macos-arm64": (TAG_ARCHIVE, "a" * 64)}
+    assert VENDOR_CROSS_CHECK(*_locked("aqua:bats-core/bats-core", both)) == [
+        f"aqua:bats-core/bats-core: macos-arm64 lock has {'a' * 64}, vendor {sha}"
+    ]
+    assert seen == [TAG_ARCHIVE]
+
+
 # --- the pnpm of a project's images ---
 
 PNPM_CONFIG = '[tools]\n"aqua:pnpm/pnpm" = "1.0.0"\n'
