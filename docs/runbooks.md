@@ -88,7 +88,7 @@ signatures hold its name. The repair is always the next patch release.
 
 1. Tell the projects that use it to go back, or to wait with the move.
 2. Repair the fault here by a pull request, with a test that is red without the repair and a changelog entry.
-3. [Release](README.md#release-this-repository) the patch version, with the candidate run on a project that showed the
+3. [Release](README.md#release-this-repository) the patch version, with the trial on a project that showed the
    fault.
 4. Move the projects to it.
 
