@@ -6,6 +6,11 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- `pins-refresh.sh` waits up to about two minutes for a download server that is busy (429 or 5xx) or does not answer. Seven
+  seconds were too few: one "503" of a file server turned a project's main branch red and stopped its release.
+
 ## [1.2.0] - 2026-12-27
 
 ### Added

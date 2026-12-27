@@ -87,7 +87,9 @@ UV_COMPILE = [
 MIN_AGE = timedelta(
     days=7
 )  # a release must be this old before it is pinned (Renovate minimumReleaseAge)
-ATTEMPTS = 4  # fetch tries for a transient failure
+# Seconds between the tries of a transient failure, as in scripts/ci/kube_schemas.py.
+FETCH_WAITS = (5, 20, 45, 60)
+ATTEMPTS = len(FETCH_WAITS) + 1
 TRANSIENT = {429, 500, 502, 503, 504}
 PIN_FIELDS = 5  # name version platform url sha256
 # A released version: numbers and dots. Nothing in it can leave the place a url has for it.
@@ -336,7 +338,7 @@ def fetch(url: str) -> bytes:
             transient, error = True, exc
         if not transient or attempt == ATTEMPTS:
             fail(f"cannot fetch {url}: {error}")
-        time.sleep(2 ** (attempt - 1))
+        time.sleep(FETCH_WAITS[attempt - 1])
     fail(f"cannot fetch {url}")  # unreachable; keeps the type checker honest
 
 

@@ -662,10 +662,14 @@ def test_a_404_is_never_retried_and_retries_are_bounded(monkeypatch: pytest.Monk
         pr.fetch("https://x/y")
     assert attempts == [404]
     attempts.clear()
+    slept: list[float] = []
+    monkeypatch.setattr(pr.time, "sleep", slept.append)
     monkeypatch.setattr(pr, "open_url", always(503))
     with pytest.raises(pr.PinError):
         pr.fetch("https://x/y")
-    assert 1 < len(attempts) <= pr.ATTEMPTS
+    assert len(attempts) == pr.ATTEMPTS == len(slept) + 1
+    # A busy file server needs about two minutes, and the job has 15.
+    assert 120 <= sum(slept) <= 180
 
 
 def test_the_constraint_source_is_removed_from_the_via_lines() -> None:
