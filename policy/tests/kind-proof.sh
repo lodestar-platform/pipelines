@@ -87,5 +87,5 @@ timeout --foreground 360 helm install kyverno "${chart}" -n kyverno --create-nam
   -f "${tests}/kyverno-values.yaml" --set-file "admissionController.caCertificates.data=${work}/tls/ca.crt" \
   --wait --timeout 5m >/dev/null
 
-timeout --foreground 420 "${python}" "${tests}/kind_proof.py" \
+timeout --foreground 600 "${python}" "${tests}/kind_proof.py" \
   --registry "${address}" --name "${registry}:5000" --ca "${work}/tls/ca.crt" --work "${work}"

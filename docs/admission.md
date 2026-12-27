@@ -1,7 +1,8 @@
 # Admission: what a cluster lets in
 
 `policy/generate/admission_policy.py` writes two Kyverno policies (Kyverno 1.20, `policies.kyverno.io/v1`) for one
-project. Images outside `ghcr.io/owner/repo/` are not judged.
+project, and a third one for an [environment](#environments) that asks for more than the project's profile. Images
+outside `ghcr.io/owner/repo/` are not judged.
 
 **For public repositories only, for now.** GitHub signs the statements of a private repository with its own Sigstore
 instance, which writes nothing to the public transparency log. The policy asks for that log, so it refuses every
@@ -9,13 +10,16 @@ image of such a repository.
 
 ```text
 .tools/venv/bin/python policy/generate/admission_policy.py --profile P --repository OWNER/REPO [--accept-own-signer] [--out DIR]
+    [--environment ENV --namespace NS [--namespace NS ...]]
 ```
 
 | Option | Meaning |
 |---|---|
 | `--profile` | `lite`, `standard` or `production`: the profile the project releases with |
 | `--repository` | the project, spelled exactly as GitHub spells it (the certificate keeps the case) |
-| `--out` | write `verify-images.yaml` and `deny-image-aliases.yaml` there; without it both go to stdout |
+| `--out` | write `verify-images.yaml` and `deny-image-aliases.yaml` there; without it the policies go to stdout |
+| `--environment` | `preview`, `dev`, `qa` or `prod`: what the namespaces are ([Environments](#environments)) |
+| `--namespace` | a namespace of that environment, once for each; needs `--environment`, and it needs this |
 | `--accept-own-signer` | temporary, see below |
 
 Apply the output as it is:
@@ -105,10 +109,46 @@ DAST, so a `production` policy refuses such a `backend`.
 - A running pod: it is judged when it is created, and again at an update, not in between.
 
 The signature rules cannot be tested offline. `policy/tests/kind-proof.sh` proves them on a kind cluster of its own,
-with a throwaway key in place of the keyless identity and without the log, and both policies' refusals; `policy/tests/kyverno/` holds the offline
-test of the second policy. The keyless identity, the log and GitHub's own bundles are proven by neither.
+with a throwaway key in place of the keyless identity and without the log, both policies' refusals, and the
+environments in a namespace each; `policy/tests/kyverno/` holds the offline test of the second policy. The keyless
+identity, the log and GitHub's own bundles are proven by neither.
+
+## Environments
+
+dev asks for the project's own profile, qa for the stricter of that and `standard`, prod always for
+`production`. `policy/environments.yaml` holds the lowest level of each environment; the order is `lite`, `standard`,
+`production`.
+
+| Environment | a `lite` project | a `standard` project | a `production` project |
+|---|---|---|---|
+| `preview`, `dev` | `lite` | `standard` | `production` |
+| `qa` | `standard` | `standard` | `production` |
+| `prod` | `production` | `production` | `production` |
+
+```bash
+.tools/venv/bin/python policy/generate/admission_policy.py --profile lite --repository Owner/Repo \
+  --environment qa --namespace shop-qa --out admission
+kubectl apply -f admission/
+```
+
+The first two policies are the same as without the options: the whole cluster, at the project's profile. A namespace
+that no option names therefore keeps the project's own level. When the environment's level is stricter than the
+profile, there is also `verify-images-ENV.yaml`: the image policy at that level for the named namespaces alone, told
+apart by the label `kubernetes.io/metadata.name`, which the API server sets. Both image policies must pass there.
+
+- Run the command once for each environment of the cluster, into the same directory. Each run replaces the third
+  file of its own environment, or removes it when the level is no longer stricter. Delete that policy in the cluster
+  too: `kubectl delete imagevalidatingpolicy NAME` (`kubectl get imagevalidatingpolicies` lists the names).
+- A statement must name exactly the asked profile. So an environment that is stricter than the profile refuses every
+  image of the project, with "qa asks for the profile standard: set it in project.yaml and release again".
+- To move up: set `profile` in `project.yaml`, merge, let main build and release again, then make the policies again
+  with the new `--profile` and apply them. From then on the images of the old profile are refused everywhere, dev
+  too: deploy the new release with the new policies.
+- A cluster enforces this only once the policies are applied there.
 
 ## The project's own signer (temporary)
+
+It is for dev and qa only: with `--environment prod` it is refused.
 
 `--accept-own-signer` also admits an image with a signature and provenance by the project's own `reusable-build.yml`
 at `main` or a `v*` tag, as the template's policy does today. Such an image needs no SBOM and no statement. It is for

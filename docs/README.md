@@ -18,7 +18,7 @@ What to do when a release, a candidate or a gate goes wrong is in [runbooks.md](
 | `infra/security/` | the scanner scripts (frozen), their default policy files and `run.sh` (below) |
 | `.github/actions/` | `setup-python` and `setup-node`, the setup steps of a project (below) |
 | `renovate/default.json5` | the Renovate preset a project extends ([renovate.md](renovate.md)) |
-| `policy/` | the gates, the three profiles and the schema of the override file |
+| `policy/` | the gates, the three profiles, the lowest admission level of each environment and the schema of the override file |
 | `scripts/gate_planner.py`, `scripts/final_check.py` | the plan of a run, and the check that it was kept |
 | `scripts/plan_run.py`, `scripts/parts.py`, `scripts/gate_report.py`, `scripts/backend_settings.py`, `scripts/frontend_settings.py`, `scripts/part_settings.py`, `scripts/config_guard.py`, `scripts/unbuilt_dockerfiles.py`, `scripts/yaml-venv.sh` | the planning job, the table of parts, a called workflow's report, the workflows' settings, a Python with PyYAML |
 | `policy/generate/admission_policy.py`, `policy/tests/` | the Kyverno policies that admit a project's images ([admission.md](admission.md)) |

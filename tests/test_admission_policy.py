@@ -310,3 +310,199 @@ def test_kyverno_judges_the_alias_policy():
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert "16 tests passed and 0 tests failed" in done.stdout
+
+
+ENVIRONMENTS = ("preview", "dev", "qa", "prod")
+# (profile, environment): the level. Written out, so that a lowered environments.yaml is red.
+LEVELS = {
+    "lite": ("lite", "lite", "standard", "production"),
+    "standard": ("standard", "standard", "standard", "production"),
+    "production": ("production", "production", "production", "production"),
+}
+STRICTER = [("lite", "qa"), ("lite", "prod"), ("standard", "prod")]
+
+
+def options(environment, *namespaces):
+    found = ["--environment", environment]
+    for one in namespaces or (f"shop-{environment}",):
+        found += ["--namespace", one]
+    return found
+
+
+def generate(profile, out, *extra):
+    args = ["--profile", profile, "--repository", "Acme/Shop", "--out", str(out)]
+    done = run(*args, *extra)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+    return {path.name: path.read_text() for path in out.iterdir()}
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_the_level_is_the_stricter_of_profile_and_environment(profile):
+    floors = admission_policy.load_environments()
+    found = tuple(admission_policy.level(profile, one, floors) for one in ENVIRONMENTS)
+    assert found == LEVELS[profile]
+    ranks = [admission_policy.gate_planner.PROFILES.index(one) for one in found]
+    assert ranks == sorted(ranks)
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+def test_a_third_policy_only_when_stricter_and_the_two_others_stay(tmp_path, profile, environment):
+    plain = generate(profile, tmp_path / "plain")
+    found = generate(profile, tmp_path / "with", *options(environment))
+    third = found.pop(f"verify-images-{environment}.yaml", None)
+    assert found == plain
+    assert (third is not None) == ((profile, environment) in STRICTER)
+
+
+@pytest.mark.parametrize(("profile", "environment"), STRICTER)
+def test_the_golden_third_policy(tmp_path, profile, environment):
+    name = f"verify-images-{environment}.yaml"
+    found = generate(profile, tmp_path, *options(environment, f"shop-{environment}", "shop-2"))
+    assert found[name] == (GOLDEN / profile / name).read_text()
+
+
+@pytest.mark.parametrize(("profile", "environment"), STRICTER)
+def test_the_third_policy_is_the_level_s_policy_for_the_named_namespaces(profile, environment):
+    level = LEVELS[profile][ENVIRONMENTS.index(environment)]
+    files = admission_policy.render(profile, "Acme/Shop", False, environment, ["a", "b"])
+    found = yaml.safe_load(files[f"verify-images-{environment}.yaml"])
+    selector = found["spec"]["matchConstraints"].pop("namespaceSelector")
+    assert selector == {
+        "matchExpressions": [
+            {"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["a", "b"]}
+        ]
+    }
+    plain = yaml.safe_load(admission_policy.render(level, "Acme/Shop", False)["verify-images.yaml"])
+    name = found["metadata"].pop("name")
+    assert name.startswith(f"verify-images-{environment}-")
+    assert name != plain["metadata"].pop("name")
+    hint = f"{environment} asks for the profile {level}: set it in project.yaml and release again"
+    wanted = sorted(
+        (one["expression"], one["message"].replace(f"is not of the profile {level}", "HINT"))
+        for one in plain["spec"].pop("validations")
+    )
+    got = found["spec"].pop("validations")
+    assert sorted(
+        (one["expression"], re.sub(f"the [a-z-]+ statement HINT|{hint}", "HINT", one["message"]))
+        for one in got
+    ) == sorted((e, re.sub("the [a-z-]+ statement HINT", "HINT", m)) for e, m in wanted)
+    assert found == plain
+    # The first refusal of an image of a weaker profile names what to do: the test summary is
+    # judged before the statements that such an image does not have.
+    of_statements = [one["message"] for one in got[3:]]
+    assert of_statements[:3] == [
+        "no test-summary statement (docs/admission.md)",
+        "the test-summary statement does not say passed (docs/admission.md)",
+        f"{hint} (docs/admission.md)",
+    ]
+
+
+def test_the_third_policy_s_name_fits_and_is_the_project_s_own():
+    repositories = ("Acme/a-b", "Acme/a.b", "Acme/" + "x" * 90)
+    names = [
+        admission_policy.environment_name(one, environment)
+        for one in repositories
+        for environment in ENVIRONMENTS
+    ]
+    assert len(set(names)) == 12
+    assert all(len(name) <= 63 and not name.endswith("-") for name in names)
+
+
+def test_the_own_signer_stays_in_the_third_policy_of_qa():
+    files = admission_policy.render("lite", "Acme/Shop", True, "qa", ["shop-qa"])
+    found = yaml.safe_load(files["verify-images-qa.yaml"])["spec"]
+    assert [one["name"] for one in found["attestors"]] == ["platform", "own"]
+
+
+def test_stdout_holds_the_third_policy_too():
+    done = run("--profile", "lite", "--repository", "Acme/Shop", *options("qa"))
+    assert done.returncode == 0, done.stderr
+    kinds = [doc["kind"] for doc in yaml.safe_load_all(done.stdout)]
+    assert kinds == ["ImageValidatingPolicy", "ValidatingPolicy", "ImageValidatingPolicy"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--environment", "stage", "--namespace", "shop"),
+        ("--environment", "production", "--namespace", "shop"),
+        ("--environment", "qa"),
+        ("--namespace", "shop"),
+        ("--environment", "qa", "--environment", "prod", "--namespace", "shop"),
+        ("--environment", "qa", "--namespace", "Shop"),
+        ("--environment", "qa", "--namespace", "shop_qa"),
+        ("--environment", "qa", "--namespace", "shop\n"),
+        ("--environment", "qa", "--namespace", "shop-"),
+        ("--environment", "qa", "--namespace", ""),
+        ("--environment", "qa", "--namespace", "x" * 64),
+        ("--environment", "qa", "--namespace", "shop", "--namespace", "shop"),
+        ("--environment", "", "--namespace", "shop"),
+        ("--environment", "prod", "--namespace", "shop", "--accept-own-signer"),
+    ],
+)
+def test_bad_environment_options_are_refused_with_one_line(tmp_path, args):
+    out = str(tmp_path / "o")
+    done = run("--profile", "lite", "--repository", "Acme/Shop", "--out", out, *args)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert len(done.stderr.splitlines()) == 1
+    assert done.stderr.startswith("admission_policy: ")
+    assert not (tmp_path / "o").exists()
+
+
+def test_a_stale_third_file_of_the_same_environment_is_removed_and_nothing_else(tmp_path):
+    keep = ["verify-images-prod.yaml", "verify-images-dev.yaml", "other.yaml"]
+    for name in ["verify-images-qa.yaml", *keep]:
+        (tmp_path / name).write_text("old")
+    found = generate("standard", tmp_path, *options("qa"))
+    assert sorted(found) == sorted([*FILES, *keep])
+    assert all(found[name] == "old" for name in keep)
+
+
+def test_without_an_environment_no_file_is_removed(tmp_path):
+    (tmp_path / "verify-images-qa.yaml").write_text("old")
+    assert generate("standard", tmp_path)["verify-images-qa.yaml"] == "old"
+
+
+GOOD = "environments: {preview: lite, dev: lite, qa: standard, prod: production}\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        GOOD.replace("qa: standard", "qa: strict"),
+        GOOD.replace("qa: standard, ", ""),
+        GOOD.replace("qa: standard", "qa: standard, stage: lite"),
+        GOOD.replace("qa: standard", "qa: standard, qa: lite"),
+        GOOD.replace("qa: standard", "qa: [standard]"),
+        GOOD + "other: 1\n",
+        "environments: []\n",
+        "",
+    ],
+)
+def test_the_environments_file_is_read_strictly(tmp_path, monkeypatch, text):
+    path = tmp_path / "environments.yaml"
+    path.write_text(GOOD)
+    monkeypatch.setattr(admission_policy, "ENVIRONMENTS", path)
+    assert admission_policy.load_environments()["qa"] == "standard"
+    path.write_text(text)
+    with pytest.raises(admission_policy.gate_planner.PlanError, match="environments.yaml"):
+        admission_policy.load_environments()
+
+
+def test_the_kind_proof_tries_each_level_in_each_environment():
+    found = kind_proof.environment_cases()
+    assert len(found) == len(set(found)) == 24
+    answers = {(profile, place, case): refusal for profile, place, case, refusal in found}
+    places = ("dev", "qa", "prod", "default")
+    admitted = {
+        "lite": ["dev", "default"],
+        "standard": ["dev", "qa", "default"],
+        "production": ["dev", "qa", "prod", "default"],
+    }
+    for profile in PROFILES:
+        assert [p for p in places if answers[profile, p, "good"] is None] == admitted[profile]
+        for place in places:
+            assert answers[profile, place, "unsigned"] == kind_proof.NO_SIGNATURE
+    assert "qa asks for the profile standard" in answers["lite", "qa", "good"]
+    assert "prod asks for the profile production" in answers["standard", "prod", "good"]

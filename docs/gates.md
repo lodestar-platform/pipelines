@@ -102,6 +102,12 @@ Without the line, the profile is `standard`. The planner reads only `profile`. I
 `frontends`, `dockerfiles`, `docs_site`, `manifest_folders`, `chart`, `kind_suites` and `live_suites` and refuses any
 other key.
 
+## What an environment asks
+
+The profile also decides what a cluster admits. dev asks for the project's own profile, qa for at least `standard`,
+prod for `production`: [admission.md](admission.md#environments). A cluster enforces this only once the
+admission policies are applied there.
+
 ## Write an override
 
 `.github/gate-overrides.yaml` is a list:
