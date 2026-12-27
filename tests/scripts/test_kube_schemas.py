@@ -470,7 +470,7 @@ def test_a_redirect_to_plain_http_is_refused(
                 self.wfile.write(b"crd a")
             else:
                 self.send_response(302)
-                self.send_header("Location", f"http://{self.headers['Host']}/two")
+                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/two")
                 self.end_headers()
 
         def log_message(self, *_args: object) -> None:
