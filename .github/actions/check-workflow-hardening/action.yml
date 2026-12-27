@@ -44,26 +44,14 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
       run: |
-        # A missing shellcheck would be left out without a word.
-        [[ -x "$OWN/.tools/bin/shellcheck" ]]
-        mapfile -d '' -t files <"$RUNNER_TEMP/workflows-check/workflows"
-        ((${#files[@]} > 0))
-        "$OWN/.tools/bin/actionlint" -config-file "$OWN/.github/actionlint.yaml" -shellcheck="$OWN/.tools/bin/shellcheck" \
-          -pyflakes= "${files[@]}"
+        bash "$OWN/scripts/ci/workflow-lint.sh" actionlint "$RUNNER_TEMP/workflows-check"
     - name: zizmor
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
         GH_TOKEN: ${{ github.token }}
       run: |
-        # Without a token zizmor would leave the online audits out.
-        [[ -n "$GH_TOKEN" ]] || {
-          echo "::error::zizmor: no token for the online audits"
-          exit 1
-        }
-        mapfile -d '' -t files <"$RUNNER_TEMP/workflows-check/zizmor-files"
-        ((${#files[@]} > 0))
-        "$OWN/.tools/bin/zizmor" --no-progress --color never --strict-collection --config "$RUNNER_TEMP/workflows-check/zizmor.yml" -- "${files[@]}"
+        bash "$OWN/scripts/ci/workflow-lint.sh" zizmor "$RUNNER_TEMP/workflows-check"
     # Also after a red lint: it reads only the project's files, with the yq of the first step.
     - name: The actions that pinned actions call are allowed
       if: ${{ !cancelled() && steps.tools.outcome == 'success' }}

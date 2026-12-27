@@ -1,0 +1,68 @@
+# The basic checks for a repository that is not a service (docs/README.md, "The baseline"). Any repository calls it
+# by tag, beside its own checks. No input, no secret, a read-only token; no code of the caller runs. It is no profile:
+# every part is always on, and a failed part makes the run red.
+name: Baseline
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  secret-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/scan-secrets
+
+  workflow-lint:
+    name: Workflow lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/check-workflows
+
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/review-dependencies
+        if: github.event_name == 'pull_request' && format('{0}', github.event.repository.private) == 'false'
+      - name: Say why there is no dependency review
+        if: "!(github.event_name == 'pull_request' && format('{0}', github.event.repository.private) == 'false')"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          failed=0
+          if [[ "$EVENT_NAME" != pull_request ]]; then
+            why="this is not a pull request"
+          elif [[ "$PRIVATE" == true ]]; then
+            why="the repository is not public"
+          else
+            why="the event does not say whether the repository is public"
+            failed=1
+            echo "::error::dependency review: not run, $why"
+          fi
+          echo "dependency review: not run, $why" >>"$GITHUB_STEP_SUMMARY"
+          exit "$failed"

@@ -6,6 +6,17 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- **A baseline of checks for every repository.** `reusable-baseline.yml` scans for secrets, lints the workflows (every
+  `uses:` pinned, actionlint, zizmor) and reviews the new dependencies of a public repository's pull request. It needs
+  no file of the repository ([docs/README.md](docs/README.md), "The baseline").
+
+### Changed
+
+- **A Docker action's `runs.image` from a registry needs its sha256 digest** (rule **a** of `check_workflows.py`). This
+  also holds in the `workflow-hardening` gate: a project's action with `image: docker://NAME:TAG` is red now.
+
 ## [1.1.0] - 2026-12-27
 
 ### Added

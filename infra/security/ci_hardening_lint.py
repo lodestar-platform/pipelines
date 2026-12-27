@@ -93,7 +93,12 @@ _SIGNERS = " or ".join(w.rsplit("/", 1)[-1] for w in SIGNING_WORKFLOWS)  # for t
 # nested-actions-check.sh holds a copy that a test compares.
 SHARED_REPOSITORY = "lodestar-platform/pipelines"
 SHARED_RELEASES = ("reusable-build-sign-attest.yml", "reusable-chart-release.yml")
-SHARED_WORKFLOWS = ("reusable-ci.yml", *SHARED_RELEASES, "reusable-override-report.yml")
+SHARED_WORKFLOWS = (
+    "reusable-ci.yml",
+    *SHARED_RELEASES,
+    "reusable-override-report.yml",
+    "reusable-baseline.yml",
+)
 # What docs/README.md gives a call of a release, no more and no less.
 SHARED_GRANTS = {
     "actions": "read",

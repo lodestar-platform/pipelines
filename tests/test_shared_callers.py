@@ -40,6 +40,7 @@ CALLERS = documented()
 
 def test_the_docs_print_the_callers():
     assert sorted(CALLERS) == [
+        "baseline",
         "build-sign-attest",
         "build-sign-attest+chart-release",
         "ci",

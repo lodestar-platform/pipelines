@@ -1,0 +1,49 @@
+name: Lint the workflows
+description: >-
+    Every workflow and composite action of the project, for any repository: each `uses:` pinned, actionlint and
+    zizmor. Nothing of the change under test switches one off; no script of the project runs. The checkout needs
+    the whole history.
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned tools
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only actionlint shellcheck zizmor
+        bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/pyyaml"
+    - id: files
+      name: List the files, and zizmor's configuration
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        "$RUNNER_TEMP/pyyaml/bin/python" "$OWN/scripts/scan_guard.py" any-workflows "$RUNNER_TEMP/workflows-check"
+    - name: Every use is pinned
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHECKED: ${{ steps.files.outputs.checked }}
+      run: |
+        [[ "$CHECKED" == 0 ]] ||
+          "$RUNNER_TEMP/pyyaml/bin/python" "$OWN/scripts/check_workflows.py" --root . --pins --files "$RUNNER_TEMP/workflows-check/files"
+    - name: actionlint
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        EXPECTED_FILES: ${{ steps.files.outputs.workflows }}
+      run: |
+        bash "$OWN/scripts/ci/workflow-lint.sh" actionlint "$RUNNER_TEMP/workflows-check"
+    - name: zizmor
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        GH_TOKEN: ${{ github.token }}
+        EXPECTED_FILES: ${{ steps.files.outputs.zizmor }}
+      run: |
+        bash "$OWN/scripts/ci/workflow-lint.sh" zizmor "$RUNNER_TEMP/workflows-check"

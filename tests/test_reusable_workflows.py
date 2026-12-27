@@ -1310,16 +1310,22 @@ def test_the_dependency_review_blocks_from_high_with_the_base_s_licences():
 
 def test_every_workflow_check_gets_the_files_and_the_shared_configuration():
     text = "\n".join(commands("check-workflow-hardening"))
+    script = (ROOT / "scripts/ci/workflow-lint.sh").read_text()
+    for part in (
+        '-config-file "${own}/.github/actionlint.yaml"',
+        '-shellcheck="${own}/.tools/bin/shellcheck"',
+        "--strict-collection --config",
+        'list="$2/zizmor-files"',
+    ):
+        assert part in script, part
     wanted = [
         'scan_guard.py" workflows',
         'check_workflows.py" --root . --project --files "$RUNNER_TEMP/workflows-check/files"',
         'scan_guard.py" hardening "$RUNNER_TEMP/workflows-check/files"',
-        '-config-file "$OWN/.github/actionlint.yaml"',
-        '-shellcheck="$OWN/.tools/bin/shellcheck"',
-        "--strict-collection --config",
+        'workflow-lint.sh" actionlint "$RUNNER_TEMP/workflows-check"',
+        'workflow-lint.sh" zizmor "$RUNNER_TEMP/workflows-check"',
         "nested-actions-check.sh",
     ]
-    assert 'workflows-check/zizmor-files"' in text
     places = [text.index(command) for command in wanted]
     assert places == sorted(places)
     (nested,) = [s for s in action("check-workflow-hardening") if "nested" in s.get("run", "")]
@@ -1334,6 +1340,7 @@ def test_zizmor_does_not_fall_back_to_offline_audits(tmp_path, token, code):
     bin_.mkdir(parents=True)
     (bin_ / "zizmor").write_text("#!/bin/sh\n")
     (bin_ / "zizmor").chmod(0o755)
+    (tmp_path / "own/scripts").symlink_to(ROOT / "scripts")
     (tmp_path / "workflows-check").mkdir()
     (tmp_path / "workflows-check/zizmor-files").write_text("a\0")
     env = {"OWN": str(tmp_path / "own"), "RUNNER_TEMP": str(tmp_path), "GH_TOKEN": token}
@@ -2121,7 +2128,9 @@ def test_a_refused_upload_is_red_and_one_line_names_the_artifact(tmp_path):
 
 
 def test_zizmor_runs_with_its_online_audits():
-    (run,) = [r for r in commands("check-workflow-hardening") if 'bin/zizmor"' in r]
+    for name in ("check-workflow-hardening", "check-workflows"):
+        assert step_of(name, "zizmor").count('workflow-lint.sh" zizmor') == 1
+    run = (ROOT / "scripts/ci/workflow-lint.sh").read_text()
     assert "--offline" not in run and "--no-online-audits" not in run
 
 

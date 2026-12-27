@@ -29,7 +29,7 @@ What to do when a release, a candidate or a gate goes wrong is in [runbooks.md](
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
 | `scripts/scan_guard.py`, `scripts/secret_scan.py`, `scripts/pip_audit.py`, `scripts/sast.py`, `scripts/scorecard.py` | what the security scans read of a project, two of the scans, and the verdicts on CodeQL and Scorecard ([gates.md](gates.md#the-security-scans)) |
 | `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
-| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `scan-k8s`, `upload-findings`, `plan-codeql`, `clear-codeql-settings`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides`, `check-release`, `plan-release`, `build-release-image`, `create-image-index`, `make-image-sbom`, `scan-release-image`, `check-release-image`, `check-image-licences`, `scan-release-dast`, `summarize-tests`, `write-evidence`, `sign-release-image`, `verify-release-image`, `publish-latest`, `list-release-images`, `pick-output` | their steps, so that scripts and pins come from the called commit |
+| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `check-workflows`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `scan-k8s`, `upload-findings`, `plan-codeql`, `clear-codeql-settings`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides`, `check-release`, `plan-release`, `build-release-image`, `create-image-index`, `make-image-sbom`, `scan-release-image`, `check-release-image`, `check-image-licences`, `scan-release-dast`, `summarize-tests`, `write-evidence`, `sign-release-image`, `verify-release-image`, `publish-latest`, `list-release-images`, `pick-output` | their steps, so that scripts and pins come from the called commit |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
 
@@ -410,6 +410,61 @@ jobs:
     uses: lodestar-platform/pipelines/.github/workflows/reusable-override-report.yml@vX.Y.Z
 ```
 
+## The baseline
+
+`reusable-baseline.yml` holds the basic checks for a repository that is not a service. It needs no file of the
+repository: no `project.yaml`, no `.github/allowed-actions.txt`, no `infra/security/`. It takes no input and no secret,
+and only reads. Call it beside your own checks, and let your `CI OK` need it:
+
+```yaml
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  baseline:
+    permissions:
+      contents: read
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-baseline.yml@vX.Y.Z
+
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [baseline]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do [[ "$result" == success ]] || exit 1; done
+```
+
+Add your own jobs to `needs`. Call it on `pull_request`, `push`, `schedule` or `workflow_dispatch`; another event is
+red. A repository with an Actions allow-list also needs the lines of `policy/caller-actions.txt` for this workflow
+(`actions/checkout`, `actions/dependency-review-action`, and our workflow and actions).
+
+It checks:
+
+1. **Secrets.** gitleaks over a pull request's commits, else the whole history, with this repository's rules. An entry
+   of `.gitleaksignore` counts only from the default branch; `gitleaks:allow` comments do not count.
+2. **Workflows.** Every `uses:` is a full commit with its `# vX.Y.Z` comment, or a shared workflow of ours at a final
+   tag ([by tag](#the-shared-workflows-by-tag)). Every tracked `action.yml` of the repository counts, at any depth; one
+   under `tests/**/fixtures/` that nothing uses is left out, and the summary says how many and where. actionlint with
+   shellcheck, and zizmor with its online audits. zizmor's
+   configuration is the default branch's; actionlint's is this repository's; a pull request cannot add a
+   `zizmor: ignore` or a `shellcheck disable` comment. A repository without workflows passes and says so.
+3. **Dependencies.** New advisories from high, and licences, on a pull request of a public repository. Otherwise the
+   summary says why it did not run. A private repository would need GitHub's paid dependency review.
+
+It leaves out what is made for the template and would fail another shape: the hardening lint, the nested-actions
+check, and the rules of `check_workflows.py` beside the pins (top-level `permissions: {}`, time limits, expressions in
+`run:`). Scans of code, images and infrastructure belong to [`reusable-ci.yml`](#call-the-shared-ci).
+
 ## Release this repository
 
 1. Every `feat` and `fix` pull request adds its entry under `[Unreleased]` in `CHANGELOG.md`.
@@ -534,6 +589,7 @@ These work on the project in `PROJECT_ROOT` (default: the current folder) too.
 |---|---|---|---|---|---|
 | `scripts/ci/changes.sh` | a `name=true` or `name=false` line for each name of the project's `.github/changes.yml`, from the changed paths (below). `PROJECT_ROOT` is the top folder of its repository | `BASE HEAD`, or `--all` | `PROJECT_ROOT` | 0 done; 1 git, the filter file or a pattern; 2 misuse or no commit; 127 missing tool | git, grep, jq, the pinned yq |
 | `scripts/ci/nested-actions-check.sh` | every action that a pinned action calls, at any depth, is in the caller's allow-list. No script of the project runs | none | `PROJECT_ROOT`, `ALLOWED_ACTIONS_FILE` (required), `GITHUB_TOKEN` (optional, to raw.githubusercontent.com and, when that is busy, api.github.com only; no redirect is followed) | 0 covered; 1 not listed, empty list, unreadable or a failed fetch; 2 misuse; 127 missing tool | the pinned yq, curl |
+| `scripts/ci/workflow-lint.sh` | actionlint or zizmor, with this repository's configuration, over the files that `scan_guard.py` listed | `actionlint\|zizmor LIST_DIR` | `EXPECTED_FILES` (none: no file is an error), `GH_TOKEN` (zizmor) | 0 clean; 1 not linted; 2 misuse; else the linter's | the pinned actionlint, shellcheck, zizmor |
 | `scripts/pins-refresh.sh` | the recorded checksums and versions match the vendors (below) | `[--check] [--base REF] [name...]` | `PROJECT_ROOT`, the settings below, `GITHUB_TOKEN` (api.github.com only) | 0 match; 1 a difference, an error or no pin at all; 2 misuse; 127 missing tool | python3 3.11+, uv to rewrite a lock |
 
 ### The filter file of `changes.sh`
@@ -934,7 +990,8 @@ The project is the contract. Below `project-root` it holds:
 
 - **a.** A step that uses an action by a tag, a branch or a short commit. Use the full commit with a `# vX.Y.Z`
   comment. An action of this repository is `$/.github/actions/<name>`, and that folder holds its `action.yml`; no
-  other `$/` path is accepted. A `docker://` image needs its sha256 digest. `./` is refused: in a called workflow it
+  other `$/` path is accepted. A `docker://` image needs its sha256 digest, also as the
+  `runs.image` of a Docker action. `./` is refused: in a called workflow it
   is the caller's file.
 - **b.** A job that calls a workflow other than `./.github/workflows/<file>`, or a file that is not there.
 - **c.** A `uses:`, `repository:` or shell text that names this repository.
@@ -952,6 +1009,8 @@ The project is the contract. Below `project-root` it holds:
 
 It exits 1 on a problem, and 2 when it finds nothing to read or cannot read a file.
 
+`--pins` checks another repository for rules **a** and **b** only, as [the baseline](#the-baseline) does.
+
 `--root DIR --project` checks another repository (the `workflow-hardening` gate): in **a** an action of the project is
 `./PATH`, **b** also takes another repository's workflow at a full commit with its version comment (and the shared
 workflows [by tag](#the-shared-workflows-by-tag)), and **c** and **d**
@@ -961,7 +1020,7 @@ are off. `--files LIST` checks the files of a NUL-ended list instead of those un
 
 One remote reference needs no commit: a **job's** `uses:` of
 `lodestar-platform/pipelines/.github/workflows/NAME.yml@vX.Y.Z`, `NAME` one of `reusable-ci`,
-`reusable-build-sign-attest`, `reusable-chart-release` and `reusable-override-report`, at a final tag (no leading zero,
+`reusable-build-sign-attest`, `reusable-chart-release`, `reusable-override-report` and `reusable-baseline`, at a final tag (no leading zero,
 no suffix). A branch, `v1`, `v1.2`, a release candidate, a short commit, an expression, other capitals, another
 repository or workflow, and a step's `uses:` stay refused. Rule **b**, the hardening lint, the nested-actions check
 (which reads the workflow and what it calls at that tag) and zizmor's `unpinned-uses` take it: the gate adds a

@@ -693,3 +693,13 @@ def test_an_action_anywhere_is_checked_when_it_is_listed(tmp_path):
     argv += ["--files", str(listing)]
     done = subprocess.run(argv, capture_output=True, text=True)
     assert done.returncode == 1 and "tools/act/action.yml:3: rule a:" in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize("project", [True, False])
+def test_the_image_of_a_docker_action_needs_a_digest_in_every_mode(tmp_path, project):
+    path = tmp_path / ".github/actions/a/action.yml"
+    path.parent.mkdir(parents=True)
+    path.write_text("name: a\nruns:\n  using: docker\n  image: docker://alpine:3\n")
+    argv = [sys.executable, str(SCRIPT), "--root", str(tmp_path)]
+    done = subprocess.run(argv + ["--project"] * project, capture_output=True, text=True)
+    assert done.returncode == 1 and "rule a" in done.stdout, done.stdout + done.stderr

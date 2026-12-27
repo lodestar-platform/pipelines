@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check this repository's workflows and composite actions.
 
-Usage: check_workflows.py [--root DIR] [--project] [--files LIST]
+Usage: check_workflows.py [--root DIR] [--project] [--pins] [--files LIST]
+--pins checks another repository for rules a and b only (reusable-baseline.yml).
 --project checks another repository's workflows: rules a and b take `./` for what lies in it, b also
 another repository's workflow at a full commit with its version comment, and the shared workflows of
 ci_hardening_lint.SHARED_WORKFLOWS at a final tag vX.Y.Z; rules c and d, which are about this
@@ -148,9 +149,10 @@ def mappings(node: yaml.Node, seen: set[int]):
 
 
 class File:
-    def __init__(self, root: Path, path: Path, project: bool = False) -> None:
+    def __init__(self, root: Path, path: Path, project: bool = False, pins: bool = False) -> None:
         self.root = root
-        self.project = project
+        self.project = project or pins
+        self.pins_only = pins
         self.name = path.relative_to(root).as_posix()
         self.is_workflow = self.name.startswith(".github/workflows/")
         self.problems: list[tuple[int, str, str]] = []
@@ -173,7 +175,8 @@ class File:
                 msg = "a workflow with no jobs"
                 raise UnreadableError(msg)
             permissions = top.get("permissions")
-            if not isinstance(permissions, yaml.MappingNode) or permissions.value:
+            empty = isinstance(permissions, yaml.MappingNode) and not permissions.value
+            if not (self.pins_only or empty):
                 self.add(permissions or self.top, "e", "the workflow needs `permissions: {}`")
             steps = []
             for name, node in jobs.items():
@@ -181,12 +184,20 @@ class File:
                 self.check_job(name, node, job, declared)
                 steps += items(job.get("steps"))
         else:
-            steps = items(pairs(top.get("runs")).get("steps"))
+            runs = pairs(top.get("runs"))
+            self.check_image(runs.get("image"))
+            steps = items(runs.get("steps"))
         for step in steps:
             self.check_step(pairs(step), declared)
         if not self.project:
             self.check_own_repository()
         return sorted(self.problems)
+
+    def check_image(self, image: yaml.Node | None) -> None:
+        """A Docker action's image from a registry needs a digest; a Dockerfile is of the commit."""
+        target = text_of(image)
+        if target.lower().startswith("docker://") and not PINNED_IMAGE.fullmatch(target):
+            self.add(image, "a", f"pin `{target}` to its sha256 digest")
 
     def check_inputs(self, top: dict[str, yaml.Node]) -> set[str]:
         """Rule d for the inputs `required...`; those that every event of the workflow declares."""
@@ -252,6 +263,8 @@ class File:
             elif not (self.root / target).is_file():
                 self.add(uses, "b", f"job `{name}` calls a file that is not here: {target}")
             return
+        if self.pins_only:
+            return
         if not isinstance(job.get("permissions"), yaml.MappingNode):
             self.add(node, "e", f"job `{name}` needs its own `permissions` mapping")
         if "timeout-minutes" not in job:
@@ -264,7 +277,7 @@ class File:
         if uses is not None:
             self.check_pin(uses)
         run = step.get("run")
-        if run is not None:
+        if run is not None and not self.pins_only:
             for message in refused_in(text_of(run)):
                 self.add(run, "f", message)
 
@@ -322,6 +335,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--project", action="store_true", help="check another repository")
+    parser.add_argument("--pins", action="store_true", help="only the pins of another one")
     parser.add_argument("--files", type=Path, help="check the files of this NUL-ended list")
     args = parser.parse_args()
     root = args.root.resolve()
@@ -339,7 +353,7 @@ def main() -> int:
     found = unreadable = 0
     for path in paths:
         try:
-            file = File(root, path, args.project)
+            file = File(root, path, args.project, args.pins)
             problems = file.check()
         except (OSError, UnicodeError, yaml.YAMLError, UnreadableError, RecursionError) as error:
             name = path.relative_to(root).as_posix()

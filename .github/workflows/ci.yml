@@ -99,11 +99,18 @@ jobs:
           fi
           scripts/pins-refresh.sh "${args[@]}"
 
+  # The checks that every repository of ours calls, from this commit.
+  baseline:
+    name: Baseline
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-baseline.yml
+
   # The single required check: it fails unless every job above succeeded (a skipped or cancelled job fails it).
   ci-ok:
     name: CI OK
     if: always()
-    needs: [workflows, secrets, scripts, python, pins]
+    needs: [workflows, secrets, scripts, python, pins, baseline]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
