@@ -546,6 +546,33 @@ YAML
   [ "${status}" -eq 0 ]
 }
 
+@test "an exception can name resources, and the log names them" {
+  project_config <<'YAML'
+exceptions:
+  kubescape:
+    - {id: C-0015, reason: r, resources: [{kind: Role, name: bootstrap-deployer, namespace: my-app}, {kind: Role, name: "system:a.b"}, {kind: Role, name: a, namespace: "-dev"}]}
+YAML
+  run_sh scan-k8s.sh
+  [ "${status}" -eq 0 ]
+  [[ "${stderr}" == *"exceptions.kubescape: C-0015 only for kind Role, name bootstrap-deployer, namespace my-app"* ]]
+  [[ "${stderr}" == *"exceptions.kubescape: C-0015 only for kind Role, name system:a.b, every namespace"* ]]
+}
+
+@test "a resource of an exception that could mean more than one object is refused" {
+  local bad
+  for bad in '[]' 'null' 'x' '[x]' '[{}]' '[{kind: Role}]' '[{name: a}]' '[{kind: Role, name: ""}]' '[{kind: Role, name: ".*"}]' \
+    '[{kind: Role, name: "a*"}]' '[{kind: Role, name: "a|b"}]' '[{kind: Role, name: "^a"}]' '[{kind: Role, name: "a$"}]' '[{kind: Role, name: "a(b)"}]' \
+    '[{kind: Role, name: "a\nb"}]' '[{kind: Role, name: 1}]' '[{kind: ".*", name: a}]' '[{kind: "Role|ClusterRole", name: a}]' '[{kind: [Role], name: a}]' \
+    '[{kind: Role, name: a, namespace: ""}]' '[{kind: Role, name: a, namespace: null}]' '[{kind: Role, name: a, namespace: "a.*"}]' \
+    '[{kind: Role, name: a, labels: x}]' '[{kind: Role, name: a, Namespace: b}]' '[{kind: Role, name: a}, {kind: Role}]'; do
+    project_config <<<"exceptions: {kubescape: [{id: C-0015, reason: r, resources: ${bad}}]}"
+    refused_for "exceptions.kubescape" scan-k8s.sh || { echo "${bad}"; return 1; }
+  done
+  # only Kubescape's entries take resources
+  project_config <<<'exceptions: {osv: [{id: GHSA-1, reason: r, resources: [{kind: Role, name: a}]}]}'
+  refused_for "exceptions" scan-osv.sh
+}
+
 @test "no text of the project starts a line of the log with ::" {
   project_config <<'YAML'
 tools: {"a\n::error::x": "b\n::add-mask::y"}

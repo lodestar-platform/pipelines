@@ -19,7 +19,8 @@
 # does not render, or no helm, leaves the scan INCOMPLETE.
 #
 # What a file of the project can do:
-#   - exceptions.kubescape of infra/security/config.yaml: control ids, each with a reason; ../run.sh checks and names them.
+#   - exceptions.kubescape of infra/security/config.yaml: control ids, each with a reason, for every resource or for the
+#     ones in its `resources` list (kind, name, namespace); ../run.sh checks and names them.
 #   - a .kubescapeignore at its root (gitignore syntax): the files it names are not scanned; the log counts and names
 #     the patterns. A link is refused.
 #   - a kubescape.io/skip-controls annotation: nothing (--honor-inline-exceptions=false).
@@ -102,7 +103,7 @@ if [[ "${KUBESCAPE_VERBOSE:-0}" == "1" ]]; then ks_verbose=(-v); else ks_verbose
 # Never scan vendored third-party deps or VCS metadata: they are not the repo's
 # workload and only add parse noise (e.g. frontend-nextjs/node_modules tsconfig files).
 KUBESCAPE_EXCLUDE=(--exclude-path node_modules --exclude-path .git)
-# The project's exceptions, one list for every kind of resource; empty means none.
+# The project's exceptions; an empty list means none.
 exceptions="$(mktemp)"
 lib_cleanup_register "${exceptions}"
 
@@ -112,8 +113,18 @@ need_scanner jq
 need_scanner yq
 need_scanner python3
 need_scanner kubescape
-cfg '.exceptions.kubescape // [] | .[].id' | jq -Rn '[inputs | {name: "exceptions.kubescape \(.)", policyType: "postureExceptionPolicy",
-  actions: ["disable"], resources: [{designatorType: "Attributes", attributes: {kind: ".*"}}], posturePolicies: [{controlID: .}]}]' >"${exceptions}"
+# An entry without resources counts for every kind. With resources there is one policy for each, so that the report
+# tells which of them excepted nothing. Kubescape reads each attribute as a regular expression: escaped and anchored.
+cfg '.exceptions.kubescape // [] | @json' | jq -s '
+  def exact: "^" + gsub("(?<c>[\\\\.+*?()|\\[\\]{}^$])"; "\\\(.c)") + "$";
+  def policy($name; $id; $attributes): {name: $name, policyType: "postureExceptionPolicy", actions: ["disable"],
+    resources: [{designatorType: "Attributes", attributes: $attributes}], posturePolicies: [{controlID: $id}]};
+  [(.[0] // [])[] | .id as $id | "exceptions.kubescape \($id)" as $name
+    | if has("resources") | not then policy($name; $id; {kind: ".*"})
+      else .resources[]
+        | policy("\($name) for \(.kind) " + (if has("namespace") then "\(.namespace)/" else "" end) + .name; $id;
+          {kind: (.kind | exact), name: (.name | exact)} + (if has("namespace") then {namespace: (.namespace | exact)} else {} end))
+      end]' >"${exceptions}"
 
 # ---------- Enumerate inputs (K8s / Helm present?) ---------------------------
 # Kubescape is a K8s/Helm scanner; a repo with no manifests has nothing for it to
@@ -370,6 +381,7 @@ if ! facts="$(jq -c --arg root "${scan_root%/}/" "${jq_clean}"'
   | {
       failed: [ctl | select(.status.status == "failed") | (.controlID // "unknown" | clean)],
       excepted: ([ctl | select(.status.subStatus == "w/exceptions")] | length),
+      used: ([ctl | .rules[]?.exception[]?.name] | unique),
       bad: [$pdl[] | select((type != "object") or ((.component | type) != "string") or .component == "exceptions")
             | (if type == "string" then . elif type == "object" and (.reason | type) == "string" then .reason else tojson end) | clean[0:120]],
       exceptions_bad: ([$pdl[] | select(type == "object" and .component == "exceptions")] | length > 0),
@@ -392,6 +404,11 @@ if [ "$(jq '.exceptions_bad' <<<"${facts}")" = "true" ]; then
 elif [ "$(jq '.bad | length' <<<"${facts}")" -gt 0 ]; then
   ks_error "${ks_rc}" "kubescape reported a policy degradation of a kind this script does not know ($(jq -r '.bad[0]' <<<"${facts}")). Look at scanCoverage in ${base}.json."
 fi
+# A resource of an exception that excepted nothing is stale, or misspelt.
+while IFS= read -r _p; do
+  warn "kubescape: ${_p} excepted no finding: remove it, or correct its kind, name or namespace"
+done < <(jq -r --argjson used "$(jq '.used' <<<"${facts}")" "${jq_clean}"'
+  [.[].name | select(contains(" for "))] - $used | .[] | clean' "${exceptions}")
 # A chart or a nested kustomization that does not render is left out with exit 0. Kubescape's report names the raw
 # templates of such a chart, but nothing when it has none (its packaged subchart failed), and never a kustomization: only
 # its log does.

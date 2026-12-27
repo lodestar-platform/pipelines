@@ -638,6 +638,40 @@ EOF
   jq -e 'all(.[]; .actions == ["disable"])' "${BATS_TEST_TMPDIR}/exceptions"
 }
 
+@test "an exception with resources names each one exactly: anchored, escaped, one policy for each" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  # shellcheck disable=SC2016 # the stub expands it
+  sed -i '2i prev=""; for a in "$@"; do [ "$prev" != --exceptions ] || cp "$a" "$BATS_TEST_TMPDIR/exceptions"; prev="$a"; done' "${BATS_TEST_TMPDIR}/bin/kubescape"
+  cat >"${BATS_TEST_TMPDIR}/c.yaml" <<'YAML'
+exceptions:
+  kubescape:
+    - {id: C-0015, reason: r, resources: [{kind: Role, name: a.b-c, namespace: ns}, {kind: Role, name: "system:x"}]}
+    - {id: C-0270, reason: r}
+    - {id: C-0037, reason: r, resources: []}
+YAML
+  CONFIG_FILE="${BATS_TEST_TMPDIR}/c.yaml" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  [ "$(jq -c '[.[] | [.posturePolicies[].controlID, .resources[].attributes]]' "${BATS_TEST_TMPDIR}/exceptions")" = \
+    '[["C-0015",{"kind":"^Role$","name":"^a\\.b-c$","namespace":"^ns$"}],["C-0015",{"kind":"^Role$","name":"^system:x$"}],["C-0270",{"kind":".*"}]]' ]
+}
+
+@test "a resource of an exception that excepted no finding is warned about, and the scan does not fail for it" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  cat >"${BATS_TEST_TMPDIR}/c.yaml" <<'YAML'
+exceptions:
+  kubescape:
+    - {id: C-0015, reason: r, resources: [{kind: Role, name: used, namespace: ns}, {kind: Role, name: gone}]}
+    - {id: C-0270, reason: r}
+YAML
+  printf '%s' '{"results":[{"resourceID":"a","controls":[{"controlID":"C-0015","status":{"status":"passed","subStatus":"w/exceptions"},"rules":[{"exception":[{"name":"exceptions.kubescape C-0015 for Role ns/used"}]}]}]}]}' >"${BATS_TEST_TMPDIR}/used.json"
+  KUBESCAPE_JSON_FIXTURE="${BATS_TEST_TMPDIR}/used.json" CONFIG_FILE="${BATS_TEST_TMPDIR}/c.yaml" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"exceptions.kubescape C-0015 for Role gone excepted no finding"* ]]
+  [[ "${output}" != *"ns/used excepted no finding"* && "${output}" != *"C-0270 excepted no"* ]]
+}
+
 @test "a .kubescapeignore that is a link stops the scan; the patterns of a file are named, cleaned" {
   _stub_kubescape 0
   root="$(_repo)"

@@ -809,6 +809,32 @@ exceptions:
   kubescape: [{id: C-0270, reason: "no CPU limit by design"}]
 ```
 
+#### A Kubescape exception for named resources
+
+A Kubescape entry without `resources` excepts its control for every resource. With `resources` it counts only for the
+ones named, and the control is still reported for all others:
+
+```yaml
+exceptions:
+  kubescape:
+    - id: C-0015
+      reason: "the deployer's Role reads Helm's release Secrets"
+      resources:
+        - {kind: Role, name: bootstrap-deployer, namespace: my-app}
+```
+
+- `kind` and `name` are required, and compared exactly, case included. `namespace` is optional: **without it the entry
+  counts in every namespace**, and for a resource that has none.
+- There are no wildcards. An empty list, another key or a character that is not of a Kubernetes name is refused (exit 2).
+- `namespace` is the one of the scanned render, which can differ from the cluster's: a chart is rendered with its default
+  values and its `ci/identity.yaml`. The log names each finding's resource with `KUBESCAPE_VERBOSE=1`, and
+  `kubescape.json` of the scan has them in `resourceID`.
+- **For a finding about rights, name the Role or ClusterRole.** Kubescape reports it for a subject, with the binding and
+  the role beside it, and an entry that names any one of the three counts. So an entry that names a RoleBinding also
+  covers whatever role that binding grants, today or after a change.
+- The same holds for any finding that lists several objects: naming one of them excepts it.
+- A named resource that excepts no finding is warned about in the log. The scan does not fail for it.
+
 ### What a project may override, and what not
 
 | What | A project's file | How it applies | Caller's variable |

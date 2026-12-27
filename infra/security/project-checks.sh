@@ -66,12 +66,13 @@ check_names() {
     "$1" >/dev/null 2>&1 || bad "image.env_file and image.digest_file must each be one line that names a file"
 }
 
-# check_exceptions SCRIPT JSON: what the project takes out of a scan: ids and literal paths, each with a reason. The log
-# names those of this scan.
+# check_exceptions SCRIPT JSON: what the project takes out of a scan: ids and literal paths, each with a reason. A
+# Kubescape entry may name the resources it counts for. The log names those of this scan.
 check_exceptions() {
   local script="$1" json="$2" key path reason
   jq -e 'def line: type == "string" and test("[^[:space:]]") and (test("[[:cntrl:]]") | not);
-    def list($k; $re): (.[$k] // []) | type == "array" and all(.[]; type == "object" and keys == ["id", "reason"]
+    def list($k; $re): (.[$k] // []) | type == "array" and all(.[]; type == "object"
+      and (if $k == "kubescape" then del(.resources) else . end | keys) == ["id", "reason"]
       and (.reason | line) and (.id | type == "string" and test("\\A(?:" + $re + ")\\z")));
     (.exceptions // {}) | type == "object" and (keys - ["checkov", "checkov_paths", "kubescape", "osv"]) == []
       and list("osv"; "[A-Z][A-Z0-9]*-[A-Za-z0-9-]+") and list("checkov"; "CKV2?_[A-Z0-9]+_[0-9]+")
@@ -81,6 +82,17 @@ check_exceptions() {
     "${json}" >/dev/null 2>&1 ||
     bad "exceptions: osv, checkov and kubescape hold {id, reason} entries, checkov_paths {path, reason} ones: exact ids," \
       "plain paths from the project's root, a reason of one line"
+  # Kubescape reads kind, name and namespace as regular expressions, and an empty one as any: only characters of a
+  # Kubernetes name pass, and scan-k8s.sh escapes and anchors them.
+  jq -e 'def word($re): type == "string" and test("\\A(?:" + $re + ")\\z");
+    .exceptions.kubescape // [] | all(.[] | select(has("resources")) | .resources;
+      type == "array" and length > 0 and all(.[]; type == "object" and (keys - ["kind", "name", "namespace"]) == []
+        and (.kind | word("[A-Z][A-Za-z0-9]*"))
+        and (.name | word("[A-Za-z0-9]([A-Za-z0-9._:-]*[A-Za-z0-9])?"))
+        and ((has("namespace") | not) or (.namespace | word("[a-z0-9-]+")))))' \
+    "${json}" >/dev/null 2>&1 ||
+    bad "exceptions.kubescape: resources is a list, not empty, of {kind, name} and if wanted namespace, each an exact" \
+      "name with no pattern characters; leave resources out to except the control for every resource"
   while IFS= read -r path; do
     there "${path}" || bad "exceptions.checkov_paths: no such file or folder: $(q "${path}")"
   done < <(jq -r '.exceptions.checkov_paths // [] | .[].path' "${json}")
@@ -94,6 +106,11 @@ check_exceptions() {
     while IFS=$'\t' read -r path reason; do
       say "exceptions.${key}: $(q "${path}"), reason: $(q "${reason}")"
     done < <(jq -r --arg k "${key}" '.exceptions[$k] // [] | .[] | (.id // .path) + "\t" + .reason' "${json}")
+    [[ "${key}" == kubescape ]] || continue
+    while IFS= read -r path; do
+      say "exceptions.${key}: ${path}"
+    done < <(jq -r '.exceptions.kubescape // [] | .[] | .id as $id | .resources // [] | .[]
+      | "\($id) only for kind \(.kind), name \(.name), " + (if .namespace then "namespace \(.namespace)" else "every namespace" end)' "${json}")
   done
 }
 
