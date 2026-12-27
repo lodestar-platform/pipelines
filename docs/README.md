@@ -479,24 +479,45 @@ check, and the rules of `check_workflows.py` beside the pins (top-level `permiss
    the tag:
    `python3 scripts/release/release_notes.py --version X.Y.Z --repo OWNER/REPO --tag vX.Y.Z CHANGELOG.md > notes.md`,
    then `gh release edit vX.Y.Z --notes-file notes.md`.
-5. The owner reads the draft and publishes it.
+5. Try the version on a real project before it is published ([below](#before-publishing-the-trial-on-a-project)).
+6. The owner reads the draft and publishes it.
 
 The App, its variable and its secret are named at the top of `release-please.yml`. The names gate
 (`tests/test_names.py`, part of `make python-check`) checks names against `NAMING.md`.
 
-### Before a release: the candidate run
+### Before publishing: the trial on a project
 
-Before the release pull request is merged (step 3), try its commit on a real project, without a tag:
+The tag exists as soon as the release pull request is merged, and the release is still a draft (step 4). So the
+project's normal update to the new version is the trial, with every rule of the project in force:
+
+1. Check that the tag names the merge commit:
+   `gh api repos/lodestar-platform/pipelines/git/ref/tags/vX.Y.Z --jq .object.sha`
+2. In the project, open the update as an ordinary pull request: the callers in `.github/workflows/` name `vX.Y.Z`; one
+   that is pinned to a commit gets that commit, with the comment `# vX.Y.Z`.
+3. Expected: `CI OK` is green. Do not merge the pull request yet.
+4. The owner publishes the draft (step 6). Then merge the project's pull request.
+
+If it is red through a fault here: do not publish. Delete the draft release, but keep its tag, which cannot be moved or
+deleted. Repair the fault by a pull request with its changelog entry; the next patch version is the next trial. The
+number of the faulty version is not used again.
+
+A pull request does not run the project's release. If the version changes how images or the chart are built or signed,
+watch the first release of the project after the merge.
+
+### The candidate run, for a project that does not check its pins
+
+`make candidate-run` tries the commit of a release pull request before the merge (step 3), without a tag. It is of use
+only for a project that has no check of the version behind a commit. The template has two (its tests want a final tag,
+and zizmor looks the tag up), so there the run is always red.
 
 ```sh
-make candidate-run                                   # the one open release pull request, on the template
+make candidate-run PROJECT=OWNER/REPO                # the one open release pull request
 make candidate-run PR=12 PROJECT=OWNER/REPO
 ```
 
 It needs `gh` signed in, SSH access to GitHub and `make tools`. The pull request must be open, from this repository,
 with a green `CI OK`. It shows what it will do and asks for the project's name typed out. Without a terminal it refuses;
-`scripts/candidate-run.sh --yes` skips the question. The first use comes with the template's switch to these
-workflows: a project without a caller of them is refused.
+`scripts/candidate-run.sh --yes` skips the question. A project without a caller of these workflows is refused.
 
 What it changes:
 
