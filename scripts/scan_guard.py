@@ -61,9 +61,9 @@ ZIZMOR = (".github/zizmor.yml", ".github/zizmor.yaml", "zizmor.yml", "zizmor.yam
 ACTIONLINT = (".github/actionlint.yaml", ".github/actionlint.yml")
 ZIZMOR_SKIP = r"zizmor:[[:space:]]*ignore"
 SHELLCHECK_SKIP = r"shellcheck[[:space:]].*disable="
-# The same in the text of a `run:` as YAML gives it, which is what actionlint hands to ShellCheck.
 # Actions there are left out of any-workflows while nothing uses them.
 FIXTURES = re.compile(r"(tests/(?:.+/)?fixtures)/(?:.+/)?action\.ya?ml")
+# SHELLCHECK_SKIP in a `run:` as YAML gives it, which is what actionlint hands to ShellCheck.
 SHELLCHECK_DIRECTIVE = re.compile(r"#\s*shellcheck\s.*disable=")
 CHECKOV_SKIP = r"(checkov|bridgecrew|cortex):skip|(checkov\.io|bridgecrew\.(cloud|io))/skip"
 VALUES = "ci/scan-iac.yaml"
