@@ -54,7 +54,7 @@ exceptions:
   osv: [] # vulnerability ids, such as GHSA-...
   checkov: [] # check ids, such as CKV_K8S_...
   checkov_paths: []
-  kubescape: [] # control ids, such as C-0270
+  kubescape: [] # control ids, such as C-0270; resources: [{kind, name, namespace}] limits an entry to those
 
 sbom:
   format: cyclonedx-json

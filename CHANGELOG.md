@@ -6,6 +6,12 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- A Kubescape exception can name the resources it counts for (`resources: [{kind, name, namespace}]`), so that a role
+  that is too wide elsewhere is still reported. A named resource that excepts no finding is warned about
+  (`docs/README.md`, "A Kubescape exception for named resources").
+
 ### Fixed
 
 - **The pins check did not compare most checksums of `mise.lock` with their vendor.** Only `github:` tools were

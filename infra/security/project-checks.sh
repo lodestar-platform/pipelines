@@ -66,12 +66,23 @@ check_names() {
     "$1" >/dev/null 2>&1 || bad "image.env_file and image.digest_file must each be one line that names a file"
 }
 
-# check_exceptions SCRIPT JSON: what the project takes out of a scan: ids and literal paths, each with a reason. The log
-# names those of this scan.
+# check_kubescape_resources JSON: the named resources of Kubescape's exceptions, by the rules that scan-k8s.sh also
+# holds to (local/kubescape-resources.jq).
+check_kubescape_resources() {
+  local why
+  why="$(jq -r -L "${sec}/local" 'include "kubescape-resources"; .exceptions.kubescape // []
+    | if names_a_binding then binding_refused elif resources_are_exact then empty else resources_refused end' "$1")" ||
+    bad "exceptions.kubescape: its resources cannot be checked"
+  [[ -z "${why}" ]] || bad "${why}"
+}
+
+# check_exceptions SCRIPT JSON: what the project takes out of a scan: ids and literal paths, each with a reason. A
+# Kubescape entry may name the resources it counts for. The log names those of this scan.
 check_exceptions() {
   local script="$1" json="$2" key path reason
   jq -e 'def line: type == "string" and test("[^[:space:]]") and (test("[[:cntrl:]]") | not);
-    def list($k; $re): (.[$k] // []) | type == "array" and all(.[]; type == "object" and keys == ["id", "reason"]
+    def list($k; $re): (.[$k] // []) | type == "array" and all(.[]; type == "object"
+      and (if $k == "kubescape" then del(.resources) else . end | keys) == ["id", "reason"]
       and (.reason | line) and (.id | type == "string" and test("\\A(?:" + $re + ")\\z")));
     (.exceptions // {}) | type == "object" and (keys - ["checkov", "checkov_paths", "kubescape", "osv"]) == []
       and list("osv"; "[A-Z][A-Z0-9]*-[A-Za-z0-9-]+") and list("checkov"; "CKV2?_[A-Z0-9]+_[0-9]+")
@@ -81,6 +92,7 @@ check_exceptions() {
     "${json}" >/dev/null 2>&1 ||
     bad "exceptions: osv, checkov and kubescape hold {id, reason} entries, checkov_paths {path, reason} ones: exact ids," \
       "plain paths from the project's root, a reason of one line"
+  check_kubescape_resources "${json}"
   while IFS= read -r path; do
     there "${path}" || bad "exceptions.checkov_paths: no such file or folder: $(q "${path}")"
   done < <(jq -r '.exceptions.checkov_paths // [] | .[].path' "${json}")
@@ -94,6 +106,12 @@ check_exceptions() {
     while IFS=$'\t' read -r path reason; do
       say "exceptions.${key}: $(q "${path}"), reason: $(q "${reason}")"
     done < <(jq -r --arg k "${key}" '.exceptions[$k] // [] | .[] | (.id // .path) + "\t" + .reason' "${json}")
+    [[ "${key}" == kubescape ]] || continue
+    local id kind where name
+    while IFS=$'\t' read -r id kind where name; do
+      say "exceptions.${key}: ${id} only for kind ${kind}, ${where}, name $(q "${name}")"
+    done < <(jq -r '.exceptions.kubescape // [] | .[] | .id as $id | .resources // [] | .[]
+      | [$id, .kind, (if .namespace then "namespace \(.namespace)" else "every namespace" end), .name] | join("\t")' "${json}")
   done
 }
 
