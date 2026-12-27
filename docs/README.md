@@ -453,7 +453,7 @@ It checks:
 1. **Secrets.** gitleaks over a pull request's commits, else the whole history, with this repository's rules. An entry
    of `.gitleaksignore` counts only from the default branch; `gitleaks:allow` comments do not count.
 2. **Workflows.** Every `uses:` is a full commit with its `# vX.Y.Z` comment, or a shared workflow of ours at a final
-   tag ([by tag](#the-shared-workflows-by-tag)). actionlint with shellcheck, and zizmor with its online audits. zizmor's
+   tag ([by tag](#the-shared-workflows-by-tag)). Every tracked `action.yml` of the repository counts, at any depth; one under `tests/**/fixtures/` that nothing uses is left out, and the summary says how many and where. actionlint with shellcheck, and zizmor with its online audits. zizmor's
    configuration is the default branch's; actionlint's is this repository's; a pull request cannot add a
    `zizmor: ignore` or a `shellcheck disable` comment. A repository without workflows passes and says so.
 3. **Dependencies.** New advisories from high, and licences, on a pull request of a public repository. Otherwise the

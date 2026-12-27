@@ -316,11 +316,10 @@ HIDDEN = {
         '|\n          # shellcheck source="a#b" disable=SC2086\n          echo $HOME'
     ),
 }
-ACTION = ".github/actions/a/action.yml"
 COMPOSITE = "name: a\ndescription: a\nruns:\n  using: composite\n  steps:\n"
 
 
-@pytest.mark.parametrize("where", [FLOW, ACTION])
+@pytest.mark.parametrize("where", [FLOW, "action.yml"])
 @pytest.mark.parametrize("how", sorted(HIDDEN))
 def test_a_pull_request_cannot_write_a_shellcheck_directive_that_yaml_hides(repo, how, where):
     text = HIDDEN[how]
@@ -339,6 +338,24 @@ def test_a_shellcheck_directive_of_the_base_stays(repo):
     assert done.returncode == 0, done.stdout
 
 
+UNPINNED = COMPOSITE + "    - uses: actions/checkout@v7\n"
+
+
+@pytest.mark.parametrize("where", ["action.yml", "actions/build/action.yaml"])
+def test_an_action_outside_of_dot_github_is_checked(repo, where):
+    repo.commit({where: UNPINNED})
+    done = lint_project(repo, repo.main())
+    assert done.returncode != 0 and f"{where}:" in done.stdout, done.stdout
+
+
+def test_a_link_as_an_action_is_refused(repo):
+    repo.commit({"a.yml": UNPINNED})
+    (repo.path / "action.yml").symlink_to("a.yml")
+    repo.commit()
+    done = lint_project(repo, repo.main())
+    assert done.returncode != 0 and "a link" in done.stdout, done.stdout
+
+
 def docker_action(image: str) -> str:
     return f"name: a\ndescription: a\nruns:\n  using: docker\n  image: {image}\n"
 
@@ -352,7 +369,7 @@ def docker_action(image: str) -> str:
     ],
 )
 def test_the_image_of_a_docker_action_needs_a_digest(repo, image, red):
-    repo.commit({ACTION: docker_action(image)})
+    repo.commit({"action.yml": docker_action(image)})
     done = lint_project(repo, repo.main())
     assert (done.returncode != 0) == red, done.stdout
     assert ("rule a" in done.stdout) == red, done.stdout
@@ -408,3 +425,107 @@ def test_the_secret_scan_is_red_on_a_secret(repo, tmp_path):
     )
     assert done.returncode == 1 and secret not in done.stdout + done.stderr
     assert "github-pat" in done.stdout, json.dumps(done.stdout)
+
+
+FIXTURE = "tests/x/fixtures/a/action.yml"
+
+
+def test_an_unused_fixture_action_under_tests_is_left_out_and_named(repo):
+    repo.commit({FLOW: CLEAN, FIXTURE: UNPINNED, "tests/fixtures/action.yaml": UNPINNED})
+    done = lint_project(repo, repo.main())
+    assert done.returncode == 0, done.stdout
+    (line,) = [li for li in done.summary.splitlines() if "left out" in li]
+    assert "2 action file(s)" in line
+    assert "`tests/fixtures`" in line and "`tests/x/fixtures`" in line
+
+
+def test_a_fixture_action_that_a_workflow_uses_is_checked(repo):
+    use = CLEAN.replace("      - run: echo ok\n", "      - uses: ./tests/x/fixtures/a\n")
+    repo.commit({FLOW: use, FIXTURE: UNPINNED})
+    done = lint_project(repo, repo.main())
+    assert done.returncode != 0 and f"{FIXTURE}:" in done.stdout, done.stdout
+    assert "left out" not in done.summary
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "fixtures/a/action.yml",
+        ".github/fixtures/a/action.yml",
+        "tests/fixtures-not/a/action.yml",
+        "pkg/tests/fixtures/a/action.yml",
+    ],
+)
+def test_no_other_fixtures_folder_is_left_out(repo, where):
+    repo.commit({where: UNPINNED})
+    done = lint_project(repo, repo.main())
+    assert done.returncode != 0 and f"{where}:" in done.stdout, done.stdout
+
+
+def test_a_link_among_the_fixtures_is_refused(repo):
+    repo.commit({"a.yml": UNPINNED, "tests/fixtures/keep": ""})
+    (repo.path / "tests/fixtures/action.yml").symlink_to("../../a.yml")
+    repo.commit()
+    done = lint_project(repo, repo.main())
+    assert done.returncode != 0 and "a link" in done.stdout, done.stdout
+
+
+def test_this_repository_passes_its_own_lint(tmp_path):
+    """The committed files, its broken fixtures included, as the baseline job reads them."""
+    env = {**os.environ, "EVENT_NAME": "push", "GITHUB_OUTPUT": str(tmp_path / "out")}
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "s")
+    lists = tmp_path / "lists"
+    for argv in (
+        [str(ROOT / "scripts/scan_guard.py"), "any-workflows", str(lists)],
+        [str(ROOT / "scripts/check_workflows.py"), "--root", ".", "--pins", "--files"]
+        + [str(lists / "files")],
+    ):
+        done = subprocess.run(
+            [sys.executable, *argv], cwd=ROOT, env=env, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+    assert "`tests/scripts/fixtures`" in (tmp_path / "s").read_text()
+
+
+# Text that only a parser sees, in forms that PyYAML could refuse or resolve.
+
+ESCAPED = '"# shellcheck dis\\x61ble=SC2086\\necho $HOME"'
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        step(f"!x {ESCAPED}"),
+        CLEAN.replace(
+            "      - run: echo ok\n", f"      - env:\n          X: &x {ESCAPED}\n        run: *x\n"
+        ),
+        CLEAN.replace(
+            "      - run: echo ok\n",
+            f"      - env: &e\n          run: {ESCAPED}\n        <<: *e\n",
+        ),
+    ],
+    ids=["unknown-tag", "alias", "merge-key"],
+)
+def test_a_hidden_directive_is_seen_however_the_text_gets_into_run(repo, text):
+    base = repo.commit({FLOW: CLEAN})
+    repo.commit({FLOW: text})
+    done = lint_project(repo, repo.pull_request(base))
+    said = "cannot be read as YAML" if "!x" in text else "skips a check"
+    assert done.returncode != 0 and said in done.stdout, done.stdout
+
+
+def test_a_base_file_that_cannot_be_read_excuses_nothing(repo):
+    base = repo.commit({FLOW: step(f"!x {ESCAPED}")})
+    repo.commit({FLOW: step(ESCAPED)})
+    done = lint_project(repo, repo.pull_request(base))
+    assert done.returncode != 0 and "skips a check" in done.stdout, done.stdout
+
+
+def test_only_the_base_may_be_unreadable_to_the_guard_of_parsed_text(monkeypatch):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import scan_guard
+
+    monkeypatch.setattr(scan_guard, "content", lambda commit, name: b"run: !x y\n")
+    assert not scan_guard.directives("0" * 40, {FLOW})
+    with pytest.raises(scan_guard.Refused, match="ci.yml"):
+        scan_guard.directives("HEAD", {FLOW}, strict=True)
