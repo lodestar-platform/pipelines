@@ -16,9 +16,10 @@ all is an error.
   * REQS [tools/requirements]: every entry of every hashed lock matches PyPI's published hashes
     and is 7 days old; the lock of a tool under `tools_pip` of SECURITY_CONFIG pins that version.
   * MISE_TOML and MISE_LOCK [mise.toml, mise.lock]: the lock pins every tool at the version
-    mise.toml says, with a sha256 for each locked platform, from the origin its key implies; a
-    github: tool's sha256 is also compared with the vendor's checksum file. A refresh runs the
-    project's `scripts/tools.sh mise lock` when the lock lags; --check runs nothing of the
+    mise.toml says, with a sha256 for each locked platform, from the origin its key implies.
+    Every sha256 is compared with the vendor's: its checksum file (github: tools, helm, kubectl,
+    node), else the release asset's digest; a tag archive is hashed on download. A refresh runs
+    the project's `scripts/tools.sh mise lock` when the lock lags; --check runs nothing of the
     project.
   * SECURITY_CONFIG [infra/security/config.yaml]: the vendor still publishes a checksum for each
     pinned scanner release (tools-install.sh reads it at install time, so nothing is recorded); a
@@ -30,11 +31,12 @@ all is an error.
     release. A refresh writes them. One that project.yaml names under `dockerfiles` must be there.
 
 SOURCES and CONFIG_SOURCES are the one place that says where each tool's checksum comes from, and
-so which hosts are contacted. Every row's url is checked before the first request. With --base REF
-only rows that differ from REF are checked (a pull request); without it every row is. GITHUB_TOKEN
-(read-only) goes to api.github.com only. Every file it writes is written to a temporary file in
-the same folder and renamed, so a stop leaves the old file. (uv writes a regenerated lock itself,
-in place.)
+so which hosts are contacted (for mise.lock: MISE_VENDOR_SUMS, MISE_SITE_SUMS and the GitHub
+releases of the locked urls). Every row's url is checked before the first request. With --base REF
+only rows that differ from REF are checked (a pull request), and all of mise.lock; without it every
+row is. GITHUB_TOKEN (read-only) goes to api.github.com only. Every file it writes is written to a
+temporary file in the same folder and renamed, so a stop leaves the old file. (uv writes a
+regenerated lock itself, in place.)
 Exit: 0 all pins match, 1 a difference or an error, 2 a bad command line, 127 uv is missing.
 """
 
@@ -54,6 +56,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import astuple, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from email.message import Message
@@ -1025,47 +1028,94 @@ def entry_url_problems(short: str, key: str, entry: dict) -> list[str]:
 
 
 # github: tool in mise.lock -> the vendor's checksum file beside the asset ({dir} is its directory),
-# or "" where the vendor publishes none (the lock then holds GitHub's release-asset digest alone).
-# `mise lock` writes the lock, so each entry is compared with the vendor, not just trusted.
+# or "" where the vendor publishes none (the lock then holds GitHub's release-asset digest).
 MISE_VENDOR_SUMS = {
     "github:helm-unittest/helm-unittest": "{dir}/helm-unittest-checksum.sha",
     "github:oasdiff/oasdiff": "{dir}/checksums.txt",
     "github:prometheus/prometheus": "{dir}/sha256sums.txt",
     "github:sbdchd/squawk": "",
 }
+# Vendor site -> its checksum file for a download ({dir} is the download's directory).
+MISE_SITE_SUMS = {
+    "get.helm.sh": "{url}.sha256sum",
+    "dl.k8s.io": "{url}.sha256",  # the bare sha256
+    "nodejs.org": "{dir}/SHASUMS256.txt",
+}
+RELEASE_ASSET = re.compile(r"https://github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/([^/]+)")
+TAG_ARCHIVE = re.compile(r"https://github\.com/[^/]+/[^/]+/archive/refs/tags/[^/]+")
+
+
+def locked_vendor_sha(url: str, sums: str, get: Callable[[str], bytes]) -> str:
+    """The vendor's sha256 of a locked download, chosen by its url; "" where the release lists no
+    digest. `sums` names a checksum file beside a release asset. PinError when there is none."""
+    directory, asset = url.rsplit("/", 1)
+    if sums:
+        return sha_from_sumfile(get(sums.format(dir=directory)).decode(), asset)
+    release = RELEASE_ASSET.fullmatch(url)
+    if release:
+        repo, tag, name = release.groups()
+        api = f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
+        digests = {a.get("name"): a.get("digest") for a in json.loads(get(api)).get("assets", [])}
+        name = urllib.parse.unquote(name)
+        if name not in digests:
+            fail(f"the release does not list {name}")
+        return str(digests[name] or "").removeprefix("sha256:")
+    if TAG_ARCHIVE.fullmatch(url):  # no vendor checksum: hashed on download
+        return hashlib.sha256(get(url)).hexdigest()
+    site = urllib.parse.urlsplit(url).netloc
+    template = MISE_SITE_SUMS.get(site)
+    if template is None:
+        fail(f"no vendor checksum source for {url}")
+    source = template.format(url=url, dir=directory)
+    text = get(source).decode()
+    if site != "dl.k8s.io":
+        return sha_from_sumfile(text, asset)
+    value = (text.split() or [""])[0]
+    if not HEX64.fullmatch(value):
+        fail(f"{source} does not hold a sha256")
+    return value
 
 
 def mise_vendor_problems(config: str, lock: str) -> list[str]:
-    """Where a github: tool's locked checksum is not the vendor's published one (network). A
-    github: tool with no entry in MISE_VENDOR_SUMS is a problem too: say where its checksum is."""
+    """Where a locked checksum, of any tool and platform, is not the vendor's published one
+    (network). A github: tool with no entry in MISE_VENDOR_SUMS is a problem too."""
     cfg = tomllib.loads(config)
     aliases = cfg.get("tool_alias", {})
     locked = tomllib.loads(lock).get("tools", {})
     found: list[str] = []
-    files: dict[str, str] = {}
-    for name in cfg.get("tools", {}):
-        key = aliases.get(name, name)
-        if not str(key).startswith("github:"):
-            continue
-        template = MISE_VENDOR_SUMS.get(key)
-        if template is None:
-            found.append(f"{key}: no vendor checksum source in MISE_VENDOR_SUMS")
-            continue
-        prefix = f"https://github.com/{key.removeprefix('github:')}/releases/download/"
+    fetched: dict[str, bytes] = {}
+
+    def get(url: str) -> bytes:
+        if url not in fetched:
+            fetched[url] = fetch(url)
+        return fetched[url]
+
+    for name in {**cfg.get("tools", {}), **locked}:
+        key = str(aliases.get(name, name))
+        sums, prefix = "", "https://"
+        if key.startswith("github:"):
+            if key not in MISE_VENDOR_SUMS:
+                found.append(f"{key}: no vendor checksum source in MISE_VENDOR_SUMS")
+                continue
+            sums = MISE_VENDOR_SUMS[key]
+            prefix = f"https://github.com/{key.removeprefix('github:')}/releases/download/"
         for entry in locked.get(name) or []:
             for platform, table in platform_tables(entry).items():
                 url, sha = table.get("url", ""), table.get("checksum", "").removeprefix("sha256:")
-                if not template or not sha:
-                    continue  # no vendor file; a missing checksum is mise_problems' finding
-                if not url.startswith(prefix) or url_problem(url):
+                if not sha:
+                    continue  # a missing checksum is mise_problems' finding
+                # A tag or an asset name may be percent-encoded; what it decodes to must be plain.
+                if not url.startswith(prefix) or url_problem(urllib.parse.unquote(url)):
                     found.append(f"{key}: {platform} url is not a plain url under {prefix}")
                     continue
-                directory, asset = url.rsplit("/", 1)
-                source = template.format(dir=directory)
-                if source not in files:
-                    files[source] = fetch(source).decode()
-                vendor = sha_from_sumfile(files[source], asset)
-                if vendor != sha:
+                try:
+                    vendor = locked_vendor_sha(url, sums, get)
+                except PinError as exc:
+                    found.append(f"{key}: {platform} {exc}")
+                    continue
+                if not vendor:
+                    out(f"not compared: {key} {platform} (the release lists no digest)")
+                elif vendor != sha:
                     found.append(f"{key}: {platform} lock has {sha}, vendor {vendor}")
     return found
 
