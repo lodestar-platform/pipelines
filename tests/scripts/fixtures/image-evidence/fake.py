@@ -109,7 +109,7 @@ def api(words):
         r"repos/acme/shop/actions/runs\?head_sha=[0-9a-f]{40}&per_page=100&page=([0-9]+)", path
     )
     jobs = re.fullmatch(
-        r"repos/acme/shop/actions/runs/([0-9]+)/jobs\?filter=latest&per_page=100&page=([0-9]+)",
+        r"repos/acme/shop/actions/runs/([0-9]+)/jobs\?filter=latest&per_page=([0-9]+)&page=([0-9]+)",
         path,
     )
     if not query and not jobs:
@@ -121,11 +121,15 @@ def api(words):
     if this.get("fail") and (query or not this.get("runs")):
         print("gh: Server Error (HTTP 502)", file=sys.stderr)
         sys.exit(1)
-    size = int(os.environ.get("STUB_PAGE_SIZE", "100"))
+    if jobs and int(jobs[2]) > 30:
+        # GitHub's answer for a run with 90 jobs and a second attempt (measured on 2026-12-27).
+        print("gh: Server Error (HTTP 502)", file=sys.stderr)
+        sys.exit(1)
+    size = int(os.environ.get("STUB_PAGE_SIZE", jobs[2] if jobs else "100"))
     key, items, page = (
         ("workflow_runs", this["runs"], int(query[1]))
         if query
-        else ("jobs", this["jobs"][jobs[1]], int(jobs[2]))
+        else ("jobs", this["jobs"][jobs[1]], int(jobs[3]))
     )
     print(json.dumps({"total_count": len(items), key: items[(page - 1) * size : page * size]}))
 

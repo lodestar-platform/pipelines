@@ -10,6 +10,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 - `pins-refresh.sh` waits up to about two minutes for a download server that is busy (429 or 5xx) or does not answer. Seven
   seconds were too few: one "503" of a file server turned a project's main branch red and stopped its release.
+- A release goes on after a repeated CI run. GitHub could not list the jobs of such a run in time (502 after 10 seconds, with
+  about 90 jobs), so the image and chart release ended at the tests' result. `ci-runs.sh` now asks for 30 jobs a page.
 
 ## [1.2.0] - 2026-12-27
 

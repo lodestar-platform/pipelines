@@ -16,6 +16,9 @@ set -euo pipefail
 
 CI_PATH=lodestar-platform/pipelines/.github/workflows/reusable-ci.yml
 CALL_SECONDS=60
+# GitHub ends a call after 10 seconds with a 502. For a run with 90 jobs and a second attempt, 100 jobs a page took
+# longer every time; 30 took under 5 seconds.
+JOBS_PER_PAGE=30
 
 die() { # STATUS MESSAGE
   echo "ci-runs: $2" >&2
@@ -82,7 +85,7 @@ look() {
     | .id' "${work}"/runs-*.json | sort -un)"
   [[ -n "${ids}" ]] || return 4
   for id in ${ids}; do
-    pages "repos/${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100" jobs "jobs-${id}" "${JOB_FIELDS}" ||
+    pages "repos/${repo}/actions/runs/${id}/jobs?filter=latest&per_page=${JOBS_PER_PAGE}" jobs "jobs-${id}" "${JOB_FIELDS}" ||
       return 1
     jq -se '[.[].jobs[] | select(.name | endswith("CI OK"))] | length > 0 and all(.conclusion != null)' \
       "${work}/jobs-${id}"-*.json >/dev/null || state=3
