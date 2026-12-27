@@ -30,7 +30,7 @@ import image_release  # noqa: E402
 
 PREDICATES = ROOT / "policy" / "predicates"
 ENVIRONMENTS = ROOT / "policy" / "environments.yaml"
-ENVIRONMENT_NAMES = ("preview", "dev", "qa", "production")
+ENVIRONMENT_NAMES = ("preview", "dev", "qa", "prod")
 NAMESPACE = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
 ISSUER = "https://token.actions.githubusercontent.com"
 WORKFLOW = "lodestar-platform/pipelines/.github/workflows/reusable-build-sign-attest.yml"
@@ -324,8 +324,8 @@ def render(
         )
         gate_planner.need(len(set(namespaces)) == len(namespaces), "a namespace is named twice")
         gate_planner.need(
-            not (own and environment == "production"),
-            "--accept-own-signer is for dev and qa only, not for production",
+            not (own and environment == "prod"),
+            "--accept-own-signer is for dev and qa only, not for prod",
         )
     verify, alias = names(repository)
 

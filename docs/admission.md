@@ -18,7 +18,7 @@ image of such a repository.
 | `--profile` | `lite`, `standard` or `production`: the profile the project releases with |
 | `--repository` | the project, spelled exactly as GitHub spells it (the certificate keeps the case) |
 | `--out` | write `verify-images.yaml` and `deny-image-aliases.yaml` there; without it the policies go to stdout |
-| `--environment` | `preview`, `dev`, `qa` or `production`: what the namespaces are ([Environments](#environments)) |
+| `--environment` | `preview`, `dev`, `qa` or `prod`: what the namespaces are ([Environments](#environments)) |
 | `--namespace` | a namespace of that environment, once for each; needs `--environment`, and it needs this |
 | `--accept-own-signer` | temporary, see below |
 
@@ -115,7 +115,7 @@ identity, the log and GitHub's own bundles are proven by neither.
 
 ## Environments
 
-dev asks for the project's own profile, qa for the stricter of that and `standard`, production always for
+dev asks for the project's own profile, qa for the stricter of that and `standard`, prod always for
 `production`. `policy/environments.yaml` holds the lowest level of each environment; the order is `lite`, `standard`,
 `production`.
 
@@ -123,7 +123,7 @@ dev asks for the project's own profile, qa for the stricter of that and `standar
 |---|---|---|---|
 | `preview`, `dev` | `lite` | `standard` | `production` |
 | `qa` | `standard` | `standard` | `production` |
-| `production` | `production` | `production` | `production` |
+| `prod` | `production` | `production` | `production` |
 
 ```bash
 .tools/venv/bin/python policy/generate/admission_policy.py --profile lite --repository Owner/Repo \
@@ -148,7 +148,7 @@ apart by the label `kubernetes.io/metadata.name`, which the API server sets. Bot
 
 ## The project's own signer (temporary)
 
-It is for dev and qa only: with `--environment production` it is refused.
+It is for dev and qa only: with `--environment prod` it is refused.
 
 `--accept-own-signer` also admits an image with a signature and provenance by the project's own `reusable-build.yml`
 at `main` or a `v*` tag, as the template's policy does today. Such an image needs no SBOM and no statement. It is for

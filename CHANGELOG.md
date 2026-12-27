@@ -8,7 +8,7 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
-- **Admission asks for more proof in qa and production.** `admission_policy.py` takes `--environment` and
+- **Admission asks for more proof in qa and prod.** `admission_policy.py` takes `--environment` and
   `--namespace`, and writes a third policy when the environment's level (`policy/environments.yaml`) is stricter than
   the project's profile (`docs/admission.md`, "Environments"). A cluster enforces this only once the policies are
   applied there.

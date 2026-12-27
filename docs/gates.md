@@ -105,7 +105,7 @@ other key.
 ## What an environment asks
 
 The profile also decides what a cluster admits. dev asks for the project's own profile, qa for at least `standard`,
-production for `production`: [admission.md](admission.md#environments). A cluster enforces this only once the
+prod for `production`: [admission.md](admission.md#environments). A cluster enforces this only once the
 admission policies are applied there.
 
 ## Write an override

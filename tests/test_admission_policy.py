@@ -312,14 +312,14 @@ def test_kyverno_judges_the_alias_policy():
     assert "16 tests passed and 0 tests failed" in done.stdout
 
 
-ENVIRONMENTS = ("preview", "dev", "qa", "production")
+ENVIRONMENTS = ("preview", "dev", "qa", "prod")
 # (profile, environment): the level. Written out, so that a lowered environments.yaml is red.
 LEVELS = {
     "lite": ("lite", "lite", "standard", "production"),
     "standard": ("standard", "standard", "standard", "production"),
     "production": ("production", "production", "production", "production"),
 }
-STRICTER = [("lite", "qa"), ("lite", "production"), ("standard", "production")]
+STRICTER = [("lite", "qa"), ("lite", "prod"), ("standard", "prod")]
 
 
 def options(environment, *namespaces):
@@ -426,10 +426,10 @@ def test_stdout_holds_the_third_policy_too():
     "args",
     [
         ("--environment", "stage", "--namespace", "shop"),
-        ("--environment", "prod", "--namespace", "shop"),
+        ("--environment", "production", "--namespace", "shop"),
         ("--environment", "qa"),
         ("--namespace", "shop"),
-        ("--environment", "qa", "--environment", "production", "--namespace", "shop"),
+        ("--environment", "qa", "--environment", "prod", "--namespace", "shop"),
         ("--environment", "qa", "--namespace", "Shop"),
         ("--environment", "qa", "--namespace", "shop_qa"),
         ("--environment", "qa", "--namespace", "shop\n"),
@@ -438,7 +438,7 @@ def test_stdout_holds_the_third_policy_too():
         ("--environment", "qa", "--namespace", "x" * 64),
         ("--environment", "qa", "--namespace", "shop", "--namespace", "shop"),
         ("--environment", "", "--namespace", "shop"),
-        ("--environment", "production", "--namespace", "shop", "--accept-own-signer"),
+        ("--environment", "prod", "--namespace", "shop", "--accept-own-signer"),
     ],
 )
 def test_bad_environment_options_are_refused_with_one_line(tmp_path, args):
@@ -451,7 +451,7 @@ def test_bad_environment_options_are_refused_with_one_line(tmp_path, args):
 
 
 def test_a_stale_third_file_of_the_same_environment_is_removed_and_nothing_else(tmp_path):
-    keep = ["verify-images-production.yaml", "verify-images-dev.yaml", "other.yaml"]
+    keep = ["verify-images-prod.yaml", "verify-images-dev.yaml", "other.yaml"]
     for name in ["verify-images-qa.yaml", *keep]:
         (tmp_path / name).write_text("old")
     found = generate("standard", tmp_path, *options("qa"))
@@ -464,7 +464,7 @@ def test_without_an_environment_no_file_is_removed(tmp_path):
     assert generate("standard", tmp_path)["verify-images-qa.yaml"] == "old"
 
 
-GOOD = "environments: {preview: lite, dev: lite, qa: standard, production: production}\n"
+GOOD = "environments: {preview: lite, dev: lite, qa: standard, prod: production}\n"
 
 
 @pytest.mark.parametrize(
@@ -494,15 +494,15 @@ def test_the_kind_proof_tries_each_level_in_each_environment():
     found = kind_proof.environment_cases()
     assert len(found) == len(set(found)) == 24
     answers = {(profile, place, case): refusal for profile, place, case, refusal in found}
-    places = ("dev", "qa", "production", "default")
+    places = ("dev", "qa", "prod", "default")
     admitted = {
         "lite": ["dev", "default"],
         "standard": ["dev", "qa", "default"],
-        "production": ["dev", "qa", "production", "default"],
+        "production": ["dev", "qa", "prod", "default"],
     }
     for profile in PROFILES:
         assert [p for p in places if answers[profile, p, "good"] is None] == admitted[profile]
         for place in places:
             assert answers[profile, place, "unsigned"] == kind_proof.NO_SIGNATURE
     assert "qa asks for the profile standard" in answers["lite", "qa", "good"]
-    assert "production asks for the profile production" in answers["standard", "production", "good"]
+    assert "prod asks for the profile production" in answers["standard", "prod", "good"]

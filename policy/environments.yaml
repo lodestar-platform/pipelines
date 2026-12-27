@@ -4,4 +4,4 @@ environments:
   preview: lite
   dev: lite
   qa: standard
-  production: production
+  prod: production

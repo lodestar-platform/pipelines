@@ -45,7 +45,7 @@ NO_SIGNATURE = "no signature"
 VOLUME = "is mounted as a volume"
 SPELLING = "use the lowercase image name"
 # The environments that the proof names, each with the namespace proof-<environment>.
-PLACES = ("dev", "qa", "production")
+PLACES = ("dev", "qa", "prod")
 
 
 def cases(profile: str) -> list[tuple[str, str, dict, str | None]]:
