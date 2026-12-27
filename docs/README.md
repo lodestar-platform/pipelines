@@ -465,6 +465,10 @@ It leaves out what is made for the template and would fail another shape: the ha
 check, and the rules of `check_workflows.py` beside the pins (top-level `permissions: {}`, time limits, expressions in
 `run:`). Scans of code, images and infrastructure belong to [`reusable-ci.yml`](#call-the-shared-ci).
 
+For a code scan beside the baseline, a public repository switches on GitHub's default setup: Settings, Advanced
+Security, CodeQL analysis, Set up, Default. It needs no file. It reports and blocks nothing. A project that calls
+`reusable-ci.yml` leaves it off: its gate `sast` runs CodeQL.
+
 ## Release this repository
 
 1. Every `feat` and `fix` pull request adds its entry under `[Unreleased]` in `CHANGELOG.md`.
