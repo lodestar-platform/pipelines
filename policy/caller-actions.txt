@@ -35,6 +35,7 @@ lodestar-platform/pipelines/.github/actions/check-release@*
 lodestar-platform/pipelines/.github/actions/check-settings@*
 lodestar-platform/pipelines/.github/actions/check-shell@*
 lodestar-platform/pipelines/.github/actions/check-workflow-hardening@*
+lodestar-platform/pipelines/.github/actions/check-workflows@*
 lodestar-platform/pipelines/.github/actions/clear-codeql-settings@*
 lodestar-platform/pipelines/.github/actions/create-image-index@*
 lodestar-platform/pipelines/.github/actions/create-kind-cluster@*
@@ -78,6 +79,7 @@ lodestar-platform/pipelines/.github/actions/verify-release-chart@*
 lodestar-platform/pipelines/.github/actions/verify-release-image@*
 lodestar-platform/pipelines/.github/actions/write-evidence@*
 lodestar-platform/pipelines/.github/workflows/reusable-backend.yml@*
+lodestar-platform/pipelines/.github/workflows/reusable-baseline.yml@*
 lodestar-platform/pipelines/.github/workflows/reusable-build-sign-attest.yml@*
 lodestar-platform/pipelines/.github/workflows/reusable-chart-release.yml@*
 lodestar-platform/pipelines/.github/workflows/reusable-chart.yml@*

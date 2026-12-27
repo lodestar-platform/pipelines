@@ -1,0 +1,330 @@
+"""reusable-baseline.yml: the basic checks for a repository that is not a service."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+from scan_repo import Repo, token
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "infra" / "security"))
+import ci_hardening_lint as lint  # noqa: E402
+
+WORKFLOW = ROOT / ".github/workflows/reusable-baseline.yml"
+ACTIONS = ROOT / ".github/actions"
+CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
+CLEAN = f"""name: CI
+on:
+  push:
+    branches: [main]
+permissions: {{}}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: {CHECKOUT}
+        with:
+          persist-credentials: false
+      - run: echo ok
+"""
+FLOW = ".github/workflows/ci.yml"
+NOT_RUN = "github.event_name == 'pull_request' && github.event.repository.private == false"
+
+
+def jobs() -> dict:
+    return yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)["jobs"]
+
+
+def action(name: str) -> list:
+    return yaml.safe_load((ACTIONS / name / "action.yml").read_text())["runs"]["steps"]
+
+
+# The workflow.
+
+
+def test_it_takes_no_input_and_no_secret_and_reads_only():
+    data = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    assert data["on"] == {"workflow_call": ""}
+    assert data["permissions"] == {}
+    assert sorted(data["jobs"]) == ["dependency-review", "secret-scan", "workflow-lint"]
+    text = WORKFLOW.read_text()
+    assert "continue-on-error" not in text and "secrets." not in text
+    for job in data["jobs"].values():
+        assert job["permissions"] == {"contents": "read"}
+        assert "if" not in job and "needs" not in job
+        checkout = job["steps"][0]
+        assert checkout["with"] == {"persist-credentials": "false", "fetch-depth": "0"}
+
+
+def test_each_job_runs_its_action():
+    uses = {name: [s.get("uses") for s in job["steps"][1:]] for name, job in jobs().items()}
+    assert "$/.github/actions/scan-secrets" in uses["secret-scan"]
+    assert "$/.github/actions/check-workflows" in uses["workflow-lint"]
+    assert "$/.github/actions/review-dependencies" in uses["dependency-review"]
+
+
+def test_the_dependency_review_runs_on_public_pull_requests_and_says_why_it_does_not():
+    steps = jobs()["dependency-review"]["steps"]
+    (review,) = [s for s in steps if "review-dependencies" in s.get("uses", "")]
+    assert review["if"] == NOT_RUN
+    (note,) = [s for s in steps if "run" in s]
+    assert note["if"] == f"!({NOT_RUN})"
+
+
+@pytest.mark.parametrize(
+    ("event", "private", "why"),
+    [("push", "false", "not a pull request"), ("pull_request", "true", "not public")],
+)
+def test_the_reason_is_one_line_of_the_summary(tmp_path, event, private, why):
+    (note,) = [s for s in jobs()["dependency-review"]["steps"] if "run" in s]
+    env = {"PATH": "/usr/bin:/bin", "EVENT_NAME": event, "PRIVATE": private}
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "s")
+    subprocess.run(["bash", "-eo", "pipefail", "-c", note["run"]], env=env, check=True)
+    (line,) = (tmp_path / "s").read_text().splitlines()
+    assert "not run" in line and why in line
+
+
+def test_it_is_offered_by_tag():
+    name = "lodestar-platform/pipelines/.github/workflows/reusable-baseline.yml"
+    assert lint.shared_tag_call(f"{name}@v1.2.0")
+
+
+def test_this_repository_calls_it_on_itself():
+    data = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    assert data["baseline"]["uses"] == "./.github/workflows/reusable-baseline.yml"
+    assert data["baseline"]["permissions"] == {"contents": "read"}
+    assert "baseline" in data["ci-ok"]["needs"]
+
+
+# The workflow lint, run as the action runs it, with the pinned tools and zizmor offline.
+
+
+def lint_project(repo: Repo, event: dict, own: Path = ROOT) -> subprocess.CompletedProcess:
+    """Each step of check-workflows after the installation, until one fails."""
+    temp = repo.path.parent / "runner"
+    python = temp / "pyyaml/bin/python"
+    python.parent.mkdir(parents=True, exist_ok=True)
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    summary = repo.path.parent / "summary"
+    summary.write_text("")
+    outputs: dict[str, str] = {}
+    said = ""
+    values = {
+        "${{ github.action_path }}": str(own / ".github/actions/check-workflows"),
+        "${{ github.event_name }}": event["EVENT_NAME"],
+        "${{ github.event.pull_request.base.sha }}": event.get("BASE_SHA", ""),
+        "${{ github.event.pull_request.base.ref }}": event.get("BASE_REF", ""),
+        "${{ github.event.repository.default_branch }}": "main",
+        "${{ github.token }}": "x",
+    }
+    code = 0
+    for step in action("check-workflows"):
+        if "tools.sh" in step["run"]:
+            continue
+        env = {**repo.env, "RUNNER_TEMP": str(temp), "ZIZMOR_OFFLINE": "true"}
+        env |= {"GITHUB_STEP_SUMMARY": str(summary), "GITHUB_OUTPUT": str(temp / "out")}
+        for name, value in step.get("env", {}).items():
+            for old, new in values.items():
+                value = value.replace(old, new)
+            for key, found in outputs.items():
+                value = value.replace(f"${{{{ steps.files.outputs.{key} }}}}", found)
+            assert "${{" not in value, value
+            env[name] = value
+        (temp / "out").write_text("")
+        done = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+            cwd=repo.path,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        said += done.stdout + done.stderr
+        outputs |= dict(li.split("=", 1) for li in (temp / "out").read_text().splitlines())
+        code = done.returncode
+        if code:
+            break
+    result = subprocess.CompletedProcess([], code, said, "")
+    result.summary = summary.read_text()
+    return result
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return Repo(tmp_path)
+
+
+def test_a_clean_repository_passes(repo):
+    repo.commit({FLOW: CLEAN})
+    done = lint_project(repo, repo.main())
+    assert done.returncode == 0, done.stdout
+
+
+def test_a_repository_without_workflows_passes_and_says_so(repo):
+    repo.commit({"README.md": "x\n"})
+    done = lint_project(repo, repo.main())
+    assert done.returncode == 0, done.stdout
+    assert "no workflow" in done.summary
+
+
+def test_an_action_without_a_workflow_is_checked(repo):
+    repo.commit(
+        {
+            ".github/actions/a/action.yml": (
+                "name: a\ndescription: a\nruns:\n  using: composite\n  steps:\n"
+                "    - uses: actions/checkout@v7\n"
+            )
+        }
+    )
+    done = lint_project(repo, repo.main())
+    assert done.returncode != 0 and "rule a" in done.stdout, done.stdout
+
+
+def test_a_repository_without_the_templates_shape_passes(repo):
+    """No top-level permissions rule, no time limit, no rule on expressions: only the pins."""
+    text = CLEAN.replace("permissions: {}\n", "").replace(
+        "- run: echo ok", "- run: echo ${{ github.job }}"
+    )
+    repo.commit({FLOW: text})
+    done = lint_project(repo, repo.main())
+    assert "rule " not in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize(
+    "uses",
+    [
+        "actions/checkout@v7",
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "lodestar-platform/pipelines/.github/actions/scan-secrets@v1.0.0",
+    ],
+)
+def test_an_unpinned_action_is_red(repo, uses):
+    repo.commit({FLOW: CLEAN.replace(CHECKOUT, uses)})
+    done = lint_project(repo, repo.main())
+    assert done.returncode != 0 and "rule a" in done.stdout, done.stdout
+
+
+def test_a_shared_workflow_at_a_final_tag_passes(repo):
+    name = "lodestar-platform/pipelines/.github/workflows/reusable-baseline.yml"
+    call = f"""  baseline:
+    permissions:
+      contents: read
+    uses: {name}@v1.2.0
+"""
+    repo.commit({FLOW: CLEAN + call})
+    done = lint_project(repo, repo.main())
+    assert done.returncode == 0, done.stdout
+
+
+def test_a_broken_expression_is_red(repo):
+    repo.commit({FLOW: CLEAN.replace("echo ok", "echo ${{ github.nonsense }}")})
+    done = lint_project(repo, repo.main())
+    assert done.returncode != 0 and "nonsense" in done.stdout, done.stdout
+
+
+# A finding that only zizmor has.
+TRIGGER = CLEAN.replace("on:\n", "on:\n  pull_request_target:\n")
+
+
+def test_a_zizmor_finding_is_red(repo):
+    repo.commit({FLOW: TRIGGER})
+    done = lint_project(repo, repo.main())
+    assert done.returncode != 0 and "dangerous-triggers" in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize(
+    ("files", "said"),
+    [
+        (
+            {FLOW: TRIGGER.replace("on:", "on: # zizmor: ignore[dangerous-triggers]")},
+            "skips a check",
+        ),
+        (
+            {
+                FLOW: TRIGGER,
+                ".github/zizmor.yml": "rules: {dangerous-triggers: {disable: true}}\n",
+            },
+            "dangerous-triggers",
+        ),
+        (
+            {
+                FLOW: CLEAN.replace("echo ok", "echo ${{ github.nonsense }}"),
+                ".github/actionlint.yaml": "paths: {'**/*': {ignore: ['nonsense']}}\n",
+            },
+            "nonsense",
+        ),
+        (
+            {
+                FLOW: CLEAN.replace(
+                    "echo ok", "|\n          # shellcheck disable=SC2086\n          echo $HOME"
+                )
+            },
+            "skips a check",
+        ),
+        (
+            {FLOW: CLEAN.replace("echo ok", "echo $HOME"), ".shellcheckrc": "disable=SC2086\n"},
+            "SC2086",
+        ),
+    ],
+    ids=[
+        "zizmor-comment",
+        "zizmor-config",
+        "actionlint-config",
+        "shellcheck-comment",
+        "shellcheckrc",
+    ],
+)
+def test_a_pull_request_cannot_hide_its_own_finding(repo, files, said):
+    base = repo.commit({FLOW: CLEAN})
+    repo.commit(files)
+    done = lint_project(repo, repo.pull_request(base))
+    assert done.returncode != 0 and said in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize("missing", ["actionlint", "shellcheck", "zizmor"])
+def test_a_missing_tool_is_red(repo, tmp_path, missing):
+    own = tmp_path / "own"
+    (own / ".tools/bin").mkdir(parents=True)
+    for name in (".github", "scripts", "infra", "policy"):
+        (own / name).symlink_to(ROOT / name)
+    for name in {"actionlint", "shellcheck", "zizmor"} - {missing}:
+        (own / ".tools/bin" / name).symlink_to(ROOT / ".tools/bin" / name)
+    repo.commit({FLOW: CLEAN})
+    repo.env["PATH"] = "/usr/bin:/bin"
+    done = lint_project(repo, repo.main(), own)
+    assert done.returncode != 0 and f"no {missing}" in done.stdout, done.stdout
+
+
+def test_a_list_that_is_empty_although_there_are_workflows_is_red(repo, tmp_path):
+    """The script that lints takes the number from the step that listed the files."""
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    (lists / "workflows").write_text("")
+    argv = ["bash", str(ROOT / "scripts/ci/workflow-lint.sh"), "actionlint", str(lists)]
+    for count in ("1", ""):
+        env = {**os.environ, "EXPECTED_FILES": count}
+        assert subprocess.run(argv, env=env, capture_output=True).returncode == 1, count
+
+
+def test_the_secret_scan_is_red_on_a_secret(repo, tmp_path):
+    base = repo.commit({"a": "a\n"})
+    secret = token()
+    repo.commit({"b": f"token = {secret}\n"})
+    (step,) = [s for s in action("scan-secrets") if "secret_scan.py" in s["run"]]
+    env = {**repo.env, **repo.pull_request(base), "OWN": str(ROOT)}
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "s")
+    done = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]],
+        cwd=repo.path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1 and secret not in done.stdout + done.stderr
+    assert "github-pat" in done.stdout, json.dumps(done.stdout)

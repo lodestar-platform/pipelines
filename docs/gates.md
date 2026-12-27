@@ -353,6 +353,11 @@ configuration file. `kyverno test` fails when the policy tests hold no result at
 inside a checked file (`# shellcheck disable=...`, `# hadolint ignore=...`, `# yamllint disable...`) stay allowed: a
 reader of the change sees them.
 
+## The baseline is no profile
+
+`reusable-baseline.yml` is for a repository that is not a service ([README.md](README.md#the-baseline)). It has no
+`project.yaml`, no planner, no gate modes and no override. Every part is on and a failed part makes the run red.
+
 ## The security scans
 
 `reusable-security.yml` runs whatever changed, one job for each scanner, without any code of the project. Each has

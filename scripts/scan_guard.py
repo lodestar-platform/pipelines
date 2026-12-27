@@ -6,6 +6,9 @@ Usage: scan_guard.py KIND [ARG...], in the project's checkout with its whole his
                     and the excepted packages (.github/dependency-review-exceptions.txt)
   workflows OUT     the workflows and actions to check, and zizmor's configuration, into OUT;
                     zizmor also reads the Dependabot settings
+  any-workflows OUT  the same for reusable-baseline.yml: a project without workflows is no error,
+                    a new `shellcheck disable` comment is refused too, and the numbers of files
+                    are outputs: `checked`, `workflows`, `zizmor`
   hardening LIST    infra/security/ci_hardening_lint.py over LIST, without osv-coverage
   pins              which rows to check, and whether there are Python locks
   config OUT        the scanners' configuration into OUT/config.yaml
@@ -55,6 +58,7 @@ EXCEPTIONS = ".github/dependency-review-exceptions.txt"
 ZIZMOR = (".github/zizmor.yml", ".github/zizmor.yaml", "zizmor.yml", "zizmor.yaml")
 ACTIONLINT = (".github/actionlint.yaml", ".github/actionlint.yml")
 ZIZMOR_SKIP = r"zizmor:[[:space:]]*ignore"
+SHELLCHECK_SKIP = r"shellcheck[[:space:]][^#]*disable="
 CHECKOV_SKIP = r"(checkov|bridgecrew|cortex):skip|(checkov\.io|bridgecrew\.(cloud|io))/skip"
 VALUES = "ci/scan-iac.yaml"
 IDENTITY = "ci/identity.yaml"
@@ -272,7 +276,11 @@ def zizmor_config(raw: bytes, tagged: set[str]) -> bytes:
     return yaml.safe_dump(data).encode()
 
 
-def workflows(args: list[str]) -> None:
+def any_workflows(args: list[str]) -> None:
+    workflows(args, baseline=True)
+
+
+def workflows(args: list[str], baseline: bool = False) -> None:
     import yaml
 
     sys.path.insert(0, str(OWN / "infra/security"))
@@ -286,7 +294,7 @@ def workflows(args: list[str]) -> None:
         if name.startswith(".github/") and mode != "100644" and mode != "100755":
             raise Refused(f"{shown(name)}: a link or submodule under .github")
     flows = sorted(n for n in tracked if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", n))
-    if not flows:
+    if not flows and not baseline:
         raise Refused("no workflow under .github/workflows: nothing to check")
     queue = flows + sorted(n for n in tracked if re.fullmatch(r"\.github/(.+/)?action\.ya?ml", n))
     checked: set[str] = set()
@@ -317,7 +325,12 @@ def workflows(args: list[str]) -> None:
             queue += found
     dependabot = [n for n in (".github/dependabot.yml", ".github/dependabot.yaml") if n in tracked]
     zizmor = sorted([*checked, *dependabot])
-    refuse_new(base, ZIZMOR_SKIP, [f":(literal){name}" for name in zizmor])
+    # An empty list of paths would make git grep read everything.
+    if zizmor:
+        refuse_new(base, ZIZMOR_SKIP, [f":(literal){name}" for name in zizmor])
+    # actionlint hands the run scripts to shellcheck, which takes such a comment.
+    if baseline and checked:
+        refuse_new(base, SHELLCHECK_SKIP, [f":(literal){name}" for name in sorted(checked)])
     config = next((c for c in (content(base, n) for n in ZIZMOR) if c is not None), None)
     if config is not None:
         summary("zizmor: the configuration of the default branch applies")
@@ -331,6 +344,10 @@ def workflows(args: list[str]) -> None:
     for name, found in lists.items():
         text = "".join(f"{one}\0" for one in found)
         (out / name).write_text(text, encoding="utf-8", errors="surrogateescape")
+    if baseline:
+        output(checked=str(len(checked)), workflows=str(len(flows)), zizmor=str(len(zizmor)))
+        if not checked:
+            summary("workflow lint: no workflow or action in this repository")
     print(f"scan_guard: {len(flows)} workflows and {len(checked) - len(flows)} actions")
 
 
@@ -588,6 +605,7 @@ def verdict(args: list[str]) -> int:
 KINDS = {
     "licences": (licences, 0),
     "workflows": (workflows, 1),
+    "any-workflows": (any_workflows, 1),
     "hardening": (hardening, 1),
     "pins": (pins, 0),
     "config": (config, 1),

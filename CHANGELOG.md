@@ -6,6 +6,12 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- **A baseline of checks for every repository.** `reusable-baseline.yml` scans for secrets, lints the workflows (every
+  `uses:` pinned, actionlint, zizmor) and reviews the new dependencies of a public repository's pull request. It needs
+  no file of the repository ([docs/README.md](docs/README.md), "The baseline").
+
 ## [1.1.0] - 2026-12-27
 
 ### Added

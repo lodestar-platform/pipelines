@@ -61,5 +61,6 @@ N5.2 infra/security/scan-vulnerabilities.sh:GROUPING  # frozen script
 # Names a tool or platform defines, and code of another language inside a shell file.
 N3.3 scripts/lib/common.sh:LC_ALL  # upstream name: the POSIX locale variable, read to choose UTF-8 or ASCII glyphs
 N3.3 scripts/release/cut-release-pr.sh:GH_REPO  # upstream name: the repository gh reads, checked before the first gh call
+N3.3 scripts/ci/workflow-lint.sh:GH_TOKEN  # upstream name: the token zizmor reads for its online audits, checked before the run
 N5.2 infra/security/local/scan-iac.sh:f.lower  # a different concept: a Python call inside the program the script holds, not a shell function
 N2.4 tests/scripts/fixtures/chart-gate/pass-minimal/charts/app/Chart.yaml  # upstream name: Helm reads only Chart.yaml
