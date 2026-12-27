@@ -70,6 +70,16 @@ asked() { cat "${STUB_ROUNDS}.count"; }
   for f in runs-1 runs-2 jobs-1-1 jobs-1-2 jobs-2-1 jobs-2-2; do [ -s "${OUT}/${f}.json" ]; done
 }
 
+@test "a run with 90 jobs is asked in pages that GitHub answers in time" {
+  local many
+  many="$(jq -nc '[range(89) | {id: ., run_id: 1, name: "ci / job \(.)", conclusion: "success"}] + [{id: 89, run_id: 1, name: "ci / CI OK", conclusion: "success"}]')"
+  rounds "$(a_round "$(a_run 1)" 1 "${many}")"
+  ask
+  [ "${status}" -eq 0 ]
+  [ "$(asked)" -eq 1 ]
+  [ "$(jq -s '[.[].jobs[]] | length' "${OUT}"/jobs-1-*.json)" -eq 90 ]
+}
+
 @test "evidence.py reads what it writes" {
   rounds "$(a_round "$(a_run 1)" 1 "$(jobs 1 '"success"')")"
   ask
