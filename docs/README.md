@@ -5,6 +5,7 @@
 Reusable GitHub Actions workflows for the platform's repositories. So far it holds the foundations and the
 gates ([gates.md](gates.md): profiles, overrides, the planner and the final check;
 [gates-today.md](gates-today.md): the template's checks today beside `production`).
+What to do when a release, a candidate or a gate goes wrong is in [runbooks.md](runbooks.md).
 
 | Path | What it is |
 |---|---|

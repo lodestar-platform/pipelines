@@ -1,0 +1,114 @@
+# Runbooks
+
+What to do, step by step, with the shared CI: move a project to another release, go back to the one before, deal
+with a red candidate or a faulty release, and relax a gate for a while. How each part works is in
+[README.md](README.md) and [gates.md](gates.md).
+
+| You want to | Go to |
+|---|---|
+| publish a release of this repository | [Release this repository](README.md#release-this-repository) |
+| know why the candidate run is red | [The candidate run is red](#the-candidate-run-is-red) |
+| move a project to another release | [Move a project to a release](#move-a-project-to-a-release) |
+| undo such a move | [Go back to the release before](#go-back-to-the-release-before) |
+| repair a release that is already published | [A published release has a fault](#a-published-release-has-a-fault) |
+| relax a gate for a while | [Relax a gate with an override](#relax-a-gate-with-an-override) |
+
+The commands below run in the root of the project that calls the shared CI, unless a step says otherwise. They need
+`gh`, signed in.
+
+## The candidate run is red
+
+`make candidate-run` in this repository ended with exit 1, and the status `candidate` on the release pull request says
+`failure`. Nothing is published, so nothing has to be taken back.
+
+1. Open the draft pull request that the status links to. It is closed, but its checks stay readable.
+2. Read the errors of its failed runs. `BRANCH` is the draft's branch, `candidate/pipelines-SHORT`:
+
+   ```bash
+   gh run list --repo OWNER/PROJECT --branch BRANCH --json databaseId,name,conclusion
+   gh run view RUN_ID --repo OWNER/PROJECT --log-failed
+   ```
+
+3. Decide whose fault it is. Look at the newest run on the project's main branch:
+   - red there with the same error: the project's fault. Repair the project first;
+   - green there: the candidate's fault. Repair it here by a pull request with its changelog entry.
+4. The merge moves the release pull request to a new commit, and the old status no longer counts. Run
+   `make candidate-run` again.
+
+The candidate run sees only what its project uses. A project with the profile `lite` runs neither the gates that
+`lite` leaves out nor their rules on pull requests. Choose a project with the profile that the change touches.
+
+## Move a project to a release
+
+Renovate opens this pull request for a project that extends [the preset](renovate.md). By hand:
+
+1. Read the release's section in [CHANGELOG.md](../CHANGELOG.md).
+2. List every reference. All of them move together:
+
+   ```bash
+   git grep -n 'lodestar-platform/pipelines/' -- .github
+   ```
+
+3. Change each tag `@vX.Y.Z`. A reference by commit needs the new tag's commit, and the tag in its comment:
+
+   ```bash
+   gh api repos/lodestar-platform/pipelines/commits/vX.Y.Z --jq .sha
+   ```
+
+4. Open a pull request. Expected: the check ending in ` / CI OK` and the project's own `CI OK` are green.
+5. After the merge, read every run on the main branch, not only CI. The release workflow doesn't run on a pull request,
+   so the merge is the first time the new version builds and signs this project's images.
+
+Some files count from the main branch on purpose, so that a pull request can't lower its own bar: the profile,
+the overrides and the scanners' ignore lists. A change to them shows its effect only after its merge.
+
+## Go back to the release before
+
+A project goes back by a pull request, like any other change. No tag is moved or deleted.
+
+1. Find the commit that moved the project, and revert it on a branch:
+
+   ```bash
+   git log --oneline -5 -- .github/workflows
+   git switch -c fix/previous-shared-ci
+   git revert --no-edit COMMIT
+   ```
+
+2. Check that every reference names the old release again, with the `git grep` above.
+3. Open the pull request and merge it when it is green.
+
+Images that the newer release signed stay valid: the [admission policy](admission.md) accepts every final tag of
+the shared workflow. Renovate may offer the newer release again: leave that pull request unmerged until the repaired
+release is out.
+
+## A published release has a fault
+
+A published release is immutable, and a `v*` tag of this repository is never deleted or moved: projects name it, and
+signatures hold its name. The repair is always the next patch release.
+
+1. Tell the projects that use it to go back, or to wait with the move.
+2. Repair the fault here by a pull request, with a test that is red without the repair and a changelog entry.
+3. [Release](README.md#release-this-repository) the patch version, with the candidate run on a project that showed the
+   fault.
+4. Move the projects to it.
+
+This happened with 1.0.0: `CI OK` was red on every pull request in the profiles `standard` and `production`, because
+the advisory gate `ai-review` had no job. The trial project used `lite`, which leaves that gate out. 1.0.1 repaired it,
+and a test now checks the plan of every profile against the jobs of `reusable-ci.yml`.
+
+## Relax a gate with an override
+
+For a gate that is red for a known reason and for a limited time. The four floor gates can't be relaxed.
+
+1. Write down the reason, as an ADR in the project or behind an https link.
+2. Add an entry to `.github/gate-overrides.yaml` ([the format](gates.md#write-an-override)). `expires` is at most
+   90 days ahead.
+3. Open a pull request with this change alone and merge it. The gate is still as strict as before on this pull request:
+   a relaxation counts only once it is on the main branch. If the same gate is red here too, it can't be merged this
+   way. Repair the gate, or let the repository's owner decide.
+4. Check the next pull request: the planning job's summary names the override.
+5. Remove the entry before its end date. **An expired entry makes main's runs red**, and pull requests that keep it. The
+   [weekly report](README.md#the-weekly-override-report) lists the ones that ended.
+
+An override for the context `main` can leave a release without a passed statement for that gate. The admission policy of
+the profile `production` then refuses the images.
