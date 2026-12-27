@@ -6,6 +6,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-27
+
 ### Added
 
 - **A baseline of checks for every repository.** `reusable-baseline.yml` scans for secrets, lints the workflows (every
