@@ -16,8 +16,10 @@ def named($kind):
   else word(dns_label + "(\\." + dns_label + ")*") and length <= 253
   end;
 
+# An unknown key too: with a misspelt "resources" the entry would count for every resource.
 def resources_are_exact:
-  all(.[] | objects | select(has("resources")) | .resources;
+  all(.[] | objects; (keys - ["id", "reason", "resources"]) == [])
+  and all(.[] | objects | select(has("resources")) | .resources;
     type == "array" and length > 0 and all(.[];
       type == "object" and (keys - ["kind", "name", "namespace"]) == []
       and (.kind | word("[A-Z][A-Za-z0-9]*"))

@@ -668,6 +668,19 @@ YAML
   [ ! -s "${KUBESCAPE_ARGV}" ]
 }
 
+@test "without run.sh a misspelt resources stops the scan, instead of excepting the control everywhere" {
+  _stub_kubescape 0
+  root="$(_repo)"
+  local key
+  for key in resource Resources; do
+    echo "exceptions: {kubescape: [{id: C-0015, reason: r, ${key}: [{kind: Role, name: a}]}]}" >"${BATS_TEST_TMPDIR}/c.yaml"
+    CONFIG_FILE="${BATS_TEST_TMPDIR}/c.yaml" PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+    [ "${status}" -eq 2 ] || { echo "${key}: ${status}"; return 1; }
+    [[ "${output}" == *"exceptions.kubescape: "* ]]
+  done
+  [ ! -s "${KUBESCAPE_ARGV}" ]
+}
+
 @test "a resource of an exception that excepted no finding is warned about, and the scan does not fail for it" {
   _stub_kubescape 0
   root="$(_repo)"
