@@ -34,7 +34,10 @@ jobs:
       - run: echo ok
 """
 FLOW = ".github/workflows/ci.yml"
-NOT_RUN = "github.event_name == 'pull_request' && github.event.repository.private == false"
+NOT_RUN = (
+    "github.event_name == 'pull_request' && "
+    "format('{0}', github.event.repository.private) == 'false'"
+)
 
 
 def jobs() -> dict:
@@ -79,7 +82,11 @@ def test_the_dependency_review_runs_on_public_pull_requests_and_says_why_it_does
 
 @pytest.mark.parametrize(
     ("event", "private", "why"),
-    [("push", "false", "not a pull request"), ("pull_request", "true", "not public")],
+    [
+        ("push", "false", "not a pull request"),
+        ("push", "", "not a pull request"),
+        ("pull_request", "true", "not public"),
+    ],
 )
 def test_the_reason_is_one_line_of_the_summary(tmp_path, event, private, why):
     (note,) = [s for s in jobs()["dependency-review"]["steps"] if "run" in s]
@@ -88,6 +95,16 @@ def test_the_reason_is_one_line_of_the_summary(tmp_path, event, private, why):
     subprocess.run(["bash", "-eo", "pipefail", "-c", note["run"]], env=env, check=True)
     (line,) = (tmp_path / "s").read_text().splitlines()
     assert "not run" in line and why in line
+
+
+@pytest.mark.parametrize("private", ["", "null"])
+def test_a_pull_request_that_does_not_say_whether_it_is_public_is_red(tmp_path, private):
+    (note,) = [s for s in jobs()["dependency-review"]["steps"] if "run" in s]
+    env = {"PATH": "/usr/bin:/bin", "EVENT_NAME": "pull_request", "PRIVATE": private}
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "s")
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", note["run"]], env=env)
+    assert done.returncode != 0
+    assert "does not say whether the repository is public" in (tmp_path / "s").read_text()
 
 
 def test_it_is_offered_by_tag():
@@ -193,7 +210,7 @@ def test_a_repository_without_the_templates_shape_passes(repo):
     )
     repo.commit({FLOW: text})
     done = lint_project(repo, repo.main())
-    assert "rule " not in done.stdout, done.stdout
+    assert "check_workflows: 1 files, no problem" in done.stdout, done.stdout
 
 
 @pytest.mark.parametrize(
@@ -285,6 +302,69 @@ def test_a_pull_request_cannot_hide_its_own_finding(repo, files, said):
     repo.commit(files)
     done = lint_project(repo, repo.pull_request(base))
     assert done.returncode != 0 and said in done.stdout, done.stdout
+
+
+def step(run: str) -> str:
+    """CLEAN with this YAML as its only `run:`."""
+    return CLEAN.replace("      - run: echo ok\n", f"      - run: {run}\n")
+
+
+HIDDEN = {
+    "folded": step(">\n          # shellcheck\n          disable=SC2086\n\n          echo $HOME"),
+    "escaped": step('"# shellcheck dis\\x61ble=SC2086\\necho $HOME"'),
+    "hash-before": step(
+        '|\n          # shellcheck source="a#b" disable=SC2086\n          echo $HOME'
+    ),
+}
+ACTION = ".github/actions/a/action.yml"
+COMPOSITE = "name: a\ndescription: a\nruns:\n  using: composite\n  steps:\n"
+
+
+@pytest.mark.parametrize("where", [FLOW, ACTION])
+@pytest.mark.parametrize("how", sorted(HIDDEN))
+def test_a_pull_request_cannot_write_a_shellcheck_directive_that_yaml_hides(repo, how, where):
+    text = HIDDEN[how]
+    if where != FLOW:
+        text = COMPOSITE + "    - shell: bash\n      run:" + text.partition("      - run:")[2]
+    base = repo.commit({FLOW: CLEAN})
+    repo.commit({where: text})
+    done = lint_project(repo, repo.pull_request(base))
+    assert done.returncode != 0 and "skips a check" in done.stdout, done.stdout
+
+
+def test_a_shellcheck_directive_of_the_base_stays(repo):
+    base = repo.commit({FLOW: HIDDEN["folded"]})
+    repo.commit({FLOW: HIDDEN["folded"] + "# more\n"})
+    done = lint_project(repo, repo.pull_request(base))
+    assert done.returncode == 0, done.stdout
+
+
+def docker_action(image: str) -> str:
+    return f"name: a\ndescription: a\nruns:\n  using: docker\n  image: {image}\n"
+
+
+@pytest.mark.parametrize(
+    ("image", "red"),
+    [
+        ("docker://alpine:3", True),
+        (f"docker://alpine@sha256:{'0' * 64}", False),
+        ("Dockerfile", False),
+    ],
+)
+def test_the_image_of_a_docker_action_needs_a_digest(repo, image, red):
+    repo.commit({ACTION: docker_action(image)})
+    done = lint_project(repo, repo.main())
+    assert (done.returncode != 0) == red, done.stdout
+    assert ("rule a" in done.stdout) == red, done.stdout
+
+
+def test_towards_another_branch_the_default_branch_s_configuration_counts(repo):
+    repo.git("update-ref", "refs/remotes/origin/main", repo.commit({FLOW: CLEAN}))
+    weak = "rules: {dangerous-triggers: {disable: true}}\n"
+    base = repo.commit({".github/zizmor.yml": weak})
+    repo.commit({FLOW: TRIGGER})
+    done = lint_project(repo, {**repo.pull_request(base), "BASE_REF": "feature"})
+    assert done.returncode != 0 and "dangerous-triggers" in done.stdout, done.stdout
 
 
 @pytest.mark.parametrize("missing", ["actionlint", "shellcheck", "zizmor"])

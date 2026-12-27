@@ -7,8 +7,8 @@ Usage: scan_guard.py KIND [ARG...], in the project's checkout with its whole his
   workflows OUT     the workflows and actions to check, and zizmor's configuration, into OUT;
                     zizmor also reads the Dependabot settings
   any-workflows OUT  the same for reusable-baseline.yml: a project without workflows is no error,
-                    a new `shellcheck disable` comment is refused too, and the numbers of files
-                    are outputs: `checked`, `workflows`, `zizmor`
+                    a new `shellcheck disable` comment is refused too (in the file and in a parsed
+                    `run:`), and the numbers of files are outputs: `checked`, `workflows`, `zizmor`
   hardening LIST    infra/security/ci_hardening_lint.py over LIST, without osv-coverage
   pins              which rows to check, and whether there are Python locks
   config OUT        the scanners' configuration into OUT/config.yaml
@@ -58,7 +58,9 @@ EXCEPTIONS = ".github/dependency-review-exceptions.txt"
 ZIZMOR = (".github/zizmor.yml", ".github/zizmor.yaml", "zizmor.yml", "zizmor.yaml")
 ACTIONLINT = (".github/actionlint.yaml", ".github/actionlint.yml")
 ZIZMOR_SKIP = r"zizmor:[[:space:]]*ignore"
-SHELLCHECK_SKIP = r"shellcheck[[:space:]][^#]*disable="
+SHELLCHECK_SKIP = r"shellcheck[[:space:]].*disable="
+# The same in the text of a `run:` as YAML gives it, which is what actionlint hands to ShellCheck.
+SHELLCHECK_DIRECTIVE = re.compile(r"#\s*shellcheck\s.*disable=")
 CHECKOV_SKIP = r"(checkov|bridgecrew|cortex):skip|(checkov\.io|bridgecrew\.(cloud|io))/skip"
 VALUES = "ci/scan-iac.yaml"
 IDENTITY = "ci/identity.yaml"
@@ -276,6 +278,35 @@ def zizmor_config(raw: bytes, tagged: set[str]) -> bytes:
     return yaml.safe_dump(data).encode()
 
 
+def run_texts(node: object):
+    """Every `run:` text anywhere in a parsed file."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "run" and isinstance(value, str):
+                yield value
+            yield from run_texts(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from run_texts(value)
+
+
+def directives(commit: str, names: set[str]) -> Counter:
+    """(file, line) of each ShellCheck directive in the parsed `run:` texts of the commit."""
+    import yaml
+
+    found: Counter = Counter()
+    for name in names:
+        try:
+            data = yaml.safe_load(content(commit, name) or b"")
+        except (yaml.YAMLError, RecursionError):
+            continue  # of the base: what cannot be read excuses nothing
+        for script in run_texts(data):
+            for line in script.split("\n"):
+                if SHELLCHECK_DIRECTIVE.search(line):
+                    found[name, line.strip()] += 1
+    return found
+
+
 def any_workflows(args: list[str]) -> None:
     workflows(args, baseline=True)
 
@@ -331,6 +362,11 @@ def workflows(args: list[str], baseline: bool = False) -> None:
     # actionlint hands the run scripts to shellcheck, which takes such a comment.
     if baseline and checked:
         refuse_new(base, SHELLCHECK_SKIP, [f":(literal){name}" for name in sorted(checked)])
+        if pull_request():
+            new = directives("HEAD", checked) - directives(base, checked)
+            if new:
+                names = ", ".join(sorted({shown(name) for name, _ in new}))
+                raise Refused(f"a pull request cannot add a comment that skips a check: {names}")
     config = next((c for c in (content(base, n) for n in ZIZMOR) if c is not None), None)
     if config is not None:
         summary("zizmor: the configuration of the default branch applies")

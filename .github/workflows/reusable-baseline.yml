@@ -47,13 +47,22 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: $/.github/actions/review-dependencies
-        if: github.event_name == 'pull_request' && github.event.repository.private == false
+        if: github.event_name == 'pull_request' && format('{0}', github.event.repository.private) == 'false'
       - name: Say why there is no dependency review
-        if: "!(github.event_name == 'pull_request' && github.event.repository.private == false)"
+        if: "!(github.event_name == 'pull_request' && format('{0}', github.event.repository.private) == 'false')"
         env:
           EVENT_NAME: ${{ github.event_name }}
           PRIVATE: ${{ github.event.repository.private }}
         run: |
-          why="this is not a pull request"
-          [[ "$PRIVATE" == false ]] || why="the repository is not public"
+          failed=0
+          if [[ "$EVENT_NAME" != pull_request ]]; then
+            why="this is not a pull request"
+          elif [[ "$PRIVATE" == true ]]; then
+            why="the repository is not public"
+          else
+            why="the event does not say whether the repository is public"
+            failed=1
+            echo "::error::dependency review: not run, $why"
+          fi
           echo "dependency review: not run, $why" >>"$GITHUB_STEP_SUMMARY"
+          exit "$failed"

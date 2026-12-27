@@ -184,12 +184,20 @@ class File:
                 self.check_job(name, node, job, declared)
                 steps += items(job.get("steps"))
         else:
-            steps = items(pairs(top.get("runs")).get("steps"))
+            runs = pairs(top.get("runs"))
+            self.check_image(runs.get("image"))
+            steps = items(runs.get("steps"))
         for step in steps:
             self.check_step(pairs(step), declared)
         if not self.project:
             self.check_own_repository()
         return sorted(self.problems)
+
+    def check_image(self, image: yaml.Node | None) -> None:
+        """A Docker action's image from a registry needs a digest; a Dockerfile is of the commit."""
+        target = text_of(image)
+        if target.lower().startswith("docker://") and not PINNED_IMAGE.fullmatch(target):
+            self.add(image, "a", f"pin `{target}` to its sha256 digest")
 
     def check_inputs(self, top: dict[str, yaml.Node]) -> set[str]:
         """Rule d for the inputs `required...`; those that every event of the workflow declares."""

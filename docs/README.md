@@ -988,7 +988,8 @@ The project is the contract. Below `project-root` it holds:
 
 - **a.** A step that uses an action by a tag, a branch or a short commit. Use the full commit with a `# vX.Y.Z`
   comment. An action of this repository is `$/.github/actions/<name>`, and that folder holds its `action.yml`; no
-  other `$/` path is accepted. A `docker://` image needs its sha256 digest. `./` is refused: in a called workflow it
+  other `$/` path is accepted. A `docker://` image needs its sha256 digest, also as the
+  `runs.image` of a Docker action. `./` is refused: in a called workflow it
   is the caller's file.
 - **b.** A job that calls a workflow other than `./.github/workflows/<file>`, or a file that is not there.
 - **c.** A `uses:`, `repository:` or shell text that names this repository.
