@@ -57,6 +57,9 @@ gates:
   iac-scan:
     pull_request: {mode: advisory}
     main: {mode: advisory}
+  kubernetes-scan:
+    pull_request: {mode: advisory}
+    main: {mode: advisory}
   sbom:
     pull_request: {mode: "off", reason: runs on main}
     main: {mode: required}

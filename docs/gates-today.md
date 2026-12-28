@@ -31,7 +31,8 @@ reason. "Verdict" compares `production` with today.
 | `kind` | required | off | `reusable-kind.yml`: `kind`; `ci.yml`: `kind` runs on pull requests only | required / required | stronger on main |
 | `live-suite` | advisory | required | `reusable-live.yml`: `live`, `live-astro` | advisory / required | same |
 | `sast` | required job, off when `CODE_SECURITY` is `off` | the same | `security.yml`: `codeql`. A rule that blocks on findings: not found | required / required | stronger: new high and critical findings block |
-| `iac-scan` | advisory | advisory | `security.yml`: `advisory` (checkov, kubescape); only a tool error fails | required / required | stronger |
+| `iac-scan` | advisory | advisory | `security.yml`: `advisory` (checkov); only a tool error fails | required / required | stronger |
+| `kubernetes-scan` | advisory | advisory | `security.yml`: `advisory` (kubescape); only a tool error fails | required / required | stronger: a finding without an exception blocks |
 | `sbom` | off | required | `reusable-build.yml`: `sbom`, `attest-sbom` | off / required | same |
 | `vulnerability` | off | required at `high`, fixed findings only; VEX advisory | `reusable-build.yml`: `grype`; `release.yml`: `vex`; `infra/security/grype.yaml` | off / required, `medium`, VEX | stronger |
 | `licences` | off | advisory | `release.yml`: `grant` | off / required | stronger |
