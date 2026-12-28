@@ -32,7 +32,10 @@ def outcome(package: dict, update: str) -> dict:
     result = top | {"pinDigests": package["datasource"] in ("github-tags", "docker")}
     for rule in CONFIG["packageRules"]:
         matchers = {k for k in rule if k.startswith("match")}
-        assert matchers <= {"matchPackageNames", "matchUpdateTypes"}, "teach outcome() this one"
+        known = {"matchPackageNames", "matchUpdateTypes", "matchDepNames"}
+        assert matchers <= known, "teach outcome() this one"
+        if package["name"] not in rule.get("matchDepNames", [package["name"]]):
+            continue
         names = rule.get("matchPackageNames", ["*"])
         if not any(matches(p, package["name"]) for p in names):
             continue
@@ -83,6 +86,15 @@ def test_updates_are_grouped_but_a_major_is_alone(package):
 def test_every_title_is_fix_deps(package):
     result = outcome(package, "patch")
     assert (result["semanticCommitType"], result["semanticCommitScope"]) == ("fix", "deps")
+
+
+def test_helm3_of_a_project_stays_on_3():
+    """A project that pins a second Helm, as the alias helm3, keeps it on 3.x."""
+    helm3 = {"name": "helm3", "datasource": "github-releases"}
+    assert outcome(helm3, "major")["allowedVersions"] == "<4"
+    for name in ("helm4", "helm/helm", "aqua:helm/helm"):
+        other = {"name": name, "datasource": "github-tags"}
+        assert "allowedVersions" not in outcome(other, "major")
 
 
 def test_nothing_merges_by_itself():

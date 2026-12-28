@@ -115,6 +115,28 @@ def test_the_framework_files_of_kubescape_are_one_release_that_renovate_sees():
     assert found.count("kubescape/regolibrary") == 3
 
 
+def test_renovate_keeps_helm3_current_and_on_3():
+    """Renovate's mise manager cannot read an alias: a regex manager moves the line, below 4."""
+    config = json.loads((ROOT / "renovate.json").read_text())
+    text = (ROOT / "mise.toml").read_text()
+    found = [
+        (match["depName"], match["currentValue"], manager)
+        for manager in config["customManagers"]
+        if any(re.search(p.strip("/"), "mise.toml") for p in manager["managerFilePatterns"])
+        for expression in manager["matchStrings"]
+        for match in re.finditer(expression.replace("(?<", "(?P<"), text)
+    ]
+    ((name, version, manager),) = found
+    assert name == "helm3" and version.startswith("3.")
+    assert (manager["datasourceTemplate"], manager["packageNameTemplate"]) == (
+        "github-releases",
+        "helm/helm",
+    )
+    rules = [r for r in config["packageRules"] if r.get("matchDepNames") == ["helm3"]]
+    assert [r["allowedVersions"] for r in rules if "allowedVersions" in r] == ["<4"]
+    assert [r["matchManagers"] for r in rules if r.get("enabled") is False] == [["mise"]]
+
+
 @pytest.mark.parametrize("tool", ["checkov", "guarddog"])
 def test_the_lock_file_of_a_python_scanner_has_the_pinned_version_and_hashes(tool):
     pinned = yaml.safe_load((ROOT / "infra/security/config.yaml").read_text())["tools_pip"][tool]

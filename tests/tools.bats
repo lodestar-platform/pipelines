@@ -137,6 +137,31 @@ setup() {
   [ ! -e "${TOOLS_DIR}/bin/-" ]
 }
 
+@test "helm3 is a tool of its own, linked by that name beside helm" {
+  export AT="${TOOLS_DIR}/mise/data/installs"
+  for dir in helm3 helm; do
+    mkdir -p "${AT}/${dir}/1"
+    printf '#!/bin/sh\n' >"${AT}/${dir}/1/helm"
+    chmod +x "${AT}/${dir}/1/helm"
+  done
+  # The pinned mise is a stand-in that says where each tool is.
+  # shellcheck disable=SC2016 # the stand-in expands it
+  printf '%s\n' '#!/usr/bin/env bash' 'dir="${AT}/helm/1"; [ "$2" != helm3 ] || dir="${AT}/helm3/1"' \
+    'case "$1" in where | bin-paths) echo "${dir}" ;; esac' >"${BATS_TEST_TMPDIR}/mise"
+  sum="$(sha256sum "${BATS_TEST_TMPDIR}/mise" | cut -d' ' -f1)"
+  for platform in linux-amd64 darwin-arm64; do
+    printf 'mise\t1.0.0\t%s\tfile://%s\t%s\n' "${platform}" "${BATS_TEST_TMPDIR}/mise" "${sum}"
+  done >"${BATS_TEST_TMPDIR}/pins.tsv"
+  TOOLS_PROTO='=file' run bash "${script}" only helm3
+  [ "${status}" -eq 0 ]
+  [ "$(readlink "${TOOLS_DIR}/bin/helm3")" = "${AT}/helm3/1/helm" ]
+  [ ! -e "${TOOLS_DIR}/bin/helm" ]
+  TOOLS_PROTO='=file' run bash "${script}" only helm
+  [ "${status}" -eq 0 ]
+  [ "$(readlink "${TOOLS_DIR}/bin/helm")" = "${AT}/helm/1/helm" ]
+  [ "$(readlink "${TOOLS_DIR}/bin/helm3")" = "${AT}/helm3/1/helm" ]
+}
+
 @test "tools k8s-openapi installs only the schema source" {
   unset PINS
   run bash "${script}" --dry-run k8s-openapi

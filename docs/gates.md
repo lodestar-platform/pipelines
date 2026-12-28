@@ -378,6 +378,8 @@ Where this cannot hold, the check is only as good as the project's code is hones
 
 - `kubeconform.sh` runs the project's bootstrap script, so its renders after that script are checked behind project
   code.
+- Of several charts, `make ci-chart-tests` runs with Helm 3 and then with Helm 4: the second run is behind the project
+  code of the first.
 - `migration-lint` renders the SQL with the project's Alembic, after the project's install.
 - The Lighthouse runs are collected and judged after the project's build, and judge what it made.
 - The coverage floor is judged by the project's own Python environment, after `make unit-test`.

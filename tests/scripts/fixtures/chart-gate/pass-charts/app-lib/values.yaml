@@ -1,0 +1,1 @@
+# A library has no values of its own here; `ct lint` reads this file and is red without it.

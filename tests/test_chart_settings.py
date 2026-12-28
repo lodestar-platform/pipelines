@@ -427,10 +427,14 @@ def applies(condition: str, outputs: dict[str, str]) -> bool:
     return (outputs[name] == value) is (operator == "==")
 
 
+# The one condition on an input: the second Helm is installed for a repository of charts alone.
+SEVERAL = "inputs.charts-folder != ''"
+
+
 def test_every_step_of_the_gate_runs_for_the_template(repo, tmp_path):
     commit(repo, template())
     found = settings(repo, tmp_path)
-    conditions = [s["if"] for s in steps() if "if" in s]
+    conditions = [s["if"] for s in steps() if "if" in s and s["if"] != SEVERAL]
     wanted = {f"steps.settings.outputs.{k} == 'true'" for k in ("crds", "ci-tests")}
     wanted |= {"steps.settings.outputs.rules != ''", "steps.settings.outputs.ct == 'project'"}
     wanted.add("steps.settings.outputs.library != 'true'")  # the render and kubeconform
@@ -654,6 +658,8 @@ def walk(repo: Path, tmp_path: Path) -> str:
     for step in steps():
         if "uses" in step:  # the libraries' check: tests/test_chart_libraries.py
             assert step["uses"] == "$/.github/actions/check-chart-libraries"
+            continue
+        if step.get("if") == SEVERAL:  # one chart here
             continue
         if "if" in step and not applies(step["if"], outputs["settings"]):
             continue

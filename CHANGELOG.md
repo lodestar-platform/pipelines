@@ -8,9 +8,16 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- **A repository of charts is tested with Helm 3 and Helm 4.** The chart gate runs `make ci-chart-tests` of each chart
+  with both, passes the binary as `HELM` and `scripts/render_compare.py` as `RENDER_COMPARE`, and fails when either run
+  fails. Helm 3 is pinned as `helm3`; Renovate keeps it on 3.x. A project with one chart is unchanged
+  ([docs/README.md](docs/README.md), "The chart gate").
+- **Compare two renders of a chart.** `scripts/render_compare.py` reports every object that differs, by kind, namespace,
+  name and path, and ignores only the order of documents and keys, comments and layout, and the label `helm.sh/chart`. It
+  prints no value ([docs/README.md](docs/README.md), "Compare two renders").
 - **A repository of charts.** `reusable-ci.yml` and `reusable-chart.yml` take `charts-folder`: each chart directly below
   it gets the whole chart gate in a job that names it, and a folder without a chart is red. A library chart needs
-  `ci_tests`. In a repository without an app, `lint`, `unit-tests`, `sast`, `kind` and the gates of the image release
+  `ci_tests`, and a `values.yaml` for `ct lint`, which may hold only a comment. In a repository without an app, `lint`, `unit-tests`, `sast`, `kind` and the gates of the image release
   are off with a reason (`charts-only`, `no-code`, `no-suites`, `no-images`). There the shell lint says so, and is not red,
   when no shell script is tracked. A project with one chart is unchanged
   ([docs/README.md](docs/README.md), "A repository of charts").

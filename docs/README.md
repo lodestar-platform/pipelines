@@ -25,6 +25,7 @@ What to do when a release, a candidate or a gate goes wrong is in [runbooks.md](
 | `scripts/evidence.py`, `policy/predicates/` | the documents that are signed for an image ([evidence.md](evidence.md)) |
 | `scripts/chart_release.py`, `scripts/ci/chart-release.sh` | the chart release's plan, checks and package ([Release the chart](#release-the-chart)) |
 | `scripts/chart_libraries.py` | the committed chart libraries are the signed ones ([Use a chart library](#use-a-chart-library)) |
+| `scripts/render_compare.py` | whether two renders of a chart hold the same objects ([Compare two renders](#compare-two-renders)) |
 | `scripts/image_release.py`, `scripts/ci/release-image.sh`, `scripts/ci/gate-run.sh` | the image workflow's plan, checks, documents and registry steps ([Release the images](#release-the-images)) |
 | `scripts/ci-runs.sh`, `scripts/verify-image.sh` | the test results of a commit, and the check of a signed image ([evidence.md](evidence.md#verifying-an-image)) |
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
@@ -142,6 +143,16 @@ are named in a warning with the old and the new value. A `chart` block on the ba
 production release that must not render a development `ENV`. With `ci_tests` a missing target fails the gate. It runs
 with `CHART` and `SERVICE_NAME` set and the pinned helm and helm-unittest on `PATH`.
 
+Of [several charts](#a-repository-of-charts) (`charts-folder`), the gate runs the target twice for each chart, with
+Helm 3 and then with Helm 4, and fails when either run fails. It passes two variables to `make`:
+
+| Variable | What it is | Use it |
+|---|---|---|
+| `HELM` | the path of the Helm to test with | `"$(HELM)"` in a recipe, `"${HELM:-helm}"` in a script; a plain `helm` on `PATH` stays Helm 4 |
+| `RENDER_COMPARE` | [`render_compare.py`](#compare-two-renders) with a Python that has PyYAML, as shell words | `$(RENDER_COMPARE) a.yaml b.yaml` in a recipe; `eval "$RENDER_COMPARE \"\$a\" \"\$b\""` in a script |
+
+With one chart (`chart-directory`) the gate passes neither.
+
 #### A repository of charts
 
 A repository may hold only charts: several application and library charts, each a folder with its own version, and
@@ -150,7 +161,7 @@ check are off with their reason ([gates.md](gates.md#a-repository-of-charts)). E
 job of its own, `Helm lint and template (NAME)`.
 
 ```
-app-lib/       Chart.yaml (type: library), templates/, tests/lib-user/ (a chart that uses it)
+app-lib/       Chart.yaml (type: library), values.yaml, templates/, tests/lib-user/ (a chart that uses it)
 tenant/        Chart.yaml, values.yaml, ci/team-a-values.yaml, templates/
 secret-store/  Chart.yaml, values.yaml, templates/, ci/crds/ (the schemas of its custom resources)
 docs/          Markdown
@@ -159,6 +170,7 @@ docs/          Markdown
 - An application chart is linted, and rendered and validated with its default values, each `values.<env>.yaml` and
   each `ci/*.yaml` (`ci/identity.yaml` goes before each and is not a render of its own).
 - A library chart cannot be rendered: it is linted, and `make ci-chart-tests` tests it. Without `ci_tests` it is red.
+  It needs a `values.yaml`, also one that holds only a comment: `ct lint` is red without the file.
   The target builds a chart that uses the library in a temporary folder, with the library below its `charts/`; a
   committed `file://` dependency is refused ([below](#use-a-chart-library)). The gate cannot judge the recipe: one
   that does nothing for the library passes.
@@ -197,6 +209,40 @@ jobs:
 The other gates ask the same of this repository as of any project: `.github/allowed-actions.txt`; pins to check;
 for `docs`, `mise.toml`, `scripts/tools.sh` with `lychee` and the make targets `docs-links` and `docs-shell-lint`.
 The release is [Several charts in one repository](#several-charts-in-one-repository).
+
+#### Compare two renders
+
+`scripts/render_compare.py` answers whether a change of a chart, such as templates that move into a library, renders
+the same objects as before. It is not a gate. The chart tests of a repository of charts get it as `RENDER_COMPARE`
+([The chart gate](#the-chart-gate)); elsewhere it runs from a checkout of this repository at a release tag, with a
+Python that has PyYAML.
+
+```bash
+helm template t ./before -f values.yaml >before.yaml
+helm template t ./after -f values.yaml >after.yaml
+git clone --depth 1 --branch vX.Y.Z https://github.com/lodestar-platform/pipelines.git ../pipelines
+bash ../pipelines/scripts/yaml-venv.sh ../yaml-venv
+../yaml-venv/bin/python -I ../pipelines/scripts/render_compare.py before.yaml after.yaml
+```
+
+Each side is one render: a file, or a folder of `*.yaml` and `*.yml` files (`helm template --output-dir`). Give the
+same release name and namespace to both, and compare one values file at a time: two renders in one folder are doubled
+documents.
+
+"The same" is: each document parsed (comments and layout are gone), keys in any order, documents in any order (they are
+matched by kind, namespace and name), and the label `helm.sh/chart` left out wherever it stands in `metadata.labels`.
+Nothing else is left out: a selector, an annotation such as a checksum, the order in a list, and `1` beside `"1"` count.
+A difference is one line, without any value, so that no Secret reaches a log:
+
+```text
+Deployment team-a/web: spec.template.spec.containers: changed order
+ConfigMap -/settings: metadata.labels["app.kubernetes.io/name"]: changed
+Service -/web: missing in the second render
+Secret -/token: 2 times in the second render
+```
+
+Exit codes: 0 the same; 1 different; 2 misuse, or a side that cannot be read (not YAML, a key twice, a document without
+`kind` or `metadata.name`) or holds no object. An empty render is never "the same".
 
 ### Use a chart library
 

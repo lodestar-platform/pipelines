@@ -225,6 +225,12 @@ def test_each_chart_of_the_fixture_is_accepted(repo, tmp_path):
     )
 
 
+def test_every_chart_of_the_fixture_has_a_values_file():
+    """`ct lint` of the chart gate reads it, of a library too, and is red without it."""
+    charts = [chart.parent for chart in FIXTURE.glob("*/Chart.yaml")]
+    assert [c.name for c in charts if not (c / "values.yaml").is_file()] == []
+
+
 def test_a_library_without_a_test_is_red(repo, tmp_path):
     commit(repo, files() | {"project.yaml": "name: x\n", "Makefile": "all:\n\ttrue\n"})
     assert "library" in chart_settings(repo, tmp_path, "app-lib", code=2)
@@ -547,7 +553,7 @@ def action_env(action, variable):
     [
         ("plan-gates", "CHARTS_FOLDER", ["inputs.charts-folder"]),
         ("check-part-settings", "CHARTS_FOLDER", ["inputs.charts-folder"]),
-        ("check-chart", "CHARTS_FOLDER", ["inputs.charts-folder"]),
+        ("check-chart", "CHARTS_FOLDER", ["inputs.charts-folder"] * 2),
         ("check-chart", "CHART_EVERY_VALUES", ["steps.settings.outputs.every-values"] * 2),
         ("check-shell", "CHARTS_ONLY", ["inputs.charts-only"]),
     ],

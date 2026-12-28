@@ -27,7 +27,7 @@ set -Eeuo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PINS="${PINS:-${REPO_ROOT}/tools/pins.tsv}"
 TOOLS_DIR="${TOOLS_DIR:-${REPO_ROOT}/.tools}"
-# "<tool in mise.toml> <executable>..." in install order (uv first: Python needs it).
+# "<tool in mise.toml> <executable>[:<link name>]..." in install order (uv first: Python needs it).
 MISE_TOOLS=(
   "aqua:astral-sh/uv uv uvx"
   "aqua:rhysd/actionlint actionlint"
@@ -43,6 +43,7 @@ MISE_TOOLS=(
   "github:sbdchd/squawk squawk"
   "github:oasdiff/oasdiff oasdiff"
   "aqua:helm/helm helm"
+  "helm3 helm:helm3" # the second Helm, an alias in mise.toml
   "aqua:yannh/kubeconform kubeconform"
   "github:prometheus/prometheus promtool"
   "node node"
@@ -74,7 +75,7 @@ case "$#:${1:-}" in
       for row in "${MISE_TOOLS[@]}"; do
         read -r _ exe _ <<<"${row}"
         [[ "${exe}" != - ]] || exe="${row%% *}"
-        [[ "${exe##*/}" == "${name}" ]] && found="${row}"
+        [[ "${exe##*[/:]}" == "${name}" ]] && found="${row}"
       done
       [[ -n "${found}" ]] || {
         echo "tools: no tool ${name} in mise.toml" >&2
@@ -160,7 +161,7 @@ mise_run() { (cd "${REPO_ROOT}" && "${TOOLS_DIR}/bin/mise" "$@"); }
 uv_run() { (cd "${REPO_ROOT}" && "${TOOLS_DIR}/bin/uv" "$@" --no-config); }
 
 install_tools() {
-  local row key exes exe bp found dir keys=() dirs=()
+  local row key exes exe link bp found dir keys=() dirs=()
   for row in "${MISE_TOOLS[@]}"; do
     keys+=("${row%% *}")
     exes="${row#* }"
@@ -168,7 +169,7 @@ install_tools() {
       exes="${row%% *}"
       exes="${exes##*/}"
     }
-    echo "==> ${exes} (${row%% *}: mise, locked)"
+    echo "==> ${exes##*:} (${row%% *}: mise, locked)"
   done
   if [[ "${dry_run}" == true ]]; then
     return
@@ -190,12 +191,14 @@ install_tools() {
       continue
     fi
     for exe in ${exes}; do
+      link="${exe##*:}"
+      exe="${exe%%:*}"
       found=""
       for bp in $(mise_run bin-paths "${key}"); do
         [[ -x "${bp}/${exe}" ]] && found="${bp}/${exe}" && break
       done
       [[ -n "${found}" ]] || die "'${exe}' not found in what mise installed"
-      ln -sfn "${found}" "${TOOLS_DIR}/bin/${exe}"
+      ln -sfn "${found}" "${TOOLS_DIR}/bin/${link}"
     done
   done
 }

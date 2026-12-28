@@ -1853,6 +1853,21 @@ def test_a_write_of_a_dockerfile_stopped_at_the_rename_leaves_the_old_one(
     ]
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "said"),
+    [
+        ("helm-v3.22.2-linux-arm64", "helm-v4.3.3-linux-arm64", "helm3: linux-arm64 url"),
+        ('[tools.helm3."platforms.linux-arm64"]', '[tools.helm3."platforms.other"]', "helm3"),
+    ],
+    ids=["url", "platform"],
+)
+def test_the_lock_of_the_helm3_alias_is_checked(old: str, new: str, said: str) -> None:
+    lock = MISE_LOCK.read_text()
+    assert old in lock
+    found = pr.mise_problems(MISE_TOML.read_text(), lock.replace(old, new, 1))
+    assert any(said in line for line in found), found
+
+
 def test_a_lock_entry_that_mise_toml_no_longer_names_is_a_problem() -> None:
     lock = MISE_LOCK.read_text()
     stale = '\n[[tools."aqua:example/gone"]]\nversion = "1.0.0"\nbackend = "aqua:example/gone"\n'
