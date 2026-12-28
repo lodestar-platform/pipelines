@@ -14,6 +14,9 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 - **A new object gets its own alert.** A rendered file with several objects, as a library chart makes it, has one result
   for each rule and object, not one for the file, so those alerts close and open again once. `iac-scan` also names a
   workload that Checkov did not read in such a file: the scan is then not complete.
+- **A moved object keeps its Checkov skip.** `iac-scan` refused the accepted skips of a project that moves its objects to
+  another file, as into a library chart. Now they stay accepted when each object is gone from its old file and was not in
+  the new one before; every other new skip is still refused.
 
 ## [1.4.1] - 2026-12-28
 
