@@ -457,12 +457,10 @@ jobs:
           directory: ${{ needs.settings.outputs.directory }}
       # Lighthouse drives the Playwright Chromium (CHROME_PATH), so there is no second browser download.
       - name: Collect the Lighthouse runs
-        timeout-minutes: 20
-        working-directory: ${{ needs.settings.outputs.directory }}
-        run: |
-          CHROME_PATH="$(node -p "require('@playwright/test').chromium.executablePath()")"
-          export CHROME_PATH
-          pnpm exec lhci collect --config=lighthouserc.json
+        timeout-minutes: 20 # all tries together
+        uses: $/.github/actions/collect-lighthouse-runs
+        with:
+          directory: ${{ needs.settings.outputs.directory }}
       # A budget miss fails a required gate; in an advisory one it is a warning. Anything else is a tool error.
       - uses: $/.github/actions/check-lighthouse-budgets
         with:

@@ -39,6 +39,9 @@ The floor gates are required wherever they run, in every profile. No profile, ov
 | `pr-title` |  | The pull request title is a Conventional Commit. |
 | `ai-review` |  | Review by an outside model. Never required. |
 
+The `lighthouse` gate collects its runs again, at most twice more, when `lhci collect` fails with Lighthouse's own
+`NO_NAVSTART` error (the trace of the page load was lost). Any other failure ends at once.
+
 ## The profiles
 
 | Gate | lite PR | lite main | standard PR | standard main | production PR | production main |
@@ -327,7 +330,7 @@ Where this cannot hold, the check is only as good as the project's code is hones
 - `kubeconform.sh` runs the project's bootstrap script, so its renders after that script are checked behind project
   code.
 - `migration-lint` renders the SQL with the project's Alembic, after the project's install.
-- The Lighthouse budgets judge what the project's build made.
+- The Lighthouse runs are collected and judged after the project's build, and judge what it made.
 - The coverage floor is judged by the project's own Python environment, after `make unit-test`.
 - Where a job needs both languages, `setup-node` runs after the project's Python packages are installed.
 - `setup-node` checks the pnpm version after the project's script installed it, and Playwright's system packages and

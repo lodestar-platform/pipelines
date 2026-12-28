@@ -13,6 +13,11 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 - **Run names.** A workflow with more than one trigger carries one shared `run-name:` line. `check_workflows.py`
   only reports a missing one in another repository ([docs/README.md](docs/README.md), "Run names").
 
+### Fixed
+
+- **Lighthouse CI:** `lhci collect` is tried again, at most twice, when Lighthouse loses the trace of the page load
+  (`NO_NAVSTART`). Any other failure still fails at once.
+
 ## [1.2.1] - 2026-12-27
 
 ### Fixed
