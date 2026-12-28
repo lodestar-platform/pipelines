@@ -237,6 +237,9 @@ def problems(chart: str, found: dict, charts: list[str]) -> list[str]:
     if script and not Path(script).is_file():
         missing("bootstrap_script", script)
 
+    # A library of charts-folder is never rendered: the keys for renders are refused there, and its
+    # own ci-chart-tests (required below) see its objects.
+    library = bool(charts) and is_library(chart)
     rules = found.get("rules", [])
 
     def wanted(flavour: str) -> str:
@@ -244,7 +247,7 @@ def problems(chart: str, found: dict, charts: list[str]) -> list[str]:
 
     templates, _ = rule_templates(chart)
     for flavour, kinds in FLAVOURS.items():
-        if flavour not in rules:
+        if flavour not in rules and not library:
             for kind in kinds:
                 if kind in templates:
                     undeclared(f"a {kind} in {templates[kind]}", wanted(flavour))
@@ -310,12 +313,12 @@ def problems(chart: str, found: dict, charts: list[str]) -> list[str]:
             said.append(f"{path}: no render reads it; an environment's file is values.<env>.yaml")
 
     optional = found.get("optional_objects")
-    if not optional:
+    if not optional and not library:
         values = chart_values(chart)
         keys = [key for key in OPTIONAL_VALUES if has_value(values, key)]
         if len(keys) > 1:
             undeclared(f"{' and '.join(keys)} in {chart}/values.yaml", "optional_objects: true")
-    elif not Path(chart, "ci/gateway-values.yaml").is_file():
+    elif optional and not Path(chart, "ci/gateway-values.yaml").is_file():
         missing("optional_objects", f"{chart}/ci/gateway-values.yaml")
 
     if not files(chart, "values.*.yaml") and (declared or script or optional):

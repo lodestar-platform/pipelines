@@ -231,6 +231,28 @@ def test_every_chart_of_the_fixture_has_a_values_file():
     assert [c.name for c in charts if not (c / "values.yaml").is_file()] == []
 
 
+RENDER_SWITCHES = "waf:\n  enabled: false\nedge:\n  gateway:\n    gke:\n      enabled: false\n"
+ALERTS = "apiVersion: monitoring.coreos.com/v1\nkind: PrometheusRule\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "line"),
+    [
+        ("values.yaml", RENDER_SWITCHES, "optional_objects: true"),
+        ("templates/alerts.yaml", ALERTS, "rules: [prometheus-operator]"),
+    ],
+)
+def test_a_library_is_not_asked_for_a_key_that_several_charts_refuse(
+    repo, tmp_path, path, text, line
+):
+    """The key is for renders, and a library has none; its own ci-chart-tests see these objects."""
+    commit(repo, files() | {f"app-lib/{path}": text})
+    assert chart_settings(repo, tmp_path, "app-lib")["library"] == "true"
+    # A chart that is rendered still says that nothing would check them.
+    commit(repo, files() | {f"tenant/{path}": text})
+    assert line in chart_settings(repo, tmp_path, "tenant", code=2)
+
+
 def test_a_library_without_a_test_is_red(repo, tmp_path):
     commit(repo, files() | {"project.yaml": "name: x\n", "Makefile": "all:\n\ttrue\n"})
     assert "library" in chart_settings(repo, tmp_path, "app-lib", code=2)
