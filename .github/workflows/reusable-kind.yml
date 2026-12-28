@@ -125,6 +125,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: $/.github/actions/check-chart-libraries
       - name: Create the cluster
         timeout-minutes: 15
         uses: $/.github/actions/create-kind-cluster

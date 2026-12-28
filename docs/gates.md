@@ -318,7 +318,12 @@ first entry) runs it after its own targets; no setting of the project chooses th
 
 A job's steps share the machine: the project's code (its make targets, scripts, tests, package installs) could replace
 this repository's scripts and tools, or set `BASH_ENV` for the steps after it. So the shared checks run first. The
-chart job starts with `ct lint`, which also fetches the chart's dependencies for the renders, and ends with
+chart job starts with the check of the committed chart libraries
+([README.md](README.md#use-a-chart-library)): every dependency is the signed package in `charts/`, before anything
+reads a chart. `iac-scan`, the Kubescape scan and the cluster job run the same check after their checkout, since a gate
+runs beside the chart gate, which can be advisory; Checkov and Helm would otherwise render a changed package, or
+Checkov download a missing one. The shell and unit-test jobs do not: they run the project's own targets with a
+read-only token and publish nothing. Then `ct lint` runs, and the job ends with
 `kubeconform` and, when declared, `make ci-chart-tests` ([what a chart declares](README.md#the-chart-gate)); the shell job runs the Kyverno tests before it
 installs the project's tools and runs its bats files.
 

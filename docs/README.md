@@ -24,12 +24,13 @@ What to do when a release, a candidate or a gate goes wrong is in [runbooks.md](
 | `policy/generate/admission_policy.py`, `policy/tests/` | the Kyverno policies that admit a project's images ([admission.md](admission.md)) |
 | `scripts/evidence.py`, `policy/predicates/` | the documents that are signed for an image ([evidence.md](evidence.md)) |
 | `scripts/chart_release.py`, `scripts/ci/chart-release.sh` | the chart release's plan, checks and package ([Release the chart](#release-the-chart)) |
+| `scripts/chart_libraries.py` | the committed chart libraries are the signed ones ([Use a chart library](#use-a-chart-library)) |
 | `scripts/image_release.py`, `scripts/ci/release-image.sh`, `scripts/ci/gate-run.sh` | the image workflow's plan, checks, documents and registry steps ([Release the images](#release-the-images)) |
 | `scripts/ci-runs.sh`, `scripts/verify-image.sh` | the test results of a commit, and the check of a signed image ([evidence.md](evidence.md#verifying-an-image)) |
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
 | `scripts/scan_guard.py`, `scripts/secret_scan.py`, `scripts/pip_audit.py`, `scripts/sast.py`, `scripts/scorecard.py` | what the security scans read of a project, two of the scans, and the verdicts on CodeQL and Scorecard ([gates.md](gates.md#the-security-scans)) |
 | `.github/workflows/reusable-*.yml` | the workflows a project calls (below) |
-| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `collect-lighthouse-runs`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `check-workflows`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `scan-k8s`, `upload-findings`, `plan-codeql`, `clear-codeql-settings`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides`, `check-release`, `plan-release`, `build-release-image`, `create-image-index`, `make-image-sbom`, `scan-release-image`, `check-release-image`, `check-image-licences`, `scan-release-dast`, `summarize-tests`, `write-evidence`, `sign-release-image`, `verify-release-image`, `publish-latest`, `list-release-images`, `pick-output` | their steps, so that scripts and pins come from the called commit |
+| `.github/actions/plan-gates`, `check-gates`, `report-gates`, `check-settings`, `check-pr-title`, `lint-migrations`, `run-unit-tests`, `check-frontend-settings`, `install-playwright-deps`, `download-chromium`, `collect-lighthouse-runs`, `check-lighthouse-budgets`, `check-api-compatibility`, `check-part-settings`, `check-chart`, `check-chart-libraries`, `lint-dockerfiles`, `plan-images`, `check-image`, `check-shell`, `scan-secrets`, `check-workflow-hardening`, `check-workflows`, `review-dependencies`, `check-pins`, `scan-iac`, `scan-advisory`, `scan-k8s`, `upload-findings`, `plan-codeql`, `clear-codeql-settings`, `check-codeql`, `scan-scorecard`, `scan-dast`, `check-dast`, `report-overrides`, `check-release`, `plan-release`, `build-release-image`, `create-image-index`, `make-image-sbom`, `scan-release-image`, `check-release-image`, `check-image-licences`, `scan-release-dast`, `summarize-tests`, `write-evidence`, `sign-release-image`, `verify-release-image`, `publish-latest`, `list-release-images`, `pick-output` | their steps, so that scripts and pins come from the called commit |
 | `scripts/tools.sh`, `mise.toml`, `tools/` | the pinned tools and Python packages |
 | `tests/` | bats and pytest |
 
@@ -105,6 +106,8 @@ chart:
   secretstore_dir: deploy/external-secrets
   cloudflared_dir: deploy/cloudflared
   ci_tests: true                          # make ci-chart-tests
+  libraries:                              # who may sign a chart library (below)
+    - {name: app-lib, repository: "oci://ghcr.io/OWNER/REPO", source: OWNER/REPO}
 ```
 
 Nothing is left out without a word. A file of a part that is not declared makes the gate red and names the line to
@@ -135,6 +138,48 @@ are named in a warning with the old and the new value. A `chart` block on the ba
 `ci-chart-tests` is the project's own test of its chart: unit tests, golden renders and its guards, such as a
 production release that must not render a development `ENV`. With `ci_tests` a missing target fails the gate. It runs
 with `CHART` and `SERVICE_NAME` set and the pinned helm and helm-unittest on `PATH`.
+
+### Use a chart library
+
+A dependency of a chart is a library chart that another repository released with `reusable-chart-release.yml`
+(`charts-folder`), committed as its package. `scripts/chart_libraries.py` refuses everything else, before anything
+renders, scans or packages a chart: in the chart gate, the chart release, `iac-scan`, the Kubescape scan and the
+cluster tests. It checks every folder with a `Chart.yaml`, and it needs no network for a chart without dependencies.
+
+It takes two pull requests:
+
+1. Name the library under `chart.libraries` in `project.yaml`: its `name`, its OCI folder `repository`
+   (`oci://ghcr.io/OWNER/REPO`) and the `source` repository (`OWNER/REPO`) whose release signs it. Merge it. A pull
+   request cannot add a library and its permission at once.
+2. Add the dependency to `Chart.yaml`, run `helm dependency update`, and commit `Chart.yaml`, `Chart.lock` and
+   `charts/NAME-VERSION.tgz`.
+
+```yaml
+dependencies:
+  - {name: app-lib, version: 1.0.0, repository: "oci://ghcr.io/OWNER/REPO"}
+```
+
+The rules: each dependency is exactly the file `charts/NAME-VERSION.tgz`, and nothing else lies below `charts/` (no
+unpacked folder, no second or hidden file, no link). `Chart.lock` names the same dependencies, versions and
+repositories. The repository is an `oci://` address (not `file://` or `https://`), the version exact. `alias`,
+`condition`, `tags`, `import-values` and `enabled` are refused, and so are `requirements.yaml` and unknown keys of
+`Chart.yaml`. The file is byte for byte the chart of the registry's manifest, signed by this repository's
+`reusable-chart-release.yml` at a final tag, for the `source` repository and the tag `NAME-vVERSION`.
+
+The registry is read anonymously: the library's package must be public. A private one would need `packages: read` for
+every job named above, a token in the check and read access for the project on the package; none of that is there.
+
+Renovate (the preset of this repository) updates the version, `Chart.lock` and the committed package in one pull
+request. When the check is red, its line names the chart, the library and the reason:
+
+| The reason | What to do |
+|---|---|
+| no entry in `chart.libraries`, or the base has not the same | merge the setting first, in its own pull request; then update this branch |
+| `Chart.lock`, or the file in `charts/` | run `helm dependency update`, delete what `Chart.yaml` does not name, commit |
+| not the signed package | do not merge; run `helm dependency update` again, and compare with the library's release |
+| `cosign`: no matching signatures | do not merge; check `source` and that the version was released on its tag `NAME-vVERSION` |
+| `curl`: 404 | the version is not published, or the address is wrong |
+| `curl`: 401 or 403, or no answer | the package is private, or the registry is late: run the failed jobs again |
 
 ### Targets and files a project writes
 
@@ -339,8 +384,8 @@ ends red.
   `Chart.yaml` are ignored. Any other `v*` tag fails, `+` included, which an OCI tag cannot hold. A push to the default
   branch publishes no chart and succeeds. A call by commit is a candidate: `VERSION-candidate.RUN.ATTEMPT`, with
   `0.0.0` as `VERSION` on the default branch.
-- **Dependencies** are only those of the committed `Chart.lock` and `charts/`. Nothing is downloaded: run
-  `helm dependency build` and commit both.
+- **Dependencies** are only signed chart libraries, committed as their packages and checked before the package is made
+  ([Use a chart library](#use-a-chart-library)). `helm package` downloads nothing.
 - **A version is pushed once.** The run asks the registry first: a version that exists fails the run, and so does a
   registry that does not answer. Release a new version, or delete that version of the package and run the failed jobs
   again.
@@ -814,7 +859,8 @@ repository first on `PATH`; docker and git are the machine's.
 | `scripts/ci/build-image.sh` | builds one matrix entry into the local daemon: no push, login or cache | `<entry-json> <tag>` | `PROJECT_ROOT`; `SOURCE_URL`, `VCS_REF`, `VCS_BRANCH` (required); `PLATFORM` (the daemon's) | 0 built; 1 unset variable or unusable entry; 2 misuse or refused entry; 127 missing tool; else docker's | docker, git, jq, python3 |
 | `scripts/ci/image-checks.sh` | a built image runs as a non-root number, has no shell if distroless, becomes healthy and has the OCI labels | `[--strict] <image-id> <image-ref>` | `PROJECT_ROOT`, `IMAGE_CHECKS_MANIFEST` (the project's manifest), `IMAGE_CHECKS_POLL` (`1`), `HEALTHCHECK_EXEMPT_IDS` (none) | 0 passed; 1 a failed check or a refused manifest; 2 misuse; 127 missing tool; 130, 143 on a signal | docker, yq, tar, python3 |
 | `scripts/ci/grype-findings.sh` | prints a Grype report's counts and blocking findings. No gate: it never fails on findings | `REPORT CONFIG TITLE` | `PROJECT_ROOT` | 0 printed, also with no report file; 1 unreadable input or no `matches` array; 2 misuse; 127 missing tool | jq, yq |
-| `scripts/ci/chart-release.sh` | packages the release chart with vendored dependencies alone, and checks the package before its push | `package DIR NAME VERSION OUT`, `check FILE NAME VERSION SHA256` | `YQ_BIN` (`yq`), `KEEP_APP_VERSION` (`false`; `true` leaves `appVersion`) | 0 done; 1 refused; 2 misuse | helm, yq, tar |
+| `scripts/chart_libraries.py` | every chart's dependencies are the committed packages that their release signed ([Use a chart library](#use-a-chart-library)) | none | `CHART_DIRECTORY` (optional), `EVENT_NAME`, `BASE_SHA`, `BASE_REF`, `DEFAULT_BRANCH` | 0 passed; 1 refused | python3 with PyYAML, curl, cosign, git |
+| `scripts/ci/chart-release.sh` | packages the release chart without a download, and checks the package before its push | `package DIR NAME VERSION OUT`, `check FILE NAME VERSION SHA256` | `YQ_BIN` (`yq`), `KEEP_APP_VERSION` (`false`; `true` leaves `appVersion`) | 0 done; 1 refused; 2 misuse | helm, yq, tar |
 | `scripts/release/push-chart.sh` | pushes a packaged chart, up to 4 attempts; prints the digest | `PACKAGE oci://HOST/PATH` | `PROJECT_ROOT`, `HELM_REGISTRY_CONFIG` (the credentials), `PUSH_CHART_WAIT_SECONDS` (`10 30 60`), `PUSH_CHART_GUIDE` (`wiki/releasing.md, The chart`) | 0 pushed; 1 refused or no digest; 2 misuse; 127 no helm | helm |
 
 ### The image manifest
@@ -974,13 +1020,8 @@ What a file of the project can do to each scan:
 | ZAP | `dast.health_path`, a plain path | the image, the address and the ports are the caller's only |
 
 **A chart that shares files through a link** (`charts/common -> ../../common`) is refused with exit 2, by both scans and
-by the chart gate. Make the shared chart a dependency in `Chart.yaml` instead, and commit the package that
-`helm dependency update` writes to `charts/`:
-
-```yaml
-dependencies:
-  - {name: common, version: 1.0.0, repository: "file://../common"}
-```
+by the chart gate. Release the shared chart as a library and depend on it
+([Use a chart library](#use-a-chart-library)); a `file://` dependency is refused.
 
 **A kustomization** is checked before Kubescape starts, since Kustomize fetches a git address or a URL wherever it takes
 a path:

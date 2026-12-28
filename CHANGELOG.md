@@ -8,6 +8,13 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- **The committed chart library is the signed one.** The chart gate, the chart release, `iac-scan`, the Kubescape scan
+  and the cluster tests first check every chart: each dependency is exactly the package in `charts/` that
+  `reusable-chart-release.yml` signed for the repository that `chart.libraries` of `project.yaml` names (on a pull
+  request the base's too). A chart with an unpacked or undeclared dependency below `charts/` is now refused, as is a
+  `file://` or `https://` repository, a version range and an unknown key of `Chart.yaml`. The Renovate preset updates
+  the committed package with its lock ([docs/README.md](docs/README.md), "Use a chart library").
+  A project with an Actions allow-list adds the line of `check-chart-libraries` (`policy/caller-actions.txt`).
 - **Labels on pull requests.** `reusable-labels.yml` sets `from: …`, `kind: …` and `breaking` from the author and the
   title; it creates no label and fails no run ([docs/README.md](docs/README.md), "Labels of a pull request").
 - **Several charts in one repository.** `reusable-chart-release.yml` takes `charts-folder`: a tag `NAME-vX.Y.Z` releases

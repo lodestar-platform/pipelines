@@ -6,7 +6,8 @@
 #        chart-release.sh check FILE NAME VERSION SHA256 FILE has that sha256 and holds that chart and version
 #                                                        KEEP_APP_VERSION=true: appVersion stays as Chart.yaml
 #                                                        has it, or absent; else it is VERSION too
-# `package` takes the dependencies from the committed Chart.lock and charts/ alone: nothing is downloaded.
+# `package` downloads nothing. The dependencies are checked before it (scripts/chart_libraries.py, the step before
+# this one in .github/actions/package-chart).
 # Needs helm and yq on PATH (YQ_BIN). Exit codes: 0 done, 1 refused or failed, 2 misuse.
 set -Eeuo pipefail
 
@@ -42,18 +43,6 @@ case "${1:-}" in
     [[ -z "${link}" ]] || fail "a symbolic link leaves the chart, or is its Chart.yaml: ${link#"${root}/"}"
     api="$("${yq}" -r '.apiVersion' "${dir}/Chart.yaml")" || fail "cannot read ${dir}/Chart.yaml"
     [[ "${api}" == v2 ]] || fail "${dir}/Chart.yaml needs apiVersion v2"
-    needed="$("${yq}" -r '.dependencies // [] | .[] | .name' "${dir}/Chart.yaml")" ||
-      fail "cannot read the dependencies of ${dir}/Chart.yaml"
-    while IFS= read -r dependency; do
-      [[ -n "${dependency}" ]] || continue
-      vendored=0
-      if [[ -f "${dir}/Chart.lock" && "${dependency}" =~ ^[A-Za-z0-9_-]+$ ]]; then
-        [[ ! -f "${dir}/charts/${dependency}/Chart.yaml" ]] || vendored=1
-        ! compgen -G "${dir}/charts/${dependency}-[0-9]*.tgz" >/dev/null || vendored=1
-      fi
-      ((vendored)) || fail "the dependency ${dependency} is not vendored: commit Chart.lock and charts/ \
-(helm dependency build); a release downloads nothing"
-    done <<<"${needed}"
     mkdir -p "${out}"
     home="$(mktemp -d)"
     trap 'rm -rf "${home:?}"' EXIT

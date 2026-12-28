@@ -648,6 +648,9 @@ def walk(repo: Path, tmp_path: Path) -> str:
     outputs: dict[str, dict[str, str]] = {}
     said, skipped = "", []
     for step in steps():
+        if "uses" in step:  # the libraries' check: tests/test_chart_libraries.py
+            assert step["uses"] == "$/.github/actions/check-chart-libraries"
+            continue
         if "if" in step and not applies(step["if"], outputs["settings"]):
             continue
         if step["name"] in INSTALLS:

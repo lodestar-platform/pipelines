@@ -15,6 +15,10 @@ inputs:
 runs:
   using: composite
   steps:
+    # First: nothing renders or reads a chart's packages before they are known to be the signed ones.
+    - uses: $/.github/actions/check-chart-libraries
+      with:
+        chart-directory: ${{ inputs.chart-directory }}
     - name: Install the pinned chart tools and the schema sources
       shell: bash
       env:

@@ -22,7 +22,6 @@ setup() {
 }
 
 package() { run --separate-stderr bash "${SCRIPT}" package charts/app app 1.2.3 "${BATS_TEST_TMPDIR}/out"; }
-depends() { printf 'dependencies:\n  - name: lib\n    version: 1.0.0\n' >>charts/app/Chart.yaml; }
 
 @test "package: the release's version as version and appVersion, a clean environment, the sha256 alone on stdout" {
   STUB_TOKEN=xyzzy package
@@ -32,23 +31,6 @@ depends() { printf 'dependencies:\n  - name: lib\n    version: 1.0.0\n' >>charts
   grep -q '^HOME=' "${STUB_SEEN}"
   run ! grep -qE 'xyzzy|^HELM_' "${STUB_SEEN}"
   run ! grep -qx "HOME=${HOME}" "${STUB_SEEN}"
-}
-
-@test "package: a declared dependency needs Chart.lock and its vendored copy, a folder or an archive" {
-  depends
-  package
-  [ "${status}" -eq 1 ]
-  [[ "${stderr}" == *"::error::the dependency lib is not vendored"* ]]
-  mkdir -p charts/app/charts && : >charts/app/charts/lib-1.0.0.tgz
-  package
-  [ "${status}" -eq 1 ]
-  : >charts/app/Chart.lock
-  package
-  [ "${status}" -eq 0 ]
-  rm charts/app/charts/lib-1.0.0.tgz
-  : >charts/app/charts/library-1.0.0.tgz
-  package
-  [ "${status}" -eq 1 ]
 }
 
 @test "package: a link out of the chart, a linked Chart.yaml, another apiVersion or a folder outside are refused" {

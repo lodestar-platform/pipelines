@@ -465,11 +465,11 @@ def test_the_real_package_has_the_version_of_the_release_and_passes_the_check(tm
 
 
 @needs_helm
-def test_a_dependency_that_is_not_vendored_is_refused_and_nothing_is_fetched(tmp_path):
+def test_a_missing_dependency_fails_the_package_and_nothing_is_fetched(tmp_path):
     folder = project(tmp_path, CHART_YAML + DEPENDENCY)
     done = shell(folder, "package", "charts/app", "app", "1.0.0", str(tmp_path / "out"))
-    assert done.returncode == 1 and "the dependency lib is not vendored" in done.stderr
-    assert not (tmp_path / "out").exists()
+    assert done.returncode == 1 and "helm package failed" in done.stderr
+    assert not list((tmp_path / "out").iterdir())
 
 
 # ---------------------------------------------------------------- one of several charts

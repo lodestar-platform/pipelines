@@ -16,6 +16,8 @@ The block, each key optional:
   secretstore_dir   the folder of the secretstore-*.yaml manifests
   cloudflared_dir   the folder of the tunnel connector's manifests
   ci_tests          true: make ci-chart-tests
+  libraries         the chart libraries: name, repository (oci://ghcr.io/OWNER/REPO) and source
+                    (OWNER/REPO, whose release signs them); read by chart_libraries.py
 A file of a part that is not declared, and a declared part without its file, is refused. A pull
 request may drop a part's line together with its files: that is named in a warning. It cannot leave
 the files without the line, move a declared path away from a file that stays, or lower the floor:
@@ -44,12 +46,27 @@ from plan_run import PROJECT, Refused, base_file, default_tip, entry, head_file,
 from suites import base_commit
 
 SWITCHES = ("optional_objects", "crd_sources", "ci_tests")
+_OCI_NAME = r"[a-z0-9]+([._-][a-z0-9]+)*"
+# The keys of one entry of `libraries`.
+LIBRARY = {
+    "name": r"[a-z0-9]+(-[a-z0-9]+)*",
+    "repository": rf"oci://ghcr\.io/{_OCI_NAME}/{_OCI_NAME}",
+    "source": r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+",
+}
 # The rule objects of each flavour.
 FLAVOURS = {
     "prometheus-operator": ("PrometheusRule",),
     "gmp": ("Rules", "ClusterRules", "GlobalRules"),
 }
-KEYS = {"resource_floor", "rules", "render_modes", "gmp_environment", *SWITCHES, *CHART_PATHS}
+KEYS = {
+    "resource_floor",
+    "rules",
+    "render_modes",
+    "gmp_environment",
+    "libraries",
+    *SWITCHES,
+    *CHART_PATHS,
+}
 # Where each part lies when nothing says otherwise: a file there asks for its line.
 BOOTSTRAP = "scripts/k8s-bootstrap.sh"
 DIRS = {
@@ -98,6 +115,21 @@ def block(data: object, what: str) -> dict:
         isinstance(m, str) and NAME.fullmatch(m) for m in modes
     ):
         raise Refused(f"{where}.render_modes: a list of names, each {NAME.pattern}")
+    libraries = out.get("libraries", [])
+    if not (
+        isinstance(libraries, list)
+        and all(
+            isinstance(one, dict)
+            and set(one) == set(LIBRARY)
+            and all(isinstance(one[k], str) and re.fullmatch(p, one[k]) for k, p in LIBRARY.items())
+            for one in libraries
+        )
+        and len({one["name"] for one in libraries}) == len(libraries)
+    ):
+        raise Refused(
+            f"{where}.libraries: a list, each entry name, repository "
+            "(oci://ghcr.io/OWNER/REPO) and source (OWNER/REPO), each name once"
+        )
     gmp = out.get("gmp_environment")
     if "gmp_environment" in out and not (isinstance(gmp, str) and NAME.fullmatch(gmp)):
         raise Refused(f"{where}.gmp_environment: a name")

@@ -1,7 +1,8 @@
 name: Package the chart
 description: >-
-  helm package at the release's version, with the vendored dependencies alone (scripts/ci/chart-release.sh), and
-  its upload. The push takes it by the upload's id and compares the sha256.
+  helm package at the release's version, with the committed and signed chart libraries alone
+  (scripts/chart_libraries.py, then scripts/ci/chart-release.sh), and its upload. The push takes it by the upload's
+  id and compares the sha256.
 inputs:
   chart-directory:
     description: The chart's folder.
@@ -25,6 +26,10 @@ outputs:
 runs:
   using: composite
   steps:
+    # First: only the signed chart libraries are packaged, and nothing else below charts/.
+    - uses: $/.github/actions/check-chart-libraries
+      with:
+        chart-directory: ${{ inputs.chart-directory }}
     - name: Install the pinned helm and yq
       shell: bash
       env:
