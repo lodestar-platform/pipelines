@@ -37,6 +37,7 @@ lodestar-platform/pipelines/.github/actions/check-shell@*
 lodestar-platform/pipelines/.github/actions/check-workflow-hardening@*
 lodestar-platform/pipelines/.github/actions/check-workflows@*
 lodestar-platform/pipelines/.github/actions/clear-codeql-settings@*
+lodestar-platform/pipelines/.github/actions/collect-lighthouse-runs@*
 lodestar-platform/pipelines/.github/actions/create-image-index@*
 lodestar-platform/pipelines/.github/actions/create-kind-cluster@*
 lodestar-platform/pipelines/.github/actions/download-chromium@*

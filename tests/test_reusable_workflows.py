@@ -523,7 +523,8 @@ def test_install_scripts_run_with_a_read_only_token_and_no_secret(call):
 
 
 def runs_of(call: str, job: str) -> list[str]:
-    return [s["run"] for s in steps(load(CALLED[call])["jobs"][job]) if "run" in s]
+    found = steps(load(CALLED[call])["jobs"][job])
+    return [s["run"] if "run" in s else s.get("uses", "") for s in found]
 
 
 GATE_COMMANDS = {
@@ -542,13 +543,13 @@ GATE_COMMANDS = {
         ],
         "api-compatibility": ["make openapi-drift-check"],
         "accessibility": ["pnpm run test:a11y"],
-        "lighthouse": ["pnpm exec lhci collect"],
+        "lighthouse": ["collect-lighthouse-runs"],
     },
     "frontend-astro": {
         "lint": ["pnpm run lint", "pnpm run format-check", "pnpm run typecheck"],
         "unit-tests": ["pnpm run test:unit", "pnpm run build"],
         "accessibility": ["pnpm run test:e2e"],
-        "lighthouse": ["docker build", "pnpm exec lhci collect"],
+        "lighthouse": ["docker build", "collect-lighthouse-runs"],
     },
     "docs-site": {
         "docs": [
@@ -595,6 +596,7 @@ def test_no_shared_workflow_names_a_module_of_the_project(call):
         ("check-frontend-settings", "scripts/frontend_settings.py"),
         ("install-playwright-deps", "scripts/ci/playwright-deps.sh"),
         ("download-chromium", "scripts/ci/retry.sh"),
+        ("collect-lighthouse-runs", "scripts/ci/lighthouse-collect.sh"),
         ("check-lighthouse-budgets", "scripts/ci/lighthouse-assert.sh"),
     ],
 )
@@ -811,7 +813,8 @@ def test_the_shell_action_runs_the_scripts_of_its_own_commit(name):
 
 PROJECT_CODE = re.compile(
     r"\bmake [a-z]|\bpnpm (install|run|exec|test|build)\b|\buv (sync|run)\b"
-    r"|(^|\s)(bash )?scripts/tools\.sh|project-bats\.sh|kubeconform\.sh|run-suites\.sh",
+    r"|(^|\s)(bash )?scripts/tools\.sh|project-bats\.sh|kubeconform\.sh|run-suites\.sh"
+    r"|lighthouse-collect\.sh",
     re.M,
 )
 # What may follow project code, each with the reason in docs/gates.md.
@@ -822,14 +825,15 @@ AFTER_PROJECT_CODE = {
 
 # The same for whole jobs: the shared actions that come after project code, also in docs/gates.md.
 BROWSER = {"download-chromium", "install-playwright-deps"}
+LIGHTHOUSE = {*BROWSER, "collect-lighthouse-runs", "check-lighthouse-budgets"}
 LATE_IN_A_JOB = {
     ("reusable-backend.yml", "migration-lint"): {"lint-migrations"},
     ("reusable-docs-site.yml", "build"): BROWSER,
     ("reusable-frontend-astro.yml", "e2e"): BROWSER,
-    ("reusable-frontend-astro.yml", "lighthouse"): {*BROWSER, "check-lighthouse-budgets"},
+    ("reusable-frontend-astro.yml", "lighthouse"): LIGHTHOUSE,
     ("reusable-frontend.yml", "a11y"): BROWSER,
     ("reusable-frontend.yml", "guards"): {"setup-node"},
-    ("reusable-frontend.yml", "lighthouse"): {*BROWSER, "check-lighthouse-budgets"},
+    ("reusable-frontend.yml", "lighthouse"): LIGHTHOUSE,
     ("reusable-frontend.yml", "openapi-drift"): {"setup-node"},
     ("reusable-kind.yml", "kind"): {
         *BROWSER,
@@ -1909,7 +1913,7 @@ def test_no_step_or_target_limit_exceeds_its_job_s():
     assert found
 
 
-LONG_STEPS = r"pnpm (run )?(test:a11y|test:e2e|test$|build$)|lhci collect|docker build"
+LONG_STEPS = r"pnpm (run )?(test:a11y|test:e2e|test$|build$)|collect-lighthouse-runs|docker build"
 
 
 def test_every_long_browser_step_has_its_own_limit():
@@ -1919,7 +1923,7 @@ def test_every_long_browser_step_has_its_own_limit():
         if not any("download-chromium" in s.get("uses", "") for s in steps(job)):
             continue
         for step in steps(job):
-            run = step.get("run", "").strip()
+            run = step.get("run", step.get("uses", "")).strip()
             # A plain `pnpm run build` outside the docs site is short and has the job's limit.
             if re.search(LONG_STEPS, run, re.MULTILINE) and (
                 run != "pnpm run build" or workflow == "reusable-docs-site.yml"
@@ -1961,12 +1965,15 @@ def test_lighthouse_drives_the_playwright_chromium():
     found = 0
     for workflow, name, job in every_job():
         for n, step in enumerate(steps(job)):
-            if "lhci collect" in step.get("run", ""):
+            assert "lhci collect" not in step.get("run", ""), (workflow, name)
+            if step.get("uses") == "$/.github/actions/collect-lighthouse-runs":
                 found += 1
                 before = [s.get("uses", "") for s in steps(job)[:n]]
                 assert "$/.github/actions/download-chromium" in before, (workflow, name)
-                assert "chromium.executablePath()" in step["run"], (workflow, name)
     assert found == 2
+    (collect,) = action("collect-lighthouse-runs")
+    assert "chromium.executablePath()" in collect["run"]
+    assert "export CHROME_PATH" in collect["run"]
 
 
 FRONT = "${{ needs.settings.outputs.directory }}/"
@@ -2255,8 +2262,6 @@ def test_the_accessibility_scan_waits_for_the_build_and_has_a_limit():
 def test_lighthouse_exports_the_browser_and_uploads_the_hidden_folder():
     for workflow in ("reusable-frontend.yml", "reusable-frontend-astro.yml"):
         job = load(workflow)["jobs"]["lighthouse"]
-        (collect,) = [s["run"] for s in steps(job) if "lhci collect" in s.get("run", "")]
-        assert "export CHROME_PATH" in collect
         (upload,) = [s for s in steps(job) if "upload-artifact@" in s.get("uses", "")]
         assert upload["with"]["path"].strip().endswith("/.lighthouseci")
         assert upload["with"]["include-hidden-files"] is True
