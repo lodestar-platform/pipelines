@@ -41,6 +41,7 @@ kind                 -- AR RR
 live-suite           -- AA AR
 sast                 AA RR RR
 iac-scan             AA RR RR
+kubernetes-scan      AA AA RR
 sbom                 -R -R -R
 vulnerability        -- -R -R
 licences             -- -A -R
@@ -318,6 +319,16 @@ def test_an_override_that_breaks_a_rule_is_refused(run, bad, words):
 @pytest.mark.parametrize("text", ["", "a: b\n", "- [\n", "overrides: []\n"])
 def test_an_overrides_file_that_is_not_a_list_is_refused(run, text):
     assert "overrides.yaml" in run(overrides=text)
+
+
+@pytest.mark.parametrize("context", CONTEXTS)
+def test_a_dated_override_lowers_the_kubernetes_scan_of_production(run, context):
+    lower = entry("kubernetes-scan", context)
+    base = {}
+    if context == "pull_request":
+        base = {"base": "profile: production\n", "base_overrides": [lower]}
+    plan = run(context, "profile: production\n", overrides=[lower], **base)
+    assert modes(plan, "kubernetes-scan") == "advisory"
 
 
 def test_the_same_gate_and_context_twice_is_refused(run):

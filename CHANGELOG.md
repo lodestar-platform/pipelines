@@ -6,21 +6,6 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
-### Changed
-
-- **A stricter chart check can turn a caller red** (chart gate, chart release, `iac-scan`, Kubescape, cluster tests),
-  also where nothing of the caller changed. What to do:
-  - a `https://`, `file://` or alias repository, such as an ordinary third-party chart: only signed libraries are taken.
-    Release the chart with `reusable-chart-release.yml` in a repository of yours, or leave it out of the chart;
-  - another file or folder below `charts/`, an unpacked subchart, `requirements.yaml`: move it out or remove it;
-  - a `Chart.yaml` anywhere in the repository that is not plain YAML (a scaffold): give the template another file name,
-    such as `Chart.yaml.jinja`;
-  - `ct lint` no longer builds dependencies: commit the packages that `helm dependency update` writes.
-- **The frontends' jobs start together**, directly after `Settings` (`reusable-frontend.yml`,
-  `reusable-frontend-astro.yml`): none used what another made, and each link of the chain queued again for a runner.
-  A lint error no longer stops the tests and builds, so one run shows all faults; a red pull request can use a little
-  more runner time. Job names, gates and required checks are the same.
-
 ### Added
 
 - **A repository of charts.** `reusable-ci.yml` and `reusable-chart.yml` take `charts-folder`: each chart directly below
@@ -36,18 +21,62 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   `file://` or `https://` repository, a version range and an unknown key of `Chart.yaml`. The Renovate preset updates
   the committed package with its lock ([docs/README.md](docs/README.md), "Use a chart library").
   A project with an Actions allow-list adds the line of `check-chart-libraries` (`policy/caller-actions.txt`).
-- **Labels on pull requests.** `reusable-labels.yml` sets `from: …`, `kind: …` and `breaking` from the author and the
-  title; it creates no label and fails no run ([docs/README.md](docs/README.md), "Labels of a pull request").
 - **Several charts in one repository.** `reusable-chart-release.yml` takes `charts-folder`: a tag `NAME-vX.Y.Z` releases
   the chart `NAME` of it to `ghcr.io/OWNER/REPO/NAME`, `appVersion` untouched. `verify-image.sh --chart` takes
   `--source-tag`, required for such a chart; without it, the certificate of a chart must name a version tag. A chart
   with the package of an image is refused. A tag push whose chart was not verified now ends red, with and without
   `charts-folder` ([docs/README.md](docs/README.md), "Release the chart").
+
+### Changed
+
+- **A stricter chart check can turn a caller red** (chart gate, chart release, `iac-scan`, Kubescape, cluster tests),
+  also where nothing of the caller changed. What to do:
+  - a `https://`, `file://` or alias repository, such as an ordinary third-party chart: only signed libraries are taken.
+    Release the chart with `reusable-chart-release.yml` in a repository of yours, or leave it out of the chart;
+  - another file or folder below `charts/`, an unpacked subchart, `requirements.yaml`: move it out or remove it;
+  - a `Chart.yaml` anywhere in the repository that is not plain YAML (a scaffold): give the template another file name,
+    such as `Chart.yaml.jinja`;
+  - `ct lint` no longer builds dependencies: commit the packages that `helm dependency update` writes.
+
+### Fixed
+
+- A test fails when a new line of `policy/caller-actions.txt` is not named here. The 1.3.0 section now names its new
+  lines.
+
+## [1.3.0] - 2026-12-28
+
+### Changed
+
+- **New lines for an Actions allow-list** (`policy/caller-actions.txt`): the actions `collect-lighthouse-runs` and
+  `label-pull-request`, and the workflow `reusable-labels.yml`.
+- **The `production` profile is stricter: Kubescape now blocks** (new gate `kubernetes-scan`). It was one of the scanners
+  of `advisory-scanners`, which only reports. A project on `production` with an open Kubescape finding gets a red `CI OK`
+  after the update. Fix the finding, add an exception with a reason (`exceptions.kubescape` in
+  `infra/security/config.yaml`), or add a dated override. An error of the tool fails the gate too. A project with neither
+  a chart nor a manifest stays green. Each caller now sees two gates: `kubernetes-scan` (Kubescape; advisory in `lite`
+  and `standard`, required in `production`) and `advisory-scanners` (pip-audit, OSV-Scanner, GuardDog; advisory in every
+  profile). Job names and the code scanning category `kubescape` are the same. An override of `advisory-scanners` no
+  longer covers Kubescape.
+  **If you call `reusable-security.yml` yourself:** it has the new inputs `run-kubernetes-scan` and
+  `required-kubernetes-scan`, both `true` when you give neither, in every profile. A call that switched the advisory
+  scanners off or made them advisory now runs a blocking Kubescape: set `required-kubernetes-scan: false` to only report.
+- **The frontends' jobs start together**, directly after `Settings` (`reusable-frontend.yml`,
+  `reusable-frontend-astro.yml`): none used what another made, and each link of the chain queued again for a runner.
+  A lint error no longer stops the tests and builds, so one run shows all faults; a red pull request can use a little
+  more runner time. Job names, gates and required checks are the same.
+
+### Added
+
+- **Labels on pull requests.** `reusable-labels.yml` sets `from: …`, `kind: …` and `breaking` from the author and the
+  title; it creates no label and fails no run ([docs/README.md](docs/README.md), "Labels of a pull request").
 - **Run names.** A workflow with more than one trigger carries one shared `run-name:` line. `check_workflows.py`
   only reports a missing one in another repository ([docs/README.md](docs/README.md), "Run names").
 
 ### Fixed
 
+- **Kubescape in a project without a chart:** the shared CI's list of parts (`.github/changes.yml`, with its key `kind`)
+  was taken for a broken manifest, and the scan was red or incomplete. It is left out there too. A manifest whose ending
+  is in capitals, or tracked files in `node_modules`, no longer count as "nothing to scan".
 - **"Re-run failed jobs" can turn a gate green again.** When one part of a job with several parts (the kind clusters, the
   Python versions, CodeQL's languages) failed and passed on the second try, `CI OK` stayed red: GitHub keeps the outputs of
   the first try, and one of them said `failed`. A required gate now goes by GitHub's own result alone. An advisory gate can

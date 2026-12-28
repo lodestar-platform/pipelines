@@ -75,7 +75,7 @@ starts. GitHub gives a pull request from a fork a read-only token all the same. 
 | `reusable-shell-policy-tests.yml` | `shell-policy-tests` | what its tests need: `scripts/tools.sh` for the names of `bats-tools`; with policies, a `kyverno-test.yaml` below them |
 | `reusable-kind.yml` | `kind`, `dast` | `kind_suites` in `project.yaml`, the make targets `ci-kind-deploy` and `ci-kind-dast` and the listed ones; `dast.health_path` in `infra/security/config.yaml`; `mise.toml`, `scripts/tools.sh`; a chart |
 | `reusable-live-suite.yml` | `live-suite` | `live_suites` in `project.yaml` and the listed make targets; `mise.toml`, `scripts/tools.sh` |
-| `reusable-security.yml` | `secret-scan`, `workflow-hardening`, `dependency-review`, `pins`, `iac-scan`, `advisory-scanners`, `sast`, `scorecard` ([gates.md](gates.md#the-security-scans)) | `.github/allowed-actions.txt` (one `OWNER/REPO[/PATH]@*` a line, also for the shared workflows and actions); pins to check; the dependency graph; code scanning |
+| `reusable-security.yml` | `secret-scan`, `workflow-hardening`, `dependency-review`, `pins`, `iac-scan`, `kubernetes-scan`, `advisory-scanners`, `sast`, `scorecard` ([gates.md](gates.md#the-security-scans)) | `.github/allowed-actions.txt` (one `OWNER/REPO[/PATH]@*` a line, also for the shared workflows and actions); pins to check; the dependency graph; code scanning |
 | `reusable-override-report.yml` | none: [the weekly override report](#the-weekly-override-report) | `project.yaml` |
 | `reusable-labels.yml` | none: [the labels of a pull request](#labels-of-a-pull-request) | nothing; the labels exist in the repository |
 
@@ -702,7 +702,8 @@ Code that looks for a run must use its workflow's `path` or `id`: the `name` of 
 2. On each push to `main`, `release-please.yml` opens or updates the release pull request. It then commits the cut to
    that branch (`scripts/release/cut-release-pr.sh`): `[Unreleased]` becomes `## [X.Y.Z] - DATE`, with an empty
    `[Unreleased]` above it. With nothing under `[Unreleased]` the run is red; add the entries on `main`, and the next
-   push cuts again.
+   push cuts again. A new line in `policy/caller-actions.txt` must be named there too, by its last path part:
+   `make python-check` fails otherwise (`tests/test_caller_actions.py`, which needs the release tags).
 3. The owner reads the version and the changelog, and approves and merges the release pull request. Its CI is red as
    long as the changelog is not cut.
 4. The run on that merge creates the `vX.Y.Z` tag and a draft release, and writes the draft's notes from the version's

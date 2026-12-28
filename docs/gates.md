@@ -29,11 +29,12 @@ The floor gates are required wherever they run, in every profile. No profile, ov
 | `live-suite` |  | The live suite against the full stack. |
 | `sast` |  | Static analysis (CodeQL). |
 | `iac-scan` |  | Infrastructure-as-code scan (checkov). |
+| `kubernetes-scan` |  | Kubescape over the manifests and the rendered charts. |
 | `sbom` |  | A software bill of materials per image. |
 | `vulnerability` |  | The vulnerability gate on the images (grype). |
 | `licences` |  | Licence check (grant). |
 | `dast` |  | DAST (ZAP baseline). |
-| `advisory-scanners` |  | pip-audit, osv-scanner, guarddog and kubescape. |
+| `advisory-scanners` |  | pip-audit, osv-scanner and guarddog. |
 | `docs` |  | Doc links, docs shell lint and the docs site. |
 | `scorecard` |  | OpenSSF Scorecard. |
 | `pr-title` |  | The pull request title is a Conventional Commit. |
@@ -65,6 +66,7 @@ The `lighthouse` gate collects its runs again, at most twice more, when `lhci co
 | `live-suite` | off | off | advisory | advisory | advisory | required |
 | `sast` | advisory | advisory | required | required | required | required |
 | `iac-scan` | advisory | advisory | required | required | required | required |
+| `kubernetes-scan` | advisory | advisory | advisory | advisory | required | required |
 | `sbom` | off | required | off | required | off | required |
 | `vulnerability` | off | off | off | required | off | required |
 | `licences` | off | off | off | advisory | off | required |
@@ -424,7 +426,8 @@ OSV-Scanner, Checkov and Kubescape go to code scanning ([below](#findings-in-cod
 | `iac-scan` | Checkov (`scan-iac.sh`) over the files and rendered charts, the bootstrap chart among them; on a pull request over the base too | report `GREEN` and exit 0, and no skipped check that the base does not have |
 | `sast` | CodeQL, `security-extended`, without a build, for Python and for JavaScript and TypeScript | every language of the project was scanned to the end, and in `production` nothing new is high or critical ([below](#codeql)) |
 | `scorecard` | OpenSSF Scorecard, on the default branch only | a readable result, and in `production` the limits ([below](#scorecard)) |
-| `advisory-scanners` | pip-audit (from every tracked `uv.lock`), OSV-Scanner, GuardDog, Kubescape (`scan-k8s.sh`) over the manifests and the charts as they render with their `ci/identity.yaml` and `ci/scan-iac.yaml` | each read everything and found nothing; exit 1, 2, 3 and 127 all fail the job, but Kubescape is off, and green, only with neither a chart nor a manifest ([below](#findings-in-code-scanning)) |
+| `kubernetes-scan` | Kubescape (`scan-k8s.sh`) over the manifests and the charts as they render with their `ci/identity.yaml` and `ci/scan-iac.yaml` | report `GREEN` and exit 0. A finding without an exception fails it, and so does an error of the tool or a scan of a part only. With neither a chart nor a manifest it is off, and green; tracked files in `node_modules` are not read and fail it ([below](#findings-in-code-scanning)) |
+| `advisory-scanners` | pip-audit (from every tracked `uv.lock`), OSV-Scanner, GuardDog | each read everything and found nothing; exit 1, 2, 3 and 127 all fail the job |
 
 No variable switches a scan off: `CODE_SECURITY` of today's workflows is not read. The dependency graph is free on
 public repositories; a private one needs the paid feature, or the floor gate fails.
@@ -446,7 +449,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `.checkov.yaml`, `.checkov.yml` at the top | refused |
 | `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused; a plain new comment is refused before the scan |
 | `<chart>/ci/identity.yaml`, then `<chart>/ci/scan-iac.yaml` (the render's values) | the base's. A chart that the change adds brings its own `ci/identity.yaml`, which is named, unless the change also removes or moves a chart: move it in one pull request, and add the file in the next. A new chart above a chart of the base (`charts/` in it) is refused. In a chart that is there already, add that file in one pull request and the value it is needed for in the next |
-| `.kubescapeignore` | the base's; a change is named. `.github/changes.yml` needs no entry: in a project with a chart it is left out while it holds no `apiVersion` |
+| `.kubescapeignore` | the base's; a change is named. `.github/changes.yml` needs no entry: it is left out while it holds no `apiVersion` |
 | `infra/security/config.yaml` (exceptions of Checkov, Kubescape and OSV) | the base's, printed. A Kubescape exception can be [for named resources only](README.md#a-kubescape-exception-for-named-resources) |
 | `infra/security/grant.yaml`, `.github/dependency-review-exceptions.txt` | the base's, printed |
 | `osv-scanner.toml` | refused |

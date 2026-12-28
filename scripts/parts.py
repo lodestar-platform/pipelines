@@ -154,6 +154,7 @@ CALLS = {
             "dependency-review",
             "pins",
             "iac-scan",
+            "kubernetes-scan",
             "advisory-scanners",
             "sast",
             "scorecard",
