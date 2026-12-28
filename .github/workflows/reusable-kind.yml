@@ -101,7 +101,7 @@ jobs:
           gate: kind
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-kind
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   kind:
@@ -199,7 +199,7 @@ jobs:
           guard: "true"
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-kind
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # The verdict on ZAP's report, on a machine that ran nothing of the project. Without a report it is red.
@@ -217,7 +217,7 @@ jobs:
       - uses: $/.github/actions/check-dast
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-dast
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # One result for each gate: the caller's final check reads this, not the result of the call.

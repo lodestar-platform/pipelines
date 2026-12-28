@@ -122,7 +122,7 @@ jobs:
         run: pnpm run lint
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lint
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   prettier:
@@ -148,7 +148,7 @@ jobs:
         run: pnpm run format-check
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lint
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   type-check:
@@ -174,7 +174,7 @@ jobs:
         run: pnpm run typecheck
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lint
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # Needs both toolchains: the backend dumps the schema, the frontend regenerates the types.
@@ -209,7 +209,7 @@ jobs:
         run: make openapi-drift-check
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-api-compatibility
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # The project's own guards of its frontends (package manager settings, the task interface). Also on a change of
@@ -246,14 +246,15 @@ jobs:
         run: make ci-frontend-guards
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lint
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
-  # Build runs before the unit tests.
+  # No job here uses what another made (each installs and builds for itself), so all start after the settings:
+  # a job created late also waits longest for a runner.
   build:
     name: Build
-    needs: [settings, eslint, prettier, type-check]
-    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && (inputs.run-unit-tests || inputs.run-accessibility || inputs.run-lighthouse) }}
+    needs: [settings]
+    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-unit-tests }}
@@ -273,13 +274,13 @@ jobs:
         run: pnpm run build
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-unit-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
-  # The coverage gates live in the vitest config. The whole suite then runs once with coverage.
+  # The coverage gates live in the vitest config. The whole suite also runs once with coverage.
   unit:
     name: Unit tests
-    needs: [settings, build]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -308,12 +309,12 @@ jobs:
           retention-days: 7
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-unit-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   integration:
     name: Integration tests and coverage
-    needs: [settings, unit]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -343,13 +344,13 @@ jobs:
           retention-days: 7
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-unit-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # Lists the Playwright tests only, which checks the config and discovery with no browser.
   playwright-list:
     name: Playwright config
-    needs: [settings, integration]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -370,13 +371,13 @@ jobs:
         run: pnpm exec playwright test --list
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-unit-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # axe scans the built app through Playwright's webServer; the spec answers the API itself.
   a11y:
     name: Accessibility (axe)
-    needs: [settings, build]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-accessibility }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -419,12 +420,12 @@ jobs:
           retention-days: 7
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-accessibility
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   lighthouse:
     name: Lighthouse CI
-    needs: [settings, build]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-lighthouse }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -483,7 +484,7 @@ jobs:
           echo 'Lighthouse CI FAILED on a tool error (not blocking).' >> "$GITHUB_STEP_SUMMARY"
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lighthouse
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # One result for each gate: the caller's final check reads this, not the result of the call.

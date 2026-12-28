@@ -109,13 +109,14 @@ jobs:
         run: pnpm run typecheck
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lint
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
+  # Every job builds for itself, so all start after the settings: a job created late waits longest for a runner.
   unit:
     name: Unit tests and build
-    needs: [settings, lint]
-    if: ${{ !cancelled() && !failure() && (inputs.run-unit-tests || inputs.run-accessibility || inputs.run-lighthouse) }}
+    needs: [settings]
+    if: ${{ !cancelled() && !failure() && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-unit-tests }}
@@ -138,13 +139,13 @@ jobs:
         run: pnpm run build
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-unit-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # The browser suites (layout, console, items workflow, states, contrast and axe) against the built site.
   e2e:
     name: Browser tests (Playwright and axe)
-    needs: [settings, unit]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.run-accessibility }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -187,13 +188,13 @@ jobs:
           retention-days: 7
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-accessibility
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # Against the static image itself, so the real headers and files are what Lighthouse sees.
   lighthouse:
     name: Lighthouse CI
-    needs: [settings, unit]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.run-lighthouse }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -266,7 +267,7 @@ jobs:
           echo 'Lighthouse CI FAILED on a tool error (not blocking).' >> "$GITHUB_STEP_SUMMARY"
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lighthouse
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # One result for each gate: the caller's final check reads this, not the result of the call.

@@ -79,7 +79,7 @@ jobs:
           bats-tools-key: ${{ needs.settings.outputs.bats-tools-key }}
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # One result for each gate: the caller's final check reads this, not the result of the call.

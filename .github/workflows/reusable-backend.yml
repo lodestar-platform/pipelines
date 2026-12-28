@@ -163,7 +163,7 @@ jobs:
           fi
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lint
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   migration-lint:
@@ -188,7 +188,7 @@ jobs:
       - uses: $/.github/actions/lint-migrations
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-migration-lint
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   unit:
@@ -220,7 +220,7 @@ jobs:
           advisory: "false"
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-unit-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # A failing test here warns and the job passes: these versions block nothing and are in no gate.
@@ -306,7 +306,7 @@ jobs:
           retention-days: 7
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-integration-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   e2e:
@@ -361,7 +361,7 @@ jobs:
           retention-days: 7
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-integration-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # A breaking change of the committed OpenAPI file fails, unless the pull request carries the breaking-change label
@@ -390,7 +390,7 @@ jobs:
           breaking-change: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-change') }}
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-api-compatibility
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # One result for each gate: the caller's final check reads this, not the result of the call.

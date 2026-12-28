@@ -78,7 +78,7 @@ jobs:
       - uses: $/.github/actions/scan-secrets
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-secret-scan
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   workflow-hardening:
@@ -98,7 +98,7 @@ jobs:
       - uses: $/.github/actions/check-workflow-hardening
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-workflow-hardening
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   dependency-review:
@@ -119,7 +119,7 @@ jobs:
       - uses: $/.github/actions/review-dependencies
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-dependency-review
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   pins:
@@ -140,7 +140,7 @@ jobs:
       - uses: $/.github/actions/check-pins
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-pins
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   iac-scan:
@@ -165,7 +165,7 @@ jobs:
           guard: "true"
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-iac-scan
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   pip-audit:
@@ -188,7 +188,7 @@ jobs:
           scanner: pip-audit
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-advisory-scanners
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   osv-scanner:
@@ -211,7 +211,7 @@ jobs:
           scanner: osv-scanner
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-advisory-scanners
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   guarddog:
@@ -234,7 +234,7 @@ jobs:
           scanner: guarddog
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-advisory-scanners
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   kubescape:
@@ -259,7 +259,7 @@ jobs:
           guard: "true"
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-advisory-scanners
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # After the scan, red or not. The upload jobs alone may write.
@@ -286,7 +286,7 @@ jobs:
           category: checkov
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-iac-scan
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # The same for the advisory scanners. GuardDog uploads nothing, as before.
@@ -317,7 +317,7 @@ jobs:
           category: ${{ matrix.scanner }}
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-advisory-scanners
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # sast: the languages, the scan with its verdict, and the upload, which alone may write.
@@ -341,7 +341,7 @@ jobs:
         uses: $/.github/actions/plan-codeql
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-sast
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   codeql:
@@ -386,7 +386,7 @@ jobs:
           fail-level: ${{ inputs.sast-fail-level }}
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-sast
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # After the verdict, red or not: the findings belong into code scanning, and the default branch's are what the
@@ -418,7 +418,7 @@ jobs:
           category: /language:${{ matrix.language }}
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-sast
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   scorecard:
@@ -440,7 +440,7 @@ jobs:
           threshold: ${{ inputs.scorecard-threshold }}
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-scorecard
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # One result for each gate: the caller's final check reads this, not the result of the call.

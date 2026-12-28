@@ -16,6 +16,10 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   - a `Chart.yaml` anywhere in the repository that is not plain YAML (a scaffold): give the template another file name,
     such as `Chart.yaml.jinja`;
   - `ct lint` no longer builds dependencies: commit the packages that `helm dependency update` writes.
+- **The frontends' jobs start together**, directly after `Settings` (`reusable-frontend.yml`,
+  `reusable-frontend-astro.yml`): none used what another made, and each link of the chain queued again for a runner.
+  A lint error no longer stops the tests and builds, so one run shows all faults; a red pull request can use a little
+  more runner time. Job names, gates and required checks are the same.
 
 ### Added
 
@@ -38,6 +42,10 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- **"Re-run failed jobs" can turn a gate green again.** When one part of a job with several parts (the kind clusters, the
+  Python versions, CodeQL's languages) failed and passed on the second try, `CI OK` stayed red: GitHub keeps the outputs of
+  the first try, and one of them said `failed`. A required gate now goes by GitHub's own result alone. An advisory gate can
+  still be reported as failed after such a repeat; it blocks nothing.
 - **Lighthouse CI:** `lhci collect` is tried again, at most twice, when Lighthouse loses the trace of the page load
   (`NO_NAVSTART`). Any other failure still fails at once.
 

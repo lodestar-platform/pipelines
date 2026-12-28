@@ -79,6 +79,9 @@ starts. GitHub gives a pull request from a fork a read-only token all the same. 
 | `reusable-override-report.yml` | none: [the weekly override report](#the-weekly-override-report) | `project.yaml` |
 | `reusable-labels.yml` | none: [the labels of a pull request](#labels-of-a-pull-request) | nothing; the labels exist in the repository |
 
+In the two frontend workflows every job starts directly after `Settings`: none uses what another makes, and each
+installs and builds for itself. So a lint error does not keep the tests from running, and one run shows all faults.
+
 `make ci-frontend-guards` and `make ci-docs-guards` run the project's own configuration tests; a missing target fails
 the gate. The guards of the frontends run with the frontends installed, and with the backend when there is one.
 

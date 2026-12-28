@@ -195,7 +195,11 @@ def test_every_gate_job_says_when_it_failed_and_follows_its_gate_s_mode(call):
             assert job["continue-on-error"] == "${{ !inputs." + name + " }}"
             assert job["outputs"]["failed"] == "${{ steps.result.outputs.failed }}"
             last = steps(job)[-1]
-            assert last["id"] == "result" and last["if"] == "always() && job.status != 'success'"
+            # Only an advisory job needs the note: GitHub calls it a success. When part of a matrix
+            # job is repeated, GitHub keeps the outputs of the first try, so a note would keep a
+            # required gate red.
+            note = "always() && job.status != 'success' && !inputs." + name
+            assert last["id"] == "result" and last["if"] == note
             assert last["run"] == 'echo "failed=true" >> "$GITHUB_OUTPUT"'
 
 
@@ -509,6 +513,17 @@ def test_no_frontend_job_uses_a_setting_before_it_is_checked(call):
             assert found.startswith(("required", "run-")) or found in switches, (name, found)
 
 
+@pytest.mark.parametrize("call", ["frontend", "frontend-astro"])
+def test_a_frontend_job_waits_only_for_what_it_uses(call):
+    """Each link of a chain queues for a runner again. The report reads every job's result."""
+    jobs = load(CALLED[call])["jobs"]
+    assert set(jobs["report"]["needs"]) == set(jobs) - {"report"}
+    for name, job in jobs.items():
+        if name != "report":
+            used = set(re.findall(r"needs\.([\w-]+)\.", json.dumps(job)))
+            assert set(job.get("needs", [])) <= used, name
+
+
 @pytest.mark.parametrize("call", FRONTENDS)
 def test_install_scripts_run_with_a_read_only_token_and_no_secret(call):
     workflow = load(CALLED[call])
@@ -542,13 +557,13 @@ GATE_COMMANDS = {
             "pnpm exec playwright test --list",
         ],
         "api-compatibility": ["make openapi-drift-check"],
-        "accessibility": ["pnpm run test:a11y"],
-        "lighthouse": ["collect-lighthouse-runs"],
+        "accessibility": ["pnpm run build", "pnpm run test:a11y"],
+        "lighthouse": ["pnpm run build", "collect-lighthouse-runs"],
     },
     "frontend-astro": {
         "lint": ["pnpm run lint", "pnpm run format-check", "pnpm run typecheck"],
         "unit-tests": ["pnpm run test:unit", "pnpm run build"],
-        "accessibility": ["pnpm run test:e2e"],
+        "accessibility": ["pnpm run build", "pnpm run test:e2e"],
         "lighthouse": ["docker build", "collect-lighthouse-runs"],
     },
     "docs-site": {
@@ -2041,12 +2056,6 @@ def test_test_reports_are_uploaded_only_on_failure_each_under_its_own_name():
     }
 
 
-def test_the_frontend_builds_before_the_unit_tests_and_those_run_before_the_integration_tests():
-    jobs = load("reusable-frontend.yml")["jobs"]
-    assert "build" in jobs["unit"]["needs"]
-    assert "unit" in jobs["integration"]["needs"]
-
-
 BACKEND_COMMANDS = {
     "lint": [
         "make ruff-format-check",
@@ -2271,9 +2280,8 @@ def test_the_drift_check_dumps_once_on_its_own_condition_with_both_toolchains():
     assert every.count("make openapi-drift-check") == 1 and "backend.openapi dump" not in every
 
 
-def test_the_accessibility_scan_waits_for_the_build_and_has_a_limit():
-    job = load("reusable-frontend.yml")["jobs"]["a11y"]
-    assert "build" in job["needs"] and job["timeout-minutes"] <= 40
+def test_the_accessibility_scan_has_a_limit():
+    assert load("reusable-frontend.yml")["jobs"]["a11y"]["timeout-minutes"] <= 40
 
 
 def test_lighthouse_exports_the_browser_and_uploads_the_hidden_folder():
@@ -2447,10 +2455,8 @@ def jobs_that_run(workflow: str, on: set) -> set:
     return {name for name in jobs if name != "report" and start(name)}
 
 
-# Jobs that also run for another gate, which needs what they make: a build, the cluster for ZAP.
+# Jobs that also run for another gate, which needs what they make: the cluster for ZAP.
 ALSO_FOR = {
-    "reusable-frontend.yml": {"build": {"accessibility", "lighthouse"}},
-    "reusable-frontend-astro.yml": {"unit": {"accessibility", "lighthouse"}},
     "reusable-kind.yml": {"suites": {"dast"}, "kind": {"dast"}},
 }
 
