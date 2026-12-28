@@ -6,6 +6,9 @@ inputs:
   chart-directory:
     description: The chart's folder.
     required: true
+  charts-folder:
+    description: The folder of several charts; empty for the one chart of chart-directory.
+    default: ""
   candidate:
     description: true when this workflow is called at a commit.
     required: true
@@ -13,6 +16,12 @@ inputs:
     description: Every repository lies below it.
     required: true
 outputs:
+  chart-directory:
+    description: See scripts/chart_release.py.
+    value: ${{ steps.plan.outputs.chart-directory }}
+  release-ref:
+    description: See scripts/chart_release.py.
+    value: ${{ steps.plan.outputs.release-ref }}
   release:
     description: See scripts/chart_release.py.
     value: ${{ steps.plan.outputs.release }}
@@ -46,6 +55,7 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
         CHART_DIRECTORY: ${{ inputs.chart-directory }}
+        CHARTS_FOLDER: ${{ inputs.charts-folder }}
         CANDIDATE: ${{ inputs.candidate }}
         PREFIX: ${{ inputs.prefix }}
         REF: ${{ github.ref }}

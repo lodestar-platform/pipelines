@@ -4,7 +4,8 @@
 Usage: chart_release.py COMMAND; values come from the environment, answers go to GITHUB_OUTPUT.
 It runs in the project's folder. The trigger rules are those of image_release.py trigger.
   plan         is there a chart to publish, under which version and name?
-               REF, CANDIDATE, RUN_ID, RUN_ATTEMPT, PREFIX, CHART_DIRECTORY
+               REF, CANDIDATE, RUN_ID, RUN_ATTEMPT, PREFIX, CHART_DIRECTORY, CHARTS_FOLDER
+               (empty: the one chart on vX.Y.Z; else the chart NAME of it on NAME-vX.Y.Z)
   sign-inputs  check the pushed manifest and the test summary before anything is signed.
                MANIFEST (as the registry has it), DIGEST, PACKAGE_SHA256, TESTS_DIR, COMMIT,
                PROFILE, CANDIDATE
@@ -20,6 +21,7 @@ import sys
 from pathlib import Path
 
 from image_release import (
+    CHART_TAG,
     DIGEST,
     NUMBER,
     Refused,
@@ -51,6 +53,10 @@ def version_of(ref: str, candidate: bool) -> str:
         version = "0.0.0"  # a trial never takes a real version
     else:
         return ""
+    return full_version(version, candidate)
+
+
+def full_version(version: str, candidate: bool) -> str:
     if candidate:
         run = fits(NUMBER, env("RUN_ID"), "RUN_ID")
         version += f"-candidate.{run}.{fits(NUMBER, env('RUN_ATTEMPT'), 'RUN_ATTEMPT')}"
@@ -58,22 +64,27 @@ def version_of(ref: str, candidate: bool) -> str:
     return version
 
 
-def chart_name(directory: str) -> str:
+def read_chart(directory: str, what: str) -> dict:
     # Here, so that the signing job needs no PyYAML.
     from gate_planner import PlanError, read_yaml
 
     root = Path.cwd().resolve()
-    path = root / directory
+    path = root / directory / "Chart.yaml"
     need(
         path.resolve() == path and path.is_relative_to(root),
-        "chart-directory must be a folder of the project, without `..` or a link",
+        f"{what} must be a folder of the project, without `..` or a link",
     )
     try:
-        chart = read_yaml(path / "Chart.yaml")
+        chart = read_yaml(path)
     except PlanError as error:
         raise Refused("cannot read the chart's Chart.yaml") from error
     need(isinstance(chart, dict), "Chart.yaml is not a mapping")
-    return fits(CHART_NAME, chart.get("name"), "the name in Chart.yaml (lower case)")
+    return chart
+
+
+def chart_name(directory: str) -> str:
+    name = read_chart(directory, "chart-directory").get("name")
+    return fits(CHART_NAME, name, "the name in Chart.yaml (lower case)")
 
 
 def profile_name() -> str:
@@ -86,19 +97,7 @@ def profile_name() -> str:
         raise Refused(str(error)) from error
 
 
-def plan() -> None:
-    candidate = fits("true|false", env("CANDIDATE"), "CANDIDATE") == "true"
-    version = version_of(env("REF"), candidate)
-    if not version:
-        line = "No chart is published for a push to the default branch: push a tag vX.Y.Z."
-        print(line)
-        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-            with Path(summary).open("a", encoding="utf-8") as out:
-                out.write(line + "\n")
-        emit(release="false")
-        return
-    name = chart_name(env("CHART_DIRECTORY"))
-    registry = env("PREFIX") + "charts"
+def publish(version: str, name: str, registry: str, **more: str) -> None:
     emit(
         release="true",
         version=version,
@@ -106,7 +105,68 @@ def plan() -> None:
         registry=registry,
         chart=f"{registry}/{name}",
         profile=profile_name(),
+        **more,
     )
+
+
+def publish_nothing(tag: str) -> None:
+    line = f"No chart is published for a push to the default branch: push a tag {tag}."
+    print(line)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a", encoding="utf-8") as out:
+            out.write(line + "\n")
+    emit(release="false")
+
+
+def plan_one_of_several(folder: str, candidate: bool) -> None:
+    """The chart that the tag names, when what its Chart.yaml says is what the tag says."""
+    need(env("CHART_DIRECTORY") == "charts/app", "set chart-directory or charts-folder, not both")
+    parts = [] if folder == "." else folder.split("/")
+    need(
+        not {"", ".", ".."} & set(parts),
+        "charts-folder must be `.` or a folder of the project, without `..`",
+    )
+    ref = env("REF")
+    if ref.startswith("refs/heads/"):  # the trigger lets the default branch alone through
+        publish_nothing("NAME-vX.Y.Z")
+        return
+    tag = re.fullmatch(CHART_TAG, ref)
+    need(
+        tag, "no chart for this ref: with charts-folder it is a tag NAME-vX.Y.Z or NAME-vX.Y.Z-rc.N"
+    )
+    name, version = tag["name"], tag["version"]
+    directory = "/".join([*parts, name])
+    need(
+        Path(directory, "Chart.yaml").is_file(),
+        f"no chart {name}: {directory}/Chart.yaml is missing",
+    )
+    chart = read_chart(directory, "charts-folder and the chart in it")
+    need(chart.get("name") == name, f"the name in Chart.yaml must be {name}, as the tag says")
+    need(
+        chart.get("version") == version,
+        f"the version in Chart.yaml must be {version}, as the tag says",
+    )
+    publish(
+        full_version(version, candidate),
+        name,
+        env("PREFIX").removesuffix("/"),
+        chart_directory=directory,
+        release_ref=ref,
+    )
+
+
+def plan() -> None:
+    candidate = fits("true|false", env("CANDIDATE"), "CANDIDATE") == "true"
+    if folder := os.environ.get("CHARTS_FOLDER"):
+        plan_one_of_several(folder, candidate)
+        return
+    version = version_of(env("REF"), candidate)
+    if not version:
+        publish_nothing("vX.Y.Z")
+        return
+    directory = env("CHART_DIRECTORY")
+    name = chart_name(directory)
+    publish(version, name, env("PREFIX") + "charts", chart_directory=directory)
 
 
 def sign_inputs() -> None:

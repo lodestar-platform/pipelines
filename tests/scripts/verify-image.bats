@@ -183,7 +183,7 @@ PY
 CHART_WORKFLOW=https://github.com/lodestar-platform/pipelines/.github/workflows/reusable-chart-release.yml
 
 chart() {
-  run --separate-stderr bash "${SCRIPT}" "${IMAGE}" --chart --repository acme/shop --commit "${SHA}" \
+  run --separate-stderr bash "${SCRIPT}" "${CHART_IMAGE:-ghcr.io/acme/shop/charts/api@${IMAGE#*@}}" --chart --repository acme/shop --commit "${SHA}" \
     --profile production "$@"
 }
 
@@ -215,4 +215,41 @@ chart() {
   [ "${status}" -eq 2 ]
   chart --required test-summary
   [ "${status}" -ne 2 ]
+}
+
+# A chart of several: ghcr.io/OWNER/REPO/NAME, released on the tag NAME-vX.Y.Z.
+of_one() { # NAME SIGNED_TAG VERIFY_ARGS...
+  local name="$1" signed="$2"
+  shift 2
+  STUB_SIGNER="${CHART_WORKFLOW}@refs/tags/v1.2.3" STUB_REF="refs/tags/${signed}" \
+    CHART_IMAGE="ghcr.io/acme/shop/${name}@${IMAGE#*@}" chart "$@"
+}
+
+@test "a chart of several passes only for the tag of its own name and version" {
+  of_one app-lib app-lib-v1.0.0 --source-tag app-lib-v1.0.0
+  [ "${status}" -eq 0 ]
+  [ "$(grep -c '^ok ' <<<"${output}")" -eq 3 ]
+  of_one app-lib tenant-v1.0.0 --source-tag app-lib-v1.0.0
+  [ "${status}" -eq 1 ]
+  [ "$(refused)" -eq 3 ]
+  of_one app-lib app-lib-v1.0.1 --source-tag app-lib-v1.0.0
+  [ "${status}" -eq 1 ]
+  of_one app-lib app-lib-v1.0.0-rc.1 --source-tag app-lib-v1.0.0-rc.1
+  [ "${status}" -eq 0 ]
+}
+
+@test "a chart of several needs its tag, of its own name and no other form" {
+  local tag
+  of_one app-lib app-lib-v1.0.0
+  [ "${status}" -eq 2 ]
+  for tag in "" tenant-v1.0.0 app-v1.0.0 v1.0.0 app-lib-v1.0 app-lib-v1.0.0-beta.1 app-lib-v01.0.0 \
+    refs/tags/app-lib-v1.0.0 app-lib-v1.0.0$'\n'x; do
+    of_one app-lib app-lib-v1.0.0 --source-tag "${tag}"
+    [ "${status}" -eq 2 ] || { echo "taken: ${tag}"; return 1; }
+  done
+  CHART_IMAGE="ghcr.io/acme/shop/app-lib:1.0.0@${IMAGE#*@}" chart
+  [ "${status}" -eq 2 ]
+  run ! stub_called "gh "
+  verify --source-tag api-v1.0.0
+  [ "${status}" -eq 2 ]
 }

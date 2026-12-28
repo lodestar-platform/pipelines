@@ -10,13 +10,16 @@
 #                         vulnerability-scan, licences, dast, test-summary. An advisory kind is left out.
 #   --chart               a chart, not an image: made by reusable-chart-release.yml. Its provenance and test
 #                         summary are required, it has no SBOM, and no other kind may be asked for.
+#   --source-tag TAG      with --chart: the chart was released on the tag NAME-vX.Y.Z (or -rc.N) of --repository,
+#                         NAME the last part of the image's name. Required for ghcr.io/OWNER/REPO/NAME, the place
+#                         of one of several charts.
 #   --candidate IDENTITY  take exactly this identity instead of a final tag: the same workflow file at a full
 #                         commit id. The result says that such an image is not admitted anywhere.
 #
 # Exit codes: 0 all proven; 1 something is refused; 2 misuse, or a tool that could not answer (network,
 # registry): then nothing is said about that check.
 #
-# Usage: verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profile P [--chart] [--required KIND,…] [--candidate IDENTITY]
+# Usage: verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profile P [--chart] [--source-tag TAG] [--required KIND,…] [--candidate IDENTITY]
 set -euo pipefail
 
 ISSUER=https://token.actions.githubusercontent.com
@@ -40,10 +43,10 @@ case "${1:-}" in
     exit 0
     ;;
 esac
-image="" repository="" commit="" profile="" required="" candidate="" is_candidate=0 chart=0
+image="" repository="" commit="" profile="" required="" candidate="" is_candidate=0 chart=0 source_tag="" has_tag=0
 while (($#)); do
   case "$1" in
-    --repository | --commit | --profile | --required | --candidate)
+    --repository | --commit | --profile | --required | --candidate | --source-tag)
       (($# >= 2)) || misuse "$1 needs a value"
       case "$1" in
         --repository) repository="$2" ;;
@@ -51,6 +54,7 @@ while (($#)); do
         --profile) profile="$2" ;;
         --required) required="$2" ;;
         --candidate) candidate="$2" is_candidate=1 ;;
+        --source-tag) source_tag="$2" has_tag=1 ;;
       esac
       shift 2
       ;;
@@ -85,6 +89,24 @@ if ((chart)); then
   for kind in "${kinds[@]}"; do [[ "${kind}" == test-summary ]] || misuse "a chart has no ${kind} statement"; done
   kinds=(test-summary)
 fi
+# One of several charts is bound to its own tag: another chart's signature of the same commit does not pass.
+cosign_ref=() gh_ref=()
+((chart || ! has_tag)) || misuse "--source-tag goes with --chart"
+if ((chart)); then
+  path="${image%@*}"
+  name="${path##*/}"
+  path="${path%/*}/${name%%:*}"
+  name="${name%%:*}"
+  if ((has_tag)); then
+    [[ "${name}" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ && "${source_tag}" == "${name}-v"* &&
+      "${source_tag#"${name}-v"}" =~ ^${NUMBER}\.${NUMBER}\.${NUMBER}(-rc\.${NUMBER})?$ ]] ||
+      misuse "--source-tag takes ${name}-vX.Y.Z or ${name}-vX.Y.Z-rc.N, the tag of this chart"
+    cosign_ref=(--certificate-github-workflow-ref "refs/tags/${source_tag}")
+    gh_ref=(--source-ref "refs/tags/${source_tag}")
+  elif [[ "${path,,}" == "ghcr.io/${repository,,}/${name,,}" ]]; then
+    misuse "a chart at ghcr.io/OWNER/REPO/NAME is one of several: name its tag with --source-tag NAME-vX.Y.Z"
+  fi
+fi
 FINAL_TAG="^${WORKFLOW//./\\.}@refs/tags/v${NUMBER}\\.${NUMBER}\\.${NUMBER}\$"
 
 if ((is_candidate)); then
@@ -118,6 +140,7 @@ failed() {
 
 if cosign verify "${image}" --certificate-oidc-issuer "${ISSUER}" "${cosign_identity[@]}" \
   --certificate-github-workflow-repository "${repository}" --certificate-github-workflow-sha "${commit}" \
+  "${cosign_ref[@]}" \
   >/dev/null 2>"${work}/error"; then
   echo "ok signature"
 else
@@ -128,7 +151,7 @@ fi
 statement() {
   local why
   if ! gh attestation verify "oci://${image}" --bundle-from-oci --repo "${repository}" \
-    "${gh_identity[@]}" --cert-oidc-issuer "${ISSUER}" --source-digest "${commit}" \
+    "${gh_identity[@]}" --cert-oidc-issuer "${ISSUER}" --source-digest "${commit}" "${gh_ref[@]}" \
     --predicate-type "$2" --limit 1000 --format json >"${work}/found" 2>"${work}/error"; then
     failed "$1"
     return

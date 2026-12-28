@@ -331,7 +331,9 @@ jobs:
 ```
 
 The events, the identity and what the project needs are those of the images. The input is `chart-directory` (default
-`charts/app`). The outputs are `chart`, `version` and `digest`, empty unless the chart verified.
+`charts/app`) and `charts-folder` ([several charts](#several-charts-in-one-repository)). The outputs are `chart`,
+`version` and `digest`, empty unless the chart verified. A tag push whose chart was not pushed, signed and verified
+ends red.
 
 - **Versions.** A tag `vX.Y.Z` or `vX.Y.Z-PRE` (semver) gives the chart that version and appVersion; the ones written in
   `Chart.yaml` are ignored. Any other `v*` tag fails, `+` included, which an OCI tag cannot hold. A push to the default
@@ -343,6 +345,44 @@ The events, the identity and what the project needs are those of the images. The
   registry that does not answer. Release a new version, or delete that version of the package and run the failed jobs
   again.
 - What is signed is what was packaged: the manifest must be a helm chart whose one layer is this run's package.
+
+#### Several charts in one repository
+
+With `charts-folder`, each chart has its own version and its own tag. The folder holds one folder for each chart
+(`.` is the repository's root). This caller releases the chart that the pushed tag names:
+
+```yaml
+name: Release charts
+on:
+  push:
+    tags: ['*-v[0-9]*']
+permissions: {}
+jobs:
+  chart:
+    permissions:
+      actions: read # the CI results of the commit
+      contents: read
+      packages: write # the chart, its signature and the statements
+      id-token: write # keyless signing
+      attestations: write # GitHub's record of each statement
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-chart-release.yml@vX.Y.Z
+    with:
+      charts-folder: charts
+```
+
+- **The tag** `NAME-vX.Y.Z` or `NAME-vX.Y.Z-rc.N` releases the chart in `charts/NAME`, and only that, to
+  `ghcr.io/OWNER/REPO/NAME`. `NAME` is lower case letters, digits and single hyphens, and starts with a letter.
+- **`Chart.yaml`** must say `name: NAME` and `version:` the tag's version: raise it in a commit first. `appVersion` stays
+  as the file has it, or absent.
+- **Refused, with a red run:** a plain `vX.Y.Z` tag, another ref, a missing chart, another name or version, a linked
+  folder or `..`, and `chart-directory` beside `charts-folder`. A push to the default branch publishes no chart and
+  succeeds, also for a call by commit (there is no chart to name).
+- **A candidate** (a call by commit) on a tag is `VERSION-candidate.RUN.ATTEMPT`.
+- **Verify** with the chart's own tag: `verify-image.sh ghcr.io/OWNER/REPO/NAME@sha256:DIGEST --chart --source-tag
+  NAME-vX.Y.Z ...` ([evidence.md](evidence.md#verifying-an-image)).
+- Give no chart the name of an image of the repository: both would be one package.
+- A workflow that releases images on `v*` also starts on a tag such as `vault-v1.0.0`: give it `v[0-9]*`.
+- GitHub starts no run when more than three tags are pushed at once.
 
 ### The cluster tests and the live suite
 
@@ -773,7 +813,7 @@ repository first on `PATH`; docker and git are the machine's.
 | `scripts/ci/build-image.sh` | builds one matrix entry into the local daemon: no push, login or cache | `<entry-json> <tag>` | `PROJECT_ROOT`; `SOURCE_URL`, `VCS_REF`, `VCS_BRANCH` (required); `PLATFORM` (the daemon's) | 0 built; 1 unset variable or unusable entry; 2 misuse or refused entry; 127 missing tool; else docker's | docker, git, jq, python3 |
 | `scripts/ci/image-checks.sh` | a built image runs as a non-root number, has no shell if distroless, becomes healthy and has the OCI labels | `[--strict] <image-id> <image-ref>` | `PROJECT_ROOT`, `IMAGE_CHECKS_MANIFEST` (the project's manifest), `IMAGE_CHECKS_POLL` (`1`), `HEALTHCHECK_EXEMPT_IDS` (none) | 0 passed; 1 a failed check or a refused manifest; 2 misuse; 127 missing tool; 130, 143 on a signal | docker, yq, tar, python3 |
 | `scripts/ci/grype-findings.sh` | prints a Grype report's counts and blocking findings. No gate: it never fails on findings | `REPORT CONFIG TITLE` | `PROJECT_ROOT` | 0 printed, also with no report file; 1 unreadable input or no `matches` array; 2 misuse; 127 missing tool | jq, yq |
-| `scripts/ci/chart-release.sh` | packages the release chart with vendored dependencies alone, and checks the package before its push | `package DIR NAME VERSION OUT`, `check FILE NAME VERSION SHA256` | `YQ_BIN` (`yq`) | 0 done; 1 refused; 2 misuse | helm, yq, tar |
+| `scripts/ci/chart-release.sh` | packages the release chart with vendored dependencies alone, and checks the package before its push | `package DIR NAME VERSION OUT`, `check FILE NAME VERSION SHA256` | `YQ_BIN` (`yq`), `KEEP_APP_VERSION` (`false`; `true` leaves `appVersion`) | 0 done; 1 refused; 2 misuse | helm, yq, tar |
 | `scripts/release/push-chart.sh` | pushes a packaged chart, up to 4 attempts; prints the digest | `PACKAGE oci://HOST/PATH` | `PROJECT_ROOT`, `HELM_REGISTRY_CONFIG` (the credentials), `PUSH_CHART_WAIT_SECONDS` (`10 30 60`), `PUSH_CHART_GUIDE` (`wiki/releasing.md, The chart`) | 0 pushed; 1 refused or no digest; 2 misuse; 127 no helm | helm |
 
 ### The image manifest

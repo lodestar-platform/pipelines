@@ -92,6 +92,15 @@ check() { run --separate-stderr bash "${SCRIPT}" check "${BATS_TEST_TMPDIR}/p.tg
   [ "${status}" -eq 1 ]
 }
 
+@test "package: KEEP_APP_VERSION leaves appVersion to Chart.yaml; another value is misuse" {
+  stub helm 'echo "$*" >"${0%/*}/../args"; : >"$6/app-$4.tgz"'
+  KEEP_APP_VERSION=true package
+  [ "${status}" -eq 0 ]
+  grep -q "^package charts/app --version 1.2.3 --destination " "${BATS_TEST_TMPDIR}/args"
+  KEEP_APP_VERSION=yes package
+  [ "${status}" -eq 2 ]
+}
+
 @test "misuse ends with 2" {
   run bash "${SCRIPT}" package charts/app app
   [ "${status}" -eq 2 ]

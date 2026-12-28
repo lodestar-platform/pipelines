@@ -1,6 +1,6 @@
 name: May this run release?
 description: >-
-  Refuses every event but a push of the default branch or of a v* tag, and every call of this workflow but at a
+  Refuses every event but a push of the default branch or of a v* tag (with charts-folder: a NAME-vX.Y.Z tag), and every call of this workflow but at a
   final release tag or a full commit id. It names the identity that signs (scripts/image_release.py trigger).
 inputs:
   workflow-ref:
@@ -11,6 +11,9 @@ inputs:
     default: ""
   workflow:
     description: The file of the calling workflow; empty is the image workflow.
+    default: ""
+  charts-folder:
+    description: The chart release's input; empty elsewhere.
     default: ""
 outputs:
   identity:
@@ -41,5 +44,6 @@ runs:
         WORKFLOW_REF: ${{ inputs.workflow-ref }}
         ATTESTATIONS_ENABLED: ${{ inputs.attestations-enabled }}
         WORKFLOW_FILE: ${{ inputs.workflow }}
+        CHARTS_FOLDER: ${{ inputs.charts-folder }}
       run: |
         python3 "$OWN/scripts/image_release.py" trigger

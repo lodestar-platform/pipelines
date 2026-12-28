@@ -1,7 +1,8 @@
 # Package, push, sign and verify a project's chart. A project calls it on a push of a v* tag, after its images
 # (docs/README.md, "Release the chart"). The chart goes to ghcr.io/OWNER/REPO/charts/NAME, its version and
-# appVersion the tag's. The signer is this file at the tag the caller names; scripts/verify-image.sh --chart expects
-# exactly that. A version is pushed once.
+# appVersion the tag's. With `charts-folder`, one of several charts is released on a tag NAME-vX.Y.Z of its own, to
+# ghcr.io/OWNER/REPO/NAME, its version and appVersion as its Chart.yaml has them. The signer is this file at the tag
+# the caller names; scripts/verify-image.sh --chart expects exactly that. A version is pushed once.
 name: Chart release
 
 on:
@@ -11,9 +12,15 @@ on:
         description: The chart's folder.
         type: string
         default: charts/app
+      charts-folder:
+        description: >-
+          The folder of several charts (`.` is the root): the tag NAME-vX.Y.Z releases its chart NAME. Empty: the
+          one chart of chart-directory, on vX.Y.Z.
+        type: string
+        default: ""
     outputs:
       chart:
-        description: ghcr.io/owner/repo/charts/name; empty unless the chart was verified.
+        description: ghcr.io/owner/repo/charts/name (with charts-folder ghcr.io/owner/repo/name); empty unless the chart was verified.
         value: ${{ jobs.report.outputs.chart }}
       version:
         description: The chart's version; empty unless the chart was verified.
@@ -40,6 +47,8 @@ jobs:
       registry: ${{ steps.chart.outputs.registry }}
       chart: ${{ steps.chart.outputs.chart }}
       profile: ${{ steps.chart.outputs.profile }}
+      chart-directory: ${{ steps.chart.outputs.chart-directory }}
+      release-ref: ${{ steps.chart.outputs.release-ref }}
     steps:
       - id: release
         uses: $/.github/actions/check-release
@@ -47,6 +56,7 @@ jobs:
           workflow: reusable-chart-release.yml
           workflow-ref: ${{ job.workflow_ref }}
           attestations-enabled: ${{ vars.ATTESTATIONS_ENABLED }}
+          charts-folder: ${{ inputs.charts-folder }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -54,6 +64,7 @@ jobs:
         uses: $/.github/actions/plan-chart
         with:
           chart-directory: ${{ inputs.chart-directory }}
+          charts-folder: ${{ inputs.charts-folder }}
           candidate: ${{ steps.release.outputs.candidate }}
           prefix: ${{ steps.release.outputs.prefix }}
 
@@ -95,7 +106,8 @@ jobs:
       - id: package
         uses: $/.github/actions/package-chart
         with:
-          chart-directory: ${{ inputs.chart-directory }}
+          chart-directory: ${{ needs.plan.outputs.chart-directory }}
+          keep-app-version: ${{ inputs.charts-folder != '' }}
           name: ${{ needs.plan.outputs.name }}
           version: ${{ needs.plan.outputs.version }}
 
@@ -103,7 +115,7 @@ jobs:
     name: Push the chart
     needs: [plan, tests, package]
     if: >-
-      github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')) && needs.plan.outputs.release == 'true'
+      github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || (inputs.charts-folder == '' && startsWith(github.ref, 'refs/tags/v')) || github.ref == needs.plan.outputs.release-ref) && needs.plan.outputs.release == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -127,7 +139,7 @@ jobs:
     name: Sign and attest the chart
     needs: [plan, tests, package, push]
     if: >-
-      github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')) && needs.plan.outputs.release == 'true'
+      github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || (inputs.charts-folder == '' && startsWith(github.ref, 'refs/tags/v')) || github.ref == needs.plan.outputs.release-ref) && needs.plan.outputs.release == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -174,6 +186,7 @@ jobs:
           profile: ${{ needs.plan.outputs.profile }}
           identity: ${{ needs.plan.outputs.identity }}
           candidate: ${{ needs.plan.outputs.candidate }}
+          source-tag: ${{ inputs.charts-folder != '' && github.ref_name || '' }}
 
   report:
     name: Chart report
@@ -197,3 +210,9 @@ jobs:
         run: |
           printf 'chart=%s\nversion=%s\ndigest=%s\n' "$CHART" "$VERSION" "$DIGEST" >>"$GITHUB_OUTPUT"
           printf -- "- chart \`%s:%s\` pushed, signed and verified, digest \`%s\`\n" "$CHART" "$VERSION" "$DIGEST" >>"$GITHUB_STEP_SUMMARY"
+      # A push or a signature that was skipped leaves every job green: a tag must not end like that.
+      - name: A pushed tag has its verified chart
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.verify.result != 'success'
+        run: |
+          echo '::error::a tag was pushed, and no chart was pushed, signed and verified for it'
+          exit 1

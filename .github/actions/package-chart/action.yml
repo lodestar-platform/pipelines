@@ -10,8 +10,11 @@ inputs:
     description: The chart's name.
     required: true
   version:
-    description: The chart's version and appVersion.
+    description: The chart's version, and its appVersion unless keep-app-version.
     required: true
+  keep-app-version:
+    description: true leaves appVersion as Chart.yaml has it.
+    default: "false"
 outputs:
   artifact-id:
     description: The upload of the package.
@@ -36,6 +39,7 @@ runs:
         CHART_DIRECTORY: ${{ inputs.chart-directory }}
         NAME: ${{ inputs.name }}
         VERSION: ${{ inputs.version }}
+        KEEP_APP_VERSION: ${{ inputs.keep-app-version }}
       run: |
         export PATH="$OWN/.tools/bin:$PATH"
         sum="$(bash "$OWN/scripts/ci/chart-release.sh" package "$CHART_DIRECTORY" "$NAME" "$VERSION" "$RUNNER_TEMP/chart")"

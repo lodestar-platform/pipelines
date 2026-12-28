@@ -40,6 +40,11 @@ def identity_fits(found, exact, expression):
     return bool(re.search(re.sub(r"\$$", r"\\Z", found[expression]), signer))
 
 
+def ref_fits(wanted):
+    """The ref that the certificate names; only a test that cares sets STUB_REF."""
+    return wanted is None or wanted == os.environ.get("STUB_REF")
+
+
 def cosign(words):
     if words[0] != "verify" or "@sha256:" not in words[1]:
         wrong("not a verify of a digest")
@@ -49,6 +54,7 @@ def cosign(words):
     fits = identity_fits(found, "--certificate-identity", "--certificate-identity-regexp")
     fits = fits and found["--certificate-github-workflow-repository"] == os.environ["STUB_PROJECT"]
     fits = fits and found["--certificate-github-workflow-sha"] == os.environ["STUB_COMMIT"]
+    fits = fits and ref_fits(found.get("--certificate-github-workflow-ref"))
     if os.environ.get("STUB_COSIGN_DOWN"):
         print('Error: Get "https://registry.invalid/v2/": dial tcp: i/o timeout', file=sys.stderr)
         sys.exit(1)
@@ -84,6 +90,12 @@ def attestation(words):
     if found["--source-digest"] != os.environ["STUB_COMMIT"]:
         print(
             f"Error: expected SourceRepositoryDigest to be {found['--source-digest']}, got another",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if not ref_fits(found.get("--source-ref")):
+        print(
+            f"Error: expected SourceRepositoryRef to be {found['--source-ref']}, got another",
             file=sys.stderr,
         )
         sys.exit(1)
