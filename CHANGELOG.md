@@ -13,7 +13,7 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   prints no value ([docs/README.md](docs/README.md), "Compare two renders").
 - **A repository of charts.** `reusable-ci.yml` and `reusable-chart.yml` take `charts-folder`: each chart directly below
   it gets the whole chart gate in a job that names it, and a folder without a chart is red. A library chart needs
-  `ci_tests`. In a repository without an app, `lint`, `unit-tests`, `sast`, `kind` and the gates of the image release
+  `ci_tests`, and a `values.yaml` for `ct lint`, which may hold only a comment. In a repository without an app, `lint`, `unit-tests`, `sast`, `kind` and the gates of the image release
   are off with a reason (`charts-only`, `no-code`, `no-suites`, `no-images`). There the shell lint says so, and is not red,
   when no shell script is tracked. A project with one chart is unchanged
   ([docs/README.md](docs/README.md), "A repository of charts").

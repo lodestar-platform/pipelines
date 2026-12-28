@@ -151,7 +151,7 @@ check are off with their reason ([gates.md](gates.md#a-repository-of-charts)). E
 job of its own, `Helm lint and template (NAME)`.
 
 ```
-app-lib/       Chart.yaml (type: library), templates/, tests/lib-user/ (a chart that uses it)
+app-lib/       Chart.yaml (type: library), values.yaml, templates/, tests/lib-user/ (a chart that uses it)
 tenant/        Chart.yaml, values.yaml, ci/team-a-values.yaml, templates/
 secret-store/  Chart.yaml, values.yaml, templates/, ci/crds/ (the schemas of its custom resources)
 docs/          Markdown
@@ -160,6 +160,7 @@ docs/          Markdown
 - An application chart is linted, and rendered and validated with its default values, each `values.<env>.yaml` and
   each `ci/*.yaml` (`ci/identity.yaml` goes before each and is not a render of its own).
 - A library chart cannot be rendered: it is linted, and `make ci-chart-tests` tests it. Without `ci_tests` it is red.
+  It needs a `values.yaml`, also one that holds only a comment: `ct lint` is red without the file.
   The target builds a chart that uses the library in a temporary folder, with the library below its `charts/`; a
   committed `file://` dependency is refused ([below](#use-a-chart-library)). The gate cannot judge the recipe: one
   that does nothing for the library passes.
