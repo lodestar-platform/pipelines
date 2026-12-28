@@ -62,7 +62,7 @@ jobs:
       - uses: $/.github/actions/lint-dockerfiles
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   plan:
@@ -87,7 +87,7 @@ jobs:
           healthcheck-exempt-ids: ${{ needs.settings.outputs.healthcheck-exempt-ids }}
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   images:
@@ -116,7 +116,7 @@ jobs:
           unsigned-base-images: ${{ needs.settings.outputs.unsigned-base-images }}
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # One result for each gate: the caller's final check reads this, not the result of the call.

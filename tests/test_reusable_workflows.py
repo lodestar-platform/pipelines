@@ -195,7 +195,11 @@ def test_every_gate_job_says_when_it_failed_and_follows_its_gate_s_mode(call):
             assert job["continue-on-error"] == "${{ !inputs." + name + " }}"
             assert job["outputs"]["failed"] == "${{ steps.result.outputs.failed }}"
             last = steps(job)[-1]
-            assert last["id"] == "result" and last["if"] == "always() && job.status != 'success'"
+            # Only an advisory job needs the note: GitHub calls it a success. When part of a matrix
+            # job is repeated, GitHub keeps the outputs of the first try, so a note would keep a
+            # required gate red.
+            note = "always() && job.status != 'success' && !inputs." + name
+            assert last["id"] == "result" and last["if"] == note
             assert last["run"] == 'echo "failed=true" >> "$GITHUB_OUTPUT"'
 
 

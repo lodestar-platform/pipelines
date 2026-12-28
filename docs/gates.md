@@ -527,7 +527,8 @@ no right to write. On a tag the plan has the gate off, with the reason
 
 A called workflow has one boolean input for each gate, `required-<gate id>` (`required` when it has one gate). Its
 jobs set `continue-on-error: ${{ !inputs.required... }}`, and GitHub then calls the call a success although a job
-failed. So each job notes its own failure and the workflow's last job reports it. An advisory job whose runner dies
+failed. So each job of an advisory gate notes its own failure and the workflow's last job reports it. A required gate has no
+note: GitHub keeps it when only the failed jobs are run again, and the gate could never turn green. An advisory job whose runner dies
 cannot note it, and counts as a success: this holds for every advisory gate, each leg of `kind` and `live-suite` too.
 
 `off` means that the gate's jobs do not run. A workflow with more than one gate is called when any of them is on, so it
