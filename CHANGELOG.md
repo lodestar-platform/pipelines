@@ -6,6 +6,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-28
+
 ### Changed
 
 - **The `production` profile is stricter: Kubescape now blocks** (new gate `kubernetes-scan`). It was one of the scanners
