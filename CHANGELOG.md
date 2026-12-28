@@ -6,6 +6,13 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Changed
+
+- **The frontends' jobs start together**, directly after `Settings` (`reusable-frontend.yml`,
+  `reusable-frontend-astro.yml`): none used what another made, and each link of the chain queued again for a runner.
+  A lint error no longer stops the tests and builds, so one run shows all faults; a red pull request can use a little
+  more runner time. Job names, gates and required checks are the same.
+
 ### Added
 
 - **Labels on pull requests.** `reusable-labels.yml` sets `from: …`, `kind: …` and `breaking` from the author and the
