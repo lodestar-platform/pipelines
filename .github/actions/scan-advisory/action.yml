@@ -1,7 +1,8 @@
 name: Scan the dependencies
 description: >-
     One advisory scanner of the project's dependencies: pip-audit (from uv.lock, nothing installed), OSV-Scanner
-    (lockfiles) or GuardDog (names of the direct dependencies). A scan that did not happen, or not completely, fails.
+    (lockfiles) or GuardDog (names of the direct dependencies). A scan that did not happen, or not completely, fails,
+    unless the repository tracks nothing that it could read.
 inputs:
   scanner:
     description: pip-audit, osv-scanner or guarddog.
@@ -64,6 +65,10 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
         SCANNER: ${{ inputs.scanner }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         case "$SCANNER" in
           osv-scanner) script=scan-osv.sh folder=osv ;;

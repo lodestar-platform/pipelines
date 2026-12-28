@@ -1639,6 +1639,13 @@ def test_each_step_of_the_advisory_scan_has_its_scanner_and_a_verdict_is_require
     assert subprocess.run(argv, env=env, cwd=tmp_path).returncode == 0
 
 
+def test_the_verdict_of_the_scan_knows_the_base_commit():
+    """It reads the tracked files of the base to tell that there was nothing to scan."""
+    (scan,) = [s for s in action("scan-advisory") if s.get("name") == "OSV-Scanner and GuardDog"]
+    (base,) = [s for s in action("scan-advisory") if s.get("name") == "pip-audit"]
+    assert {k: v for k, v in base["env"].items() if k != "OWN"}.items() <= scan["env"].items()
+
+
 @pytest.mark.parametrize(
     ("step", "scanner", "code"),
     [("pip-audit", "pip-audit", 0), ("pip-audit", "pip-audit", 1)]
