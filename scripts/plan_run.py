@@ -41,7 +41,7 @@ from pathlib import Path
 import parts as project_parts
 import yaml
 from gate_planner import MODES, PROFILES, clean, load_gates, read_yaml, stricter_settings
-from sast import LANGUAGES
+from sast import LANGUAGES, OTHERS
 
 OWN = Path(__file__).resolve().parents[1]
 PROJECT = "project.yaml"
@@ -54,6 +54,12 @@ RELEASER = re.compile(
     r"(?i:lodestar-platform/pipelines)/\.github/workflows/reusable-build-sign-attest\.yml@.+"
 )
 DATABASE = "alembic.ini"
+# What says that there is something to build, wherever it lies: these files, and any source file.
+BUILD_FILES = (
+    *project_parts.MANIFESTS,
+    *"go.mod Cargo.toml pom.xml build.gradle build.gradle.kts Gemfile composer.json".split(),
+)
+SOURCE_ENDS = (".csproj", *OTHERS, *(end for ends in LANGUAGES.values() for end in ends))
 # The events a run is planned for.
 EVENTS = ("pull_request", "push", "schedule", "workflow_dispatch")
 
@@ -215,6 +221,18 @@ def release_caller(commit: str) -> bool:
                 return True
         except (yaml.YAMLError, UnicodeError, AttributeError, KeyError, TypeError):
             continue
+    return False
+
+
+def builds(commits: list[str]) -> bool:
+    """Whether a commit has something to build or releases images, whatever the parts say."""
+    for commit in commits:
+        for name in tracked(commit):
+            last = name.rpartition("/")[2]
+            if last in BUILD_FILES or last.lower().endswith(SOURCE_ENDS):
+                return True
+        if release_caller(commit):
+            return True
     return False
 
 
@@ -446,7 +464,7 @@ def part_states(
 
     several = charts_folder() is not None
     # An app: what `lint`, `unit-tests` and the cluster tests are there for beside a chart.
-    app = any(any(there[part]) for part in (*project_parts.CODE_PARTS, "images"))
+    app = builds(commits) or any(any(there[part]) for part in (*project_parts.CODE_PARTS, "images"))
 
     def state(part: str) -> str:
         if several and part == "chart":
@@ -522,12 +540,11 @@ def no_app(states: dict[str, str], commits: list[str]) -> dict[str, str]:
     parts = (*project_parts.CODE_PARTS, "images")
     if charts_folder() is None or any(states[part] != "absent" for part in parts):
         return {}
-    off = dict.fromkeys(("lint", "unit-tests"), "charts-only")
+    if builds(commits):
+        return {}
+    off = dict.fromkeys(("lint", "unit-tests"), "charts-only") | {"sast": "no-code"}
     # The release of images has nothing to do either, and no workflow of the project calls it.
     off |= dict.fromkeys(("signed-images", "sbom", "vulnerability", "licences"), "no-images")
-    ends = tuple(end for found in LANGUAGES.values() for end in found)
-    if not any(name.lower().endswith(ends) for c in commits for name in tracked(c)):
-        off["sast"] = "no-code"
     return off
 
 
@@ -542,7 +559,8 @@ def not_needed(states: dict[str, str]) -> dict[str, str]:
             continue
         reasons = [project_parts.NO_PART.get(part) for part in holders]
         # A chart without cluster tests: only a repository of charts alone has that.
-        if holders == ("kind",) and states["kind"] == "absent" and states["chart"] != "absent":
+        only_kind = holders == ("kind",) and charts_folder() is not None
+        if only_kind and states["kind"] == "absent" and states["chart"] != "absent":
             reasons = ["no-suites"]
         allowed = [r for r in reasons if r in rules[gate]["not_applicable"]]
         if allowed:

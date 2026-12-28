@@ -296,6 +296,7 @@ jobs:
     with:
       required: ${{ fromJSON(needs.plan.outputs.plan).gates.shell-policy-tests.mode == 'required' }}
       policies: ${{ fromJSON(needs.plan.outputs.plan).parts.policies != 'absent' && fromJSON(needs.plan.outputs.plan).parts.policies != 'removed' }}
+      charts-only: ${{ fromJSON(needs.plan.outputs.plan).gates.lint.reason == 'charts-only' }}
       policy-directory: ${{ inputs.policy-directory }}
       bats-directories: ${{ inputs.bats-directories }}
       bats-tools: ${{ inputs.bats-tools }}

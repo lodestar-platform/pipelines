@@ -28,7 +28,9 @@ the default branch's), and each side's GMP environment is rendered.
 With CHARTS_FOLDER the block holds for every chart: the keys of the one-chart template
 (bootstrap_script, rules, render_modes, optional_objects, gmp_environment) are refused and its
 default files ask for nothing; every ci/*.yaml is a values file; crd_sources holds for charts with
-ci/crds. A library chart needs ci_tests. Writes also every-values and library.
+ci/crds; a ci/*.yml is refused. A library chart needs ci_tests and is not rendered; a chart that a
+base has as another type may not become one. Writes also every-values and library; without
+CHARTS_FOLDER library is false, so that Helm refuses to render such a chart.
 
 Writes floor, floor-notice, bootstrap, rules, switches, optional, gmp, crds, secretstores,
 cloudflared, ci-tests and ct (project or default) to GITHUB_OUTPUT. Exit codes: 0 written,
@@ -48,7 +50,7 @@ from pathlib import Path
 import yaml
 from gate_planner import clean, read_yaml
 from parts import CHART_PATHS, FOLDERS, charts_prefix, direct_charts, folder
-from plan_run import PROJECT, Refused, base_file, default_tip, entry, head_file, tracked
+from plan_run import PROJECT, Refused, base_file, command, default_tip, entry, head_file, tracked
 from suites import base_commit
 
 SWITCHES = ("optional_objects", "crd_sources", "ci_tests")
@@ -290,6 +292,8 @@ def problems(chart: str, found: dict, charts: list[str]) -> list[str]:
             undeclared(files(default, pattern)[0], f"{key}: {default}")
         if named and not files(named, pattern):
             missing(key, f"{named}/{pattern}")
+        if named and charts and all(is_library(one) for one in charts):
+            said.append(f"chart.{key}: every chart is a library, so no job would validate {named}")
 
     if not found.get("ci_tests"):
         units = files(f"{chart}/tests", "*_test.yaml")
@@ -300,7 +304,8 @@ def problems(chart: str, found: dict, charts: list[str]) -> list[str]:
         if units or target:
             undeclared(units[0] if units else f"ci-chart-tests in {target[0]}", "ci_tests: true")
 
-    for pattern in ("values-*.yaml", "values-*.yml", "values.*.yml"):
+    patterns = ["values-*.yaml", "values-*.yml", "values.*.yml", *(["ci/*.yml"] if charts else [])]
+    for pattern in patterns:
         for path in files(chart, pattern):
             said.append(f"{path}: no render reads it; an environment's file is values.<env>.yaml")
 
@@ -326,6 +331,15 @@ def is_library(chart: str) -> bool:
     path = Path(chart, "Chart.yaml")
     data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None
     return isinstance(data, dict) and data.get("type") == "library"
+
+
+def was_no_library(commit: str, chart: str) -> bool:
+    """Whether the commit has the chart, as anything but a library."""
+    path = f"{chart}/Chart.yaml"
+    if not entry(commit, path):
+        return False
+    data = yaml.safe_load(command("git", "cat-file", "blob", f"{commit}:{path}"))
+    return not (isinstance(data, dict) and data.get("type") == "library")
 
 
 def subchart_rules(chart: str, rules: list[str]) -> list[str]:
@@ -411,7 +425,13 @@ def settings() -> tuple[dict[str, str], str, list[str]]:
     prefix = charts_prefix(several) if several else ""
     charts = direct_charts(tracked("HEAD"), prefix) if several else []
     said = problems(chart, head, charts)
-    library = is_library(chart)
+    # The renders are skipped for a library among several charts alone.
+    library = bool(several) and is_library(chart)
+    if library and any(was_no_library(commit, chart) for commit in bases):
+        said.append(
+            f"{chart} is a library here and not on the base: its renders would end unnoticed. "
+            "Add the library as a chart of its own name"
+        )
     if library and not head.get("ci_tests"):
         said.append(
             f"{chart} is a library chart, which nothing renders: it needs a test of its own, "

@@ -696,6 +696,7 @@ def test_a_call_of_group_3_gets_its_places_from_the_callers_settings(call):
     inputs = load(CALLED[call])["on"]["workflow_call"]["inputs"]
     passed = {n: v for n, v in job["with"].items() if not n.startswith(("required", "run-"))}
     passed.pop("policies", None)
+    passed.pop("charts-only", None)  # the plan's answer too: test_chart_repository.py
     assert passed == {n: "${{ inputs." + v + " }}" for n, v in NEW_PASSED[call].items()}
     for name, ours in NEW_PASSED[call].items():
         assert inputs[name]["default"] == {**SETTINGS, **PLACES}[ours]

@@ -273,17 +273,25 @@ never `unchanged` or `removed`: a folder without a chart is red.
 | `libraries` | the same | as for one chart |
 | `bootstrap_script`, `rules`, `render_modes`, `optional_objects`, `gmp_environment` | the same | refused: the one-chart template's checks |
 
-Where the repository has no app on either side (no `src`, `pyproject.toml`, `uv.lock` or `alembic.ini`, no frontend's
-folder, no Dockerfile and no image manifest), these gates are off:
+Where the repository builds nothing on any side (head, base and, towards another branch, the default branch), these
+gates are off. It builds something with `src`, `uv.lock` or `alembic.ini`, a frontend's folder, a Dockerfile or an
+image manifest, or anywhere a `pyproject.toml`, `package.json`, `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`,
+`build.gradle.kts`, `*.csproj`, `Gemfile`, `composer.json` or a source file of a language that CodeQL knows (a chart's
+own folder included), or a workflow that calls `reusable-build-sign-attest.yml`.
 
 | Gate | Reason |
 |---|---|
 | `lint`, `unit-tests` | `charts-only`: the `chart` gate lints and tests the charts |
-| `sast` | `no-code`, when neither side has a file of a language that CodeQL scans |
+| `sast` | `no-code`: there is no source file |
 | `kind` | `no-suites`, when neither side lists `kind_suites`; a listed suite keeps the gate on, and the cluster tests do not know `charts-folder` |
 | `signed-images`, `sbom`, `vulnerability`, `licences` | `no-images`: there is no release of images |
 
-A pull request that removes an app keeps these gates on, and they are red, as for any project.
+A pull request that removes an app keeps these gates on, and they are red, as for any project. Only in such a
+repository may the shell lint find no shell script; it says so.
+
+A library chart is linted and not rendered only with `charts-folder`, and a pull request cannot turn a chart that
+the base has as another type into a library. A `ci/*.yml` file is refused: a values file is `ci/<name>.yaml`.
+`secretstore_dir` and `cloudflared_dir` are refused when every chart is a library.
 
 ## The final check
 

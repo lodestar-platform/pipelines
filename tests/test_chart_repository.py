@@ -186,13 +186,13 @@ def test_a_charts_folder_outside_the_project_is_refused(repo, tmp_path, folder):
     assert "charts-folder" in settings(repo, tmp_path, 2, CHARTS_FOLDER=folder)
 
 
-def chart_settings(repo, tmp_path, chart, code=0, base=""):
+def chart_settings(repo, tmp_path, chart, code=0, base="", folder="."):
     out = tmp_path / "out"
     out.write_text("")
     env = {
         **os.environ,
         "CHART_DIRECTORY": chart,
-        "CHARTS_FOLDER": ".",
+        "CHARTS_FOLDER": folder,
         "EVENT_NAME": "pull_request" if base else "push",
         "BASE_SHA": base,
         "BASE_REF": "main",
@@ -354,23 +354,6 @@ def test_the_workflow_runs_one_job_for_each_chart():
     assert passed == "${{ inputs.charts-folder }}"
 
 
-@pytest.mark.parametrize(("script", "linted"), [(False, False), (True, True)])
-def test_a_repository_without_a_shell_script_is_not_red_for_that(repo, tmp_path, script, linted):
-    commit(repo, {"a.sh": "x\n"} if script else {"README.md": "x\n"})
-    action = yaml.safe_load((ROOT / ".github/actions/check-shell/action.yml").read_text())
-    (step,) = [s for s in action["runs"]["steps"] if s.get("name") == "Shellcheck and shfmt"]
-    own = tmp_path / "own"
-    (own / "scripts/ci").mkdir(parents=True)
-    (own / "scripts/ci/shell-lint.sh").write_text("echo linted\n")
-    env = {**os.environ, "OWN": str(own), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
-    done = subprocess.run(
-        ["bash", "-e", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True
-    )
-    assert done.returncode == 0, done.stderr
-    assert ("linted" in done.stdout.split()) is linted
-    assert ("no shell script" in done.stdout) is not linted
-
-
 @pytest.mark.parametrize("event", ["pull_request", "push"])
 def test_the_final_check_passes_on_that_table(repo, tmp_path, event):
     """Every gate that is on has a job that runs it, and no release of images is asked for."""
@@ -387,3 +370,187 @@ def test_the_final_check_passes_on_that_table(repo, tmp_path, event):
         needs[job] = {"result": result, "outputs": {"report": json.dumps(report)}}
     problems, _ = final_check.check(modes, plan["parts"], needs, jobs, False)
     assert problems == []
+
+
+def shell_step(repo, tmp_path, charts_only):
+    action = yaml.safe_load((ROOT / ".github/actions/check-shell/action.yml").read_text())
+    (step,) = [s for s in action["runs"]["steps"] if s.get("name") == "Shellcheck and shfmt"]
+    own = tmp_path / "own"
+    (own / "scripts/ci").mkdir(parents=True)
+    (own / "scripts/ci/shell-lint.sh").write_text("echo linted\n")
+    env = {**os.environ, "OWN": str(own), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    env["CHARTS_ONLY"] = charts_only
+    return subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "charts_only", "linted"),
+    [("a.sh", "true", True), ("README.md", "true", False), ("README.md", "false", True)],
+)
+def test_only_a_repository_of_charts_may_have_no_shell_script(
+    repo, tmp_path, name, charts_only, linted
+):
+    commit(repo, {name: "x\n"})
+    done = shell_step(repo, tmp_path, charts_only)
+    assert done.returncode == 0, done.stderr
+    assert ("linted" in done.stdout.split()) is linted
+    assert ("no shell script" in done.stdout) is not linted
+
+
+def test_a_git_that_fails_does_not_skip_the_shell_lint(tmp_path):
+    empty = tmp_path / "not-a-repository"
+    empty.mkdir()
+    done = shell_step(empty, tmp_path, "true")
+    assert done.returncode != 0 and "no shell script" not in done.stdout
+
+
+def test_the_plan_says_to_the_shell_tests_that_it_is_a_repository_of_charts():
+    ci = yaml.safe_load((ROOT / ".github/workflows/reusable-ci.yml").read_text())
+    passed = ci["jobs"]["shell-policy-tests"]["with"]["charts-only"]
+    assert passed == "${{ fromJSON(needs.plan.outputs.plan).gates.lint.reason == 'charts-only' }}"
+    called = yaml.safe_load(
+        (ROOT / ".github/workflows/reusable-shell-policy-tests.yml").read_text()
+    )
+    assert called[True]["workflow_call"]["inputs"]["charts-only"]["default"] is False
+    (check,) = [
+        s
+        for s in called["jobs"]["shell"]["steps"]
+        if s.get("uses") == "$/.github/actions/check-shell"
+    ]
+    assert check["with"]["charts-only"] == "${{ inputs.charts-only }}"
+
+
+LIBRARY = "apiVersion: v2\nname: {}\ntype: library\nversion: 0.1.0\n"
+
+
+def test_one_chart_that_turns_into_a_library_is_still_rendered(repo, tmp_path):
+    """Without charts-folder nothing skips the renders, and Helm refuses to render a library."""
+    base = commit(
+        repo, {"charts/app/Chart.yaml": "apiVersion: v2\nname: app\n", "project.yaml": "name: x\n"}
+    )
+    git(repo, "update-ref", "refs/remotes/origin/main", base)
+    commit(repo, {"charts/app/Chart.yaml": LIBRARY.format("app")})
+    found = chart_settings(repo, tmp_path, "charts/app", base=base, folder="")
+    assert found["library"] == "false"
+
+
+def test_a_chart_of_several_cannot_become_a_library_in_a_pull_request(repo, tmp_path):
+    base = commit(repo, files())
+    git(repo, "update-ref", "refs/remotes/origin/main", base)
+    assert chart_settings(repo, tmp_path, "app-lib", base=base)["library"] == "true"
+    commit(repo, {"tenant/Chart.yaml": LIBRARY.format("tenant")})
+    said = chart_settings(repo, tmp_path, "tenant", code=2, base=base)
+    assert "tenant" in said and "the base" in said
+
+
+@pytest.mark.parametrize("name", ["ci/edge-values.yml", "ci/other.yml"])
+def test_a_values_file_that_no_render_reads_is_red(repo, tmp_path, name):
+    commit(repo, files() | {f"tenant/{name}": "a: 1\n"})
+    assert name in chart_settings(repo, tmp_path, "tenant", code=2)
+
+
+@pytest.mark.parametrize(
+    ("key", "path"),
+    [
+        ("secretstore_dir", "stores/secretstore-a.yaml"),
+        ("cloudflared_dir", "tunnel/a.yaml"),
+    ],
+)
+def test_manifests_that_no_chart_s_job_would_validate_are_refused(repo, tmp_path, key, path):
+    lines = f"name: x\nchart:\n  ci_tests: true\n  {key}: {path.split('/')[0]}\n"
+    library = {n: s for n, s in files().items() if n.startswith(("app-lib/", "Makefile"))}
+    commit(repo, library | {"project.yaml": lines, path: "a: 1\n"})
+    assert key in chart_settings(repo, tmp_path, "app-lib", code=2)
+    commit(repo, {"tenant/Chart.yaml": "apiVersion: v2\nname: tenant\n"})
+    assert chart_settings(repo, tmp_path, "app-lib")["library"] == "true"
+
+
+# What says that there is something to build, wherever it lies.
+SIGNS = [
+    "go.mod",
+    "a/Cargo.toml",
+    "pom.xml",
+    "a/build.gradle",
+    "build.gradle.kts",
+    "a/App.csproj",
+    "Gemfile",
+    "composer.json",
+    "tools/x.py",
+    "tenant/tests/x.ts",
+    "tools/x.go",
+]
+NO_APP = {"lint", "unit-tests", "sast", "signed-images", "sbom", "vulnerability", "licences"}
+
+
+@pytest.mark.parametrize("side", ["head", "base"])
+@pytest.mark.parametrize("sign", SIGNS)
+def test_a_manifest_or_a_source_file_on_either_side_keeps_the_gates(repo, tmp_path, sign, side):
+    base, head = files(), {}
+    if side == "base":
+        base, head = base | {sign: "x\n"}, {sign: None}
+    else:
+        head = {sign: "x\n"}
+    plan = planned(repo, tmp_path, "pull_request", base, head)
+    found = off(plan)
+    assert not {"lint", "unit-tests", "sast"} & set(found)
+    assert not [g for g in NO_APP if found.get(g) in ("charts-only", "no-code", "no-images")]
+    assert plan["parts"]["kind"] == "run"
+
+
+def test_a_listed_manifest_folder_keeps_the_gates(repo, tmp_path):
+    listed = {"project.yaml": "name: x\nmanifest_folders: [web]\n", "web/package.json": "{}\n"}
+    plan = planned(repo, tmp_path, "push", files() | listed, {})
+    assert not {"lint", "unit-tests", "sast"} & set(off(plan))
+
+
+RELEASE = (
+    "on: push\njobs:\n  images:\n    uses: lodestar-platform/pipelines/.github/workflows/"
+    "reusable-build-sign-attest.yml@v1.0.0\n"
+)
+
+
+@pytest.mark.parametrize("side", ["head", "base"])
+def test_a_release_of_images_keeps_its_gates(repo, tmp_path, side):
+    name = ".github/workflows/release.yml"
+    base = files() | ({name: RELEASE} if side == "base" else {})
+    head = {name: None} if side == "base" else {name: RELEASE}
+    plan = planned(repo, tmp_path, "pull_request", base, head)
+    assert not {"lint", "unit-tests", "sast"} & set(off(plan))
+    main = planned_again(repo, tmp_path) if side == "head" else None
+    if main:
+        assert not {"signed-images", "sbom", "vulnerability", "licences"} & set(off(main))
+
+
+def planned_again(repo, tmp_path):
+    return run(repo, tmp_path, "push", CHARTS_FOLDER=".")[0]
+
+
+@pytest.mark.parametrize("app", [{}, {"src/a.py": "1\n"}], ids=["no-app", "backend"])
+def test_one_chart_keeps_its_reason_for_the_cluster_tests(repo, tmp_path, app):
+    """A `chart` block without its folder: the chart gate runs, the cluster tests have no chart."""
+    project = {"project.yaml": "name: x\nchart: {}\n"}
+    commit(repo, project | app)
+    plan = run(repo, tmp_path, "push")[0]
+    assert plan["parts"]["chart"] == "run"
+    assert off(plan)["kind"] == "no-chart"
+
+
+def action_env(action, variable):
+    steps = yaml.safe_load((ROOT / ".github/actions" / action / "action.yml").read_text())
+    return [s["env"][variable] for s in steps["runs"]["steps"] if variable in s.get("env", {})]
+
+
+@pytest.mark.parametrize(
+    ("action", "variable", "expressions"),
+    [
+        ("plan-gates", "CHARTS_FOLDER", ["inputs.charts-folder"]),
+        ("check-part-settings", "CHARTS_FOLDER", ["inputs.charts-folder"]),
+        ("check-chart", "CHARTS_FOLDER", ["inputs.charts-folder"]),
+        ("check-chart", "CHART_EVERY_VALUES", ["steps.settings.outputs.every-values"] * 2),
+        ("check-shell", "CHARTS_ONLY", ["inputs.charts-only"]),
+    ],
+)
+def test_the_actions_hand_the_settings_to_their_scripts(action, variable, expressions):
+    assert action_env(action, variable) == ["${{ " + one + " }}" for one in expressions]
