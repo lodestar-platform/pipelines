@@ -6,6 +6,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-28
+
 ### Fixed
 
 - **The advisory scanners are not red when there is nothing to scan.** In a repository that tracks no dependency manifest
