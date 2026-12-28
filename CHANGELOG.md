@@ -6,6 +6,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-28
+
 ### Added
 
 - **A repository of charts is tested with Helm 3 and Helm 4.** The chart gate runs `make ci-chart-tests` of each chart
