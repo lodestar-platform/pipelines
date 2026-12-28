@@ -138,11 +138,23 @@ has_k8s=0
 # A manifest: a YAML or JSON file with the keys apiVersion and kind, however written (quoted, indented, in a flow or a
 # JSON object). A key written with escapes, or a NUL byte (UTF-16), could hide either: in doubt there is something.
 # Code scanning closes its alerts when there is nothing, so this must not miss a manifest.
-_files=(\( -type f -o -type l \) \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \)
+# The endings in any case: a manifest renamed to .YAML is something that was not scanned, not nothing.
+_files=(\( -type f -o -type l \) \( -iname '*.yaml' -o -iname '*.yml' -o -iname '*.json' \)
   -not -path '*/node_modules/*' -not -path '*/.git/*')
 # grep does not find a NUL byte in a binary file, not even with -P '\x00': count the bytes without them.
 _has_nul() { [[ -f "$1" && "$(tr -d '\0' <"$1" | wc -c)" != "$(wc -c <"$1")" ]]; }
 _key() { printf '(^|[{,[:space:]-])["'\'']?%s["'\'']?[[:space:]]*:' "$1"; }
+# The shared CI's own list of parts has a key `kind`, which Kubescape takes for a broken manifest. It is left out, and
+# named, while it has no apiVersion, however written (an escaped key or a NUL byte could hide one).
+_parts=.github/changes.yml
+_leave=()
+if [[ -f "${REPO_ROOT}/${_parts}" && ! -L "${REPO_ROOT}/${_parts}" ]] &&
+  ! grep -qE -e "$(_key apiVersion)" -e '\\[xuU][0-9a-fA-F]{2}[^":]*"[[:space:]]*:' "${REPO_ROOT}/${_parts}" &&
+  ! _has_nul "${REPO_ROOT}/${_parts}"; then
+  _leave=(-not -path "./${_parts}")
+  _files+=(-not -samefile "${REPO_ROOT}/${_parts}")
+  log "kubescape: ${_parts} is the shared CI's list of parts, no manifest: left out"
+fi
 if [[ -n "$(find "${REPO_ROOT}" \( -name 'Chart.yaml' -o -name 'kustomization.yaml' -o -name 'kustomization.yml' -o -name 'Kustomization' \) \
   -not -path '*/node_modules/*' -not -path '*/.git/*' -print -quit 2>/dev/null)" ]]; then
   has_k8s=1
@@ -160,6 +172,12 @@ if [[ "${has_k8s}" -eq 0 ]]; then
   [[ "${DRY_RUN}" != "true" ]] || {
     warn "dry run: no manifests under ${REPO_ROOT}, nothing scanned"; exit 0
   }
+  # Files that git tracks in node_modules are not read, so nobody can say that there is no manifest: not marked.
+  vendored="$(vendored_files)" # on its own: a git that fails ends the run
+  if [[ "${vendored}" != '[]' ]]; then
+    _skipped_scan "${OUT_DIR}" "Kubescape" "not scanned: $(jq -r '.[0] | "\(.path): \(.reason)"' <<<"${vendored}")"
+    scan_exit SKIPPED
+  fi
   _skipped_scan "${OUT_DIR}" "Kubescape" "no K8s/Helm manifests found under ${REPO_ROOT}"
   # Neither chart nor manifest, the one case that is no gap: marked for the caller, and a complete run without findings,
   # whose upload closes the alerts of manifests that are gone.
@@ -203,8 +221,9 @@ jq_clean='def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f]"; "") | gsub(
 
 # ---------- The charts -------------------------------------------------------
 # A chart is scanned as it renders (lib/chart.sh, as scan-iac.sh does), not by Kubescape's own Helm with the default
-# values. With charts, Kubescape reads a copy of the project in which each chart's Chart.yaml and templates/ are gone
-# and the rendered files lie at the templates' paths, so that a finding names the template.
+# values. With charts, or with a list of parts to leave out, Kubescape reads a copy of the project. In it, each chart's
+# Chart.yaml and templates/ are gone and the rendered files lie at the templates' paths, so that a finding names the
+# template.
 scan_root="${REPO_ROOT}"
 charts=()
 rendered='[]' # the rendered files, as paths of the project
@@ -215,21 +234,11 @@ while IFS= read -r -d '' _c; do
   _c="${_c#"${REPO_ROOT}"/}"
   charts+=("${_c%Chart.yaml}")
 done < <(find "${REPO_ROOT}" -name Chart.yaml -not -path '*/node_modules/*' -not -path '*/.git/*' -print0 | LC_ALL=C sort -z)
-if [[ "${#charts[@]}" -gt 0 && "${DRY_RUN}" != "true" ]]; then
+if [[ $((${#charts[@]} + ${#_leave[@]})) -gt 0 && "${DRY_RUN}" != "true" ]]; then
   stage="$(mktemp -d)"
   lib_cleanup_register "${stage}"
   scan_root="${stage}/project"
   mkdir -p "${scan_root}" "${stage}/home"
-  # The shared CI's own list of parts has a key `kind`, which Kubescape takes for a broken manifest. It is left out, and
-  # named, while it has no apiVersion, however written (an escaped key or a NUL byte could hide one).
-  _parts=.github/changes.yml
-  _leave=()
-  if [[ -f "${REPO_ROOT}/${_parts}" && ! -L "${REPO_ROOT}/${_parts}" ]] &&
-    ! grep -qE -e "$(_key apiVersion)" -e '\\[xuU][0-9a-fA-F]{2}[^":]*"[[:space:]]*:' "${REPO_ROOT}/${_parts}" &&
-    ! _has_nul "${REPO_ROOT}/${_parts}"; then
-    _leave=(-not -path "./${_parts}")
-    log "kubescape: ${_parts} is the shared CI's list of parts, no manifest: left out"
-  fi
   # Regular files, and the manifests behind a link (those lead into the project: checked above). No other link.
   (CDPATH='' cd -- "${REPO_ROOT}" && find . \( -name node_modules -o -name .git \) -prune -o -type f ${_leave[@]+"${_leave[@]}"} -print0 |
     xargs -0 -r cp --parents -t "${scan_root}")
@@ -239,6 +248,8 @@ if [[ "${#charts[@]}" -gt 0 && "${DRY_RUN}" != "true" ]]; then
     cp -L -- "${REPO_ROOT}/${_l}" "${scan_root}/${_l}"
   done < <(CDPATH='' cd -- "${REPO_ROOT}" && find . -type l \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) \
     -not -path '*/node_modules/*' -not -path '*/.git/*' -print0)
+fi
+if [[ "${#charts[@]}" -gt 0 && "${DRY_RUN}" != "true" ]]; then
   # Every chart's sources first, then the renders: a chart can lie inside another one.
   for _c in "${charts[@]}"; do
     rm -rf -- "${scan_root:?}/${_c}templates" "${scan_root:?}/${_c}Chart.yaml"
