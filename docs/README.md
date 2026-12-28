@@ -126,7 +126,8 @@ without a schema fails by its name, so rules need `crd_sources` with the schema 
 Each named flavour of `rules` is rendered and must hold a rule group; a rule object of another flavour in a render is
 red. A rule kind that only a subchart's templates hold (below `charts/`, packed too) is a warning. `ct lint` builds no
 dependency (`--skip-helm-dependencies`): every render takes the committed, checked package. A templated kind (`kind: {{ ... }}`) cannot be read in a template, so
-such a rule is seen only where a render holds it. `optional_objects` renders with the template chart's switches and needs `ci/gateway-values.yaml`. The template's
+such a rule is seen only where a render holds it. `optional_objects` renders with the template chart's switches and needs `ci/gateway-values.yaml`. A library of `charts-folder` needs neither `rules` nor
+`optional_objects`: nothing renders it, and its own `ci-chart-tests` see its objects. The template's
 monitoring switches are set only for a chart whose `values.yaml` has `monitoring.flavour`, and
 `monitoring.prometheusRule` and `monitoring.serviceMonitor` as booleans. A chart without `resource_floor`
 whose default render has more than 10 resources gets a notice that suggests the line.
