@@ -6,10 +6,17 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- A test fails when a new line of `policy/caller-actions.txt` is not named here. The 1.3.0 section now names its new
+  lines.
+
 ## [1.3.0] - 2026-12-28
 
 ### Changed
 
+- **New lines for an Actions allow-list** (`policy/caller-actions.txt`): the actions `collect-lighthouse-runs` and
+  `label-pull-request`, and the workflow `reusable-labels.yml`.
 - **The `production` profile is stricter: Kubescape now blocks** (new gate `kubernetes-scan`). It was one of the scanners
   of `advisory-scanners`, which only reports. A project on `production` with an open Kubescape finding gets a red `CI OK`
   after the update. Fix the finding, add an exception with a reason (`exceptions.kubescape` in
