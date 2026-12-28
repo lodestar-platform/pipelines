@@ -538,6 +538,9 @@ run-name: "${{ github.event_name == 'pull_request' && format('PR #{0}: {1}', git
 | by hand | `by hand: <workflow>, <who>` |
 | tag | `release v1.2.3` |
 
+Code that looks for a run must use its workflow's `path` or `id`: the `name` of a run in the REST API and in a
+`workflow_run` payload is this title, not the workflow's name.
+
 `check_workflows.py` fails on a missing or different line in this repository (rule **g**). In another repository
 (`--project`, `--pins`) it only reports it in the log. **Way back:** delete the line.
 
