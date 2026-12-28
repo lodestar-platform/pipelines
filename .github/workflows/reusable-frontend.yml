@@ -122,7 +122,7 @@ jobs:
         run: pnpm run lint
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lint
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   prettier:
@@ -148,7 +148,7 @@ jobs:
         run: pnpm run format-check
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lint
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   type-check:
@@ -174,7 +174,7 @@ jobs:
         run: pnpm run typecheck
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lint
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # Needs both toolchains: the backend dumps the schema, the frontend regenerates the types.
@@ -209,7 +209,7 @@ jobs:
         run: make openapi-drift-check
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-api-compatibility
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # The project's own guards of its frontends (package manager settings, the task interface). Also on a change of
@@ -246,7 +246,7 @@ jobs:
         run: make ci-frontend-guards
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lint
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # No job here uses what another made (each installs and builds for itself), so all start after the settings:
@@ -274,7 +274,7 @@ jobs:
         run: pnpm run build
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-unit-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # The coverage gates live in the vitest config. The whole suite also runs once with coverage.
@@ -309,7 +309,7 @@ jobs:
           retention-days: 7
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-unit-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   integration:
@@ -344,7 +344,7 @@ jobs:
           retention-days: 7
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-unit-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # Lists the Playwright tests only, which checks the config and discovery with no browser.
@@ -371,7 +371,7 @@ jobs:
         run: pnpm exec playwright test --list
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-unit-tests
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # axe scans the built app through Playwright's webServer; the spec answers the API itself.
@@ -420,7 +420,7 @@ jobs:
           retention-days: 7
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-accessibility
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   lighthouse:
@@ -484,7 +484,7 @@ jobs:
           echo 'Lighthouse CI FAILED on a tool error (not blocking).' >> "$GITHUB_STEP_SUMMARY"
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success'
+        if: always() && job.status != 'success' && !inputs.required-lighthouse
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # One result for each gate: the caller's final check reads this, not the result of the call.

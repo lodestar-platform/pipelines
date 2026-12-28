@@ -22,6 +22,10 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- **"Re-run failed jobs" can turn a gate green again.** When one part of a job with several parts (the kind clusters, the
+  Python versions, CodeQL's languages) failed and passed on the second try, `CI OK` stayed red: GitHub keeps the outputs of
+  the first try, and one of them said `failed`. A required gate now goes by GitHub's own result alone. An advisory gate can
+  still be reported as failed after such a repeat; it blocks nothing.
 - **Lighthouse CI:** `lhci collect` is tried again, at most twice, when Lighthouse loses the trace of the page load
   (`NO_NAVSTART`). Any other failure still fails at once.
 
