@@ -127,15 +127,17 @@ seen="$CHECKOV_SEEN"; [ "$chart" -eq 0 ] || seen="$CHART_SEEN"
 # leaves out the passed checks; CHECKOV_PASSED_BAD / CHART_PASSED_BAD makes the records unreadable.
 passed="$(while IFS= read -r f; do
   case "$f" in *.yaml|*.yml|*.json) ;; *) continue ;; esac
-  grep -qE '^kind:[[:space:]]*(Pod|Deployment|StatefulSet|DaemonSet|Job|CronJob)[[:space:]]*$|"kind"[[:space:]]*:[[:space:]]*"(Pod|Job)"' "$f" || continue
+  grep -qE '^kind:[[:space:]]*"?(Pod|Deployment|StatefulSet|DaemonSet|Job|CronJob)"?[[:space:]]*$|"kind"[[:space:]]*:[[:space:]]*"(Pod|Job)"' "$f" || continue
   ! grep -q '{{' "$f" || continue
   ! grep -q ': !' "$f" || continue
   case "$f" in *.json) grep -q '"apiVersion"' "$f" || continue ;; *) grep -q '^apiVersion:' "$f" || continue ;; esac
   yq e true "$f" >/dev/null 2>&1 || continue
   jq -nc --arg p "/${f#./}" '{check_id:"CKV_K8S_1",file_path:$p}'
-  # and, as the real tool, one record for each object that has a name, not for one with generateName only
-  yq -o=json -I=0 . "$f" | jq -c --arg p "/${f#./}" 'objects | select(.metadata.name != null)
-    | {check_id:"CKV_K8S_1",file_path:$p,resource:"\(.kind).\(.metadata.namespace // "default").\(.metadata.name)"}'
+  # and, as the real tool, one record for each object that has a name (no number) or labels, not for one with
+  # generateName only
+  yq -o=json -I=0 . "$f" | jq -c --arg p "/${f#./}" 'objects | .kind as $k | .metadata | select((.name | type) != "number" and (.name != null or .labels != null))
+    | (if has("namespace") then .namespace // "None" else "default" end) as $ns
+    | {check_id:"CKV_K8S_1",file_path:$p,resource:"\($k).\($ns).\(.name // ([.labels | to_entries[] | "\(.key)-\(.value)"] | join(".")))"}'
 done < "$seen" | jq -sc .)"
 if [ "$chart" -eq 0 ]; then [ -z "${CHECKOV_PASSED_BAD:-}" ] || passed='"oops"'; else [ -z "${CHART_PASSED_BAD:-}" ] || passed='"oops"'; fi
 # CloudFormation (the repository scan only). A YAML template that does not parse is dropped without a
@@ -2152,6 +2154,47 @@ charts/my-app/templates/b.yaml | 1 | - | m Resources: Pod.default.b" ]
   [ "${status}" -eq 1 ]
   [ "$(_status)" = "RED" ]
   [ "$(yq -r '.failed' "${SEC_OUTPUT_DIR}/iac/report.json")" -eq 2 ]
+}
+
+@test "objects that Checkov names in its own way are read: an empty namespace, labels for a name, quotes" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stub_checkov 0
+  root="$(_repo)"
+  _pod "${root}/charts/my-app/templates/a.yaml" one
+  printf -- '---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: n\n  namespace:\n' >>"${root}/charts/my-app/templates/a.yaml"
+  printf -- '---\napiVersion: v1\nkind: "Job"\nmetadata:\n  generateName: g-\n  labels: {app: x, tier: "2"}\n' >>"${root}/charts/my-app/templates/a.yaml"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 0 ]
+  [ "$(_status)" = "GREEN" ]
+}
+
+@test "an unread object is named also when its kind is in quotes or its name a number, without control characters" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stub_checkov 0
+  root="$(_repo)"
+  local n=0 bad
+  for bad in 'generateName: g-' 'name: 123' 'generateName: "a"
+  namespace: "x\0y"'; do
+    n=$((n + 1))
+    printf -- '---\napiVersion: v1\nkind: "Pod"\nmetadata:\n  %s\n' 'name: one' "${bad}" >"${root}/charts/my-app/templates/${n}.yaml"
+  done
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -r '.unscanned[] | "\(.path | split("/")[-1]) \(.reason)"' "${SEC_OUTPUT_DIR}/iac/report.json" | sort)" = "1.yaml Checkov did not read Pod/default/(no name) in it
+2.yaml Checkov did not read Pod/default/123 in it
+3.yaml Checkov did not read Pod/x?y/(no name) in it" ]
+}
+
+@test "two objects of one name keep their pods' findings apart" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stub_checkov 0
+  root="$(_repo)"
+  _pod "${root}/charts/my-app/templates/a.yaml" web
+  printf -- '---\napiVersion: v1\nkind: Job\nmetadata:\n  name: web\n' >>"${root}/charts/my-app/templates/a.yaml"
+  export CHART_URIS="0/app/templates/a.yaml|Pod.default.web.app-a 0/app/templates/a.yaml|Pod.default.web.app-b"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "$(_lines | cut -d'|' -f3)" = " Pod/default/web.app-a 
+ Pod/default/web.app-b " ]
 }
 
 @test "one object that Checkov does not read in a rendered file of several is named, and nothing is uploaded" {

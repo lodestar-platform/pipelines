@@ -338,6 +338,12 @@ SKIP, READ = ("skipped_checks", "CKV_K8S_40"), ("passed_checks", "CKV_K8S_1")
         pytest.param(
             [(("skipped_checks", "CKV_K8S_2"), NEW)], [(SKIP, OLD)], 1, id="with-another-check"
         ),
+        # The skip of a deleted object is not for another one of that name that also moved.
+        pytest.param([(SKIP, NEW)], [(SKIP, OLD), (READ, "/2.yaml")], 1, id="or-another-object"),
+        pytest.param([(SKIP, NEW)], [(SKIP, OLD), (SKIP, "/2.yaml")], 0, id="both-had-the-skip"),
+        pytest.param(
+            [(SKIP, NEW), (READ, "/2.yaml")], [(SKIP, OLD), (READ, "/2.yaml")], 0, id="other-stays"
+        ),
     ],
 )
 @pytest.mark.parametrize("quiet", [None, "head", "base"])
@@ -358,6 +364,31 @@ def test_an_object_that_moves_to_another_file_keeps_its_skip(repo, head, base, c
         (Path(folder) / "checkov-charts.json").write_text("[]")
     done = guard(repo, {}, "skips", *folders)
     assert done.returncode == (1 if quiet else code), done.said
+
+
+@pytest.mark.parametrize(
+    ("report", "charts", "code"),
+    [
+        ({"status": "GREEN"}, "", 0),
+        ({"status": "RED"}, "", 0),
+        ({"status": "RED", "unscanned_count": 1}, "", 1),
+        ({"status": "INCOMPLETE"}, "", 1),
+        ({"status": "ERROR"}, "", 1),
+        ({"status": "GREEN"}, "c/\0", 1),
+    ],
+)
+def test_a_base_that_was_not_read_whole_shows_no_move(repo, report, charts, code):
+    """What the base's scan did not read may be the object that the pull request now skips."""
+    head, base = skips(repo, [], [])
+    for folder, file in ((head, NEW), (base, OLD)):
+        row = {"check_id": "CKV_K8S_40", "file_path": file, "resource": "Pod.default.p"}
+        data = [{"results": {"passed_checks": [], "skipped_checks": [row]}}]
+        (Path(folder) / "checkov.json").write_text(json.dumps(data))
+        (Path(folder) / "checkov-charts.json").unlink()
+    (Path(base) / "report.json").write_text(json.dumps(report))
+    (Path(base) / "charts").write_text(charts)
+    done = guard(repo, {}, "skips", head, base)
+    assert done.returncode == code, done.said
 
 
 def test_a_green_head_scan_without_records_is_refused_and_no_base_records_are_none(repo):

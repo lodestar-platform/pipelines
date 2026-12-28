@@ -88,13 +88,17 @@ scan_exit() {
 }
 
 # chart_objects DIR: for the rendered files of DIR, named NUL-ended on stdin, one JSON object: file -> its objects, as
-# {kind, ns, name} (the items of a List are objects). A file that yq cannot read has none.
+# {kind, ns, name, id} (the items of a List are objects); id is Checkov's name of it, "" when it leaves the object out:
+# an empty namespace is None, and an object without a name has its labels. A file that yq cannot read has none.
 chart_objects() {
   local f
   while IFS= read -r -d '' f; do
     "${YQ_BIN:-yq}" -o=json -I=0 'explode(.)' "$1/${f}" 2>/dev/null | jq -sc --arg f "${f}" '{($f): [.[] | objects
       | if .kind == "List" then (.items // [])[] | objects else . end | select(has("apiVersion") and has("kind"))
-      | {kind, ns: (.metadata.namespace // "default"), name: (.metadata.name // "")}]}' 2>/dev/null ||
+      | (.metadata | objects // {}) as $m | {kind, ns: ($m.namespace // "default" | tostring), name: ($m.name // "" | tostring)}
+      | .id = ((if ($m | has("namespace")) and $m.namespace == null then "None" else .ns end) as $ns
+          | (if .name != "" then .name else [$m.labels | objects | to_entries[] | "\(.key)-\(.value // "None")"] | join(".") end)
+          | if . == "" then "" else "\($ns).\(.)" end) | if .id != "" then .id = "\(.kind).\(.id)" else . end]}' 2>/dev/null ||
       jq -nc --arg f "${f}" '{($f): []}'
   done | jq -sc 'add // {}'
 }

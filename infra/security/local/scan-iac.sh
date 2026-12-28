@@ -416,14 +416,15 @@ _unread() {
 # file: each of its workloads must have a record of its own. Needs the passed checks (see _unread).
 _unread_objects() {
   [ "$(jq -r '[if type == "array" then .[] else . end | select(.check_type? == "kubernetes") | (.results // {}) | has("passed_checks")] | all' "$1")" = true ] || return 0
-  jq -j --slurpfile o "${tmp}/objects.json" --rawfile l "${tmp}/rendered_workloads" '
+  jq -j --slurpfile o "${tmp}/objects.json" '
+    def shown: tostring | explode | map(if . < 32 or . == 127 then 63 else . end) | implode;
     [(if type == "array" then .[] else . end) | select(.check_type? == "kubernetes") | (.results // {})
      | ((.passed_checks // []) + (.failed_checks // []) + (.skipped_checks // []))[]
      | {key: ((.file_path | tostring | sub("^(\\./|/)+"; "")) + " " + (.resource | tostring)), value: true}] | from_entries as $rec
-    | ($l | split("\u0000") | .[:-1])[] as $f | ($o[0][$f] // []) | select(length > 1) | .[]
+    | $o[0] | keys[] as $f | .[$f] | select(length > 1) | .[]
     | select(.kind | IN("Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController", "Job", "CronJob"))
-    | select($rec[$f + " " + .kind + "." + .ns + "." + .name] | not)
-    | $f, "\u0000", "Checkov did not read \(.kind)/\(.ns)/\(if .name == "" then "(no name)" else .name end) in it", "\u0000"' \
+    | select(.id == "" or ($rec[$f + " " + .id] | not))
+    | $f, "\u0000", "Checkov did not read \(.kind)/\(.ns | shown)/\(if .name == "" then "(no name)" else .name | shown end) in it", "\u0000"' \
     "$1" >>"${tmp}/unscanned" || {
       tool_error=1
       error "checkov tool error: its records in ${1##*/} cannot be read"
@@ -708,11 +709,11 @@ if [ "${status}" = "RED" ] || [ "${status}" = "GREEN" ]; then
       | ($objs[0] | with_entries(.key |= enc)) as $o
       | ($lines[0] | with_entries(.key |= enc)) as $dl
       # kind/namespace/name of a resource of Checkov, "Kind.namespace.name"; a pod of a workload has its labels after the
-      # name, which change with a release.
+      # name, which change with a release; they stay when two objects of the file have that name.
       | def rid($file): . as $res | (capture("^(?<k>[^.]*)\\.(?<ns>[^.]*)\\.(?<rest>.*)$") // null)
           | if . == null then $res else . as $p
             | (if .k == "Pod" then [$o[$file][]?.name | select(. != "" and (. as $n | $p.rest == $n or ($p.rest | startswith($n + "."))))] | max_by(length) else null end) as $name
-            | "\(.k)/\(.ns)/\($name // .rest)" end;
+            | "\(.k)/\(.ns)/\(if ([$o[$file][]? | select(.name == $name)] | length) > 1 then .rest else $name // .rest end)" end;
         def ids($rule; $raw): [$cf[] | select(.check_id == $rule and .raw == $raw) | .resource | rid($raw)] | unique;
         def one($id; $text): .message = {text: (.message.text + $text)} | .partialFingerprints = {primaryLocationLineHash: $id};
         ($cp | map(select(._l.repo)) | group_by([.ruleId, ._l.repo]) | map(.[0] | (uri) as $raw
