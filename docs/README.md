@@ -25,6 +25,7 @@ What to do when a release, a candidate or a gate goes wrong is in [runbooks.md](
 | `scripts/evidence.py`, `policy/predicates/` | the documents that are signed for an image ([evidence.md](evidence.md)) |
 | `scripts/chart_release.py`, `scripts/ci/chart-release.sh` | the chart release's plan, checks and package ([Release the chart](#release-the-chart)) |
 | `scripts/chart_libraries.py` | the committed chart libraries are the signed ones ([Use a chart library](#use-a-chart-library)) |
+| `scripts/render_compare.py` | whether two renders of a chart hold the same objects ([Compare two renders](#compare-two-renders)) |
 | `scripts/image_release.py`, `scripts/ci/release-image.sh`, `scripts/ci/gate-run.sh` | the image workflow's plan, checks, documents and registry steps ([Release the images](#release-the-images)) |
 | `scripts/ci-runs.sh`, `scripts/verify-image.sh` | the test results of a commit, and the check of a signed image ([evidence.md](evidence.md#verifying-an-image)) |
 | `scripts/locks-check.sh` | every hashed Python lock still resolves (below) |
@@ -197,6 +198,39 @@ jobs:
 The other gates ask the same of this repository as of any project: `.github/allowed-actions.txt`; pins to check;
 for `docs`, `mise.toml`, `scripts/tools.sh` with `lychee` and the make targets `docs-links` and `docs-shell-lint`.
 The release is [Several charts in one repository](#several-charts-in-one-repository).
+
+#### Compare two renders
+
+`scripts/render_compare.py` answers whether a change of a chart, such as templates that move into a library, renders
+the same objects as before. It is not a gate: a project runs it itself, from a checkout of this repository at a release
+tag, with a Python that has PyYAML.
+
+```bash
+helm template t ./before -f values.yaml >before.yaml
+helm template t ./after -f values.yaml >after.yaml
+git clone --depth 1 --branch vX.Y.Z https://github.com/lodestar-platform/pipelines.git ../pipelines
+bash ../pipelines/scripts/yaml-venv.sh ../yaml-venv
+../yaml-venv/bin/python -I ../pipelines/scripts/render_compare.py before.yaml after.yaml
+```
+
+Each side is one render: a file, or a folder of `*.yaml` and `*.yml` files (`helm template --output-dir`). Give the
+same release name and namespace to both, and compare one values file at a time: two renders in one folder are doubled
+documents.
+
+"The same" is: each document parsed (comments and layout are gone), keys in any order, documents in any order (they are
+matched by kind, namespace and name), and the label `helm.sh/chart` left out wherever it stands in `metadata.labels`.
+Nothing else is left out: a selector, an annotation such as a checksum, the order in a list, and `1` beside `"1"` count.
+A difference is one line, without any value, so that no Secret reaches a log:
+
+```text
+Deployment team-a/web: spec.template.spec.containers: changed order
+ConfigMap -/settings: metadata.labels["app.kubernetes.io/name"]: changed
+Service -/web: missing in the second render
+Secret -/token: 2 times in the second render
+```
+
+Exit codes: 0 the same; 1 different; 2 misuse, or a side that cannot be read (not YAML, a key twice, a document without
+`kind` or `metadata.name`) or holds no object. An empty render is never "the same".
 
 ### Use a chart library
 

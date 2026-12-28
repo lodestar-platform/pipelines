@@ -8,6 +8,9 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- **Compare two renders of a chart.** `scripts/render_compare.py` reports every object that differs, by kind, namespace,
+  name and path, and ignores only the order of documents and keys, comments and layout, and the label `helm.sh/chart`. It
+  prints no value ([docs/README.md](docs/README.md), "Compare two renders").
 - **A repository of charts.** `reusable-ci.yml` and `reusable-chart.yml` take `charts-folder`: each chart directly below
   it gets the whole chart gate in a job that names it, and a folder without a chart is red. A library chart needs
   `ci_tests`. In a repository without an app, `lint`, `unit-tests`, `sast`, `kind` and the gates of the image release
