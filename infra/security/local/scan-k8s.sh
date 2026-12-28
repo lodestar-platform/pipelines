@@ -474,25 +474,50 @@ elif [ "${not_in_sarif}" -gt 0 ]; then
 fi
 
 # A rendered file's lines are not the template's: its findings are put at line 1, one for each rule and file, as
-# scan-iac.sh does. A file that the project does not have (a packaged subchart's) is left out of the SARIF.
+# scan-iac.sh does; a file with several objects has one for each rule and resource. A packaged subchart's file is not
+# one of the project's: its findings are at the Chart.yaml that depends on it, at that line (else 1). Per-resource
+# results carry the resource as their fingerprint. Any other file that the project does not have is left out.
 if [[ "${scan_root}" != "${REPO_ROOT}" && "${rendered}" != '[]' ]]; then
   prefix="${scan_root#/}/"
   have="$(jq -j --arg p "${prefix}" '[.runs[].results[]?.locations[0].physicalLocation.artifactLocation.uri // empty
     | ltrimstr("file://") | ltrimstr("/") | ltrimstr($p)] | unique | .[] | ., "\u0000"' "${merged_tmp}" |
     while IFS= read -r -d '' _u; do [[ ! -f "${REPO_ROOT}/${_u}" ]] || printf '%s\0' "${_u}"; done | jq -Rsc 'split("\u0000")[:-1]')"
   before="$(jq '[.runs[].results[]?] | length' "${merged_tmp}")"
-  jq --arg p "${prefix}" --argjson have "${have}" --argjson r "${rendered}" '
+  jq -j '.[] | . + "\u0000"' <<<"${rendered}" | chart_objects "${scan_root}" >"${stage}/objects.json"
+  for _c in ${roots[@]+"${roots[@]}"}; do
+    chart_dep_lines "${REPO_ROOT}/${_c}Chart.yaml" "${_c}charts/"
+  done | jq -Rn '[inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}' >"${stage}/deplines.json"
+  jq --arg p "${prefix}" --argjson have "${have}" --argjson r "${rendered}" \
+    --argjson roots "$(jq -nc '$ARGS.positional' --args -- ${roots[@]+"${roots[@]}"})" '
     def uri: .locations[0].physicalLocation.artifactLocation.uri // "" | ltrimstr("file://") | ltrimstr("/") | ltrimstr($p);
-    .runs |= map(.results |= (map(select(uri as $u | $u == "" or ($have | index($u)) != null))
-      | map(if uri as $u | ($r | index($u)) != null then
-          .locations = [{physicalLocation: {artifactLocation: {uri: uri}, region: {startLine: 1}}}] | del(.fixes, .partialFingerprints) else . end)))' \
-    "${merged_tmp}" >"${merged_tmp}.all"
+    def at($u; $line): .locations = [{physicalLocation: {artifactLocation: {uri: $u}, region: {startLine: $line}}}] | del(.fixes, .partialFingerprints);
+    .runs |= map(.results |= map(uri as $u
+      | ([$roots[] | . as $c | select($u | startswith($c + "charts/"))] | first) as $c
+      | if $u == "" or ($have | index($u)) != null then (if ($r | index($u)) != null then at($u; 1) else . end)
+        elif ($r | index($u)) != null and $c != null then at($u; 1) + {_dep: {root: $c, name: ($u | ltrimstr($c + "charts/") | split("/")[0])}}
+        else empty end))' "${merged_tmp}" >"${merged_tmp}.all"
   dropped=$((before - $(jq '[.runs[].results[]?] | length' "${merged_tmp}.all")))
   [[ "${dropped}" -eq 0 ]] || warn "kubescape: dropped ${dropped} result(s) in files the project does not have"
-  jq --argjson r "${rendered}" '.runs |= map(.results |= (to_entries
-    | group_by(.value as $v | ($v.locations[0].physicalLocation.artifactLocation.uri // "") as $u
-        | if ($r | index($u)) != null then [$v.ruleId, $u] else [.key] end)
-    | map(.[0].value)))' "${merged_tmp}.all" >"${merged_tmp}"
+  jq --argjson r "${rendered}" --slurpfile objs "${stage}/objects.json" --slurpfile lines "${stage}/deplines.json" \
+    --slurpfile j "${base}.json" '
+    def uri: .locations[0].physicalLocation.artifactLocation.uri // "";
+    ($j[0].resources // [] | map({key: (.resourceID // ""), value: {path: .source.relativePath,
+       id: "\(.object.kind)/\(.object.metadata.namespace // "default")/\(.object.metadata.name)"}}) | from_entries) as $res
+    | [$j[0].results[]? | .resourceID as $i | .controls[]? | select(.status.status == "failed") | ($res[$i // ""] // empty) + {control: .controlID}] as $failed
+    | def ids($rule; $u): [$failed[] | select(.control == $rule and .path == $u) | .id] | unique;
+      def one($id; $fp; $tail): .message.text = (((.message.text // "") | split("\n\nAffected fields:")[0]) + "\n\nResource: " + $id + $tail)
+        | .partialFingerprints = {primaryLocationLineHash: $fp};
+    .runs |= map(.results |= ((map(select(._dep | not)) | to_entries
+        | group_by(.value as $v | ($v | uri) as $u | if ($r | index($u)) != null then [$v.ruleId, $u] else [.key] end)
+        | map(.[0].value | . as $x | uri as $u
+            | if ($r | index($u)) != null and (($objs[0][$u] // []) | length) > 1 and (ids($x.ruleId; $u) | length) > 0
+              then ids($x.ruleId; $u)[] as $id | $x | one($id; $id; "") else . end))
+      + (map(select(._dep)) | group_by([.ruleId, uri]) | map(.[0] | . as $x | uri as $u | $x._dep as $d
+          | (ids($x.ruleId; $u) | if length == 0 then [null] else . end)[] as $id | $x
+          | .locations[0].physicalLocation = {artifactLocation: {uri: ($d.root + "Chart.yaml")},
+              region: {startLine: ($lines[0][$d.root + "charts/" + $d.name] // 1)}}
+          | one($id // $u; $d.name + ":" + ($id // $u); ", of the packaged chart " + $d.name) | del(._dep, .ruleIndex))
+        | unique_by([.ruleId, .locations, .partialFingerprints]))))' "${merged_tmp}.all" >"${merged_tmp}"
   rm -f "${merged_tmp}.all"
 fi
 
