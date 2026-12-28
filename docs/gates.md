@@ -323,7 +323,9 @@ chart job starts with the check of the committed chart libraries
 reads a chart. `iac-scan`, the Kubescape scan and the cluster job run the same check after their checkout, since a gate
 runs beside the chart gate, which can be advisory; Checkov and Helm would otherwise render a changed package, or
 Checkov download a missing one. The shell and unit-test jobs do not: they run the project's own targets with a
-read-only token and publish nothing. Then `ct lint` runs, and the job ends with
+read-only token and publish nothing. Each of the four ends with a guard: the checked files are unchanged. In the chart
+gate and the cluster job it runs after the project's code, so it catches a mistake, not code that means harm. Then
+`ct lint` runs, building no dependency, and the job ends with
 `kubeconform` and, when declared, `make ci-chart-tests` ([what a chart declares](README.md#the-chart-gate)); the shell job runs the Kyverno tests before it
 installs the project's tools and runs its bats files.
 

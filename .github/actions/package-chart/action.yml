@@ -49,6 +49,9 @@ runs:
         export PATH="$OWN/.tools/bin:$PATH"
         sum="$(bash "$OWN/scripts/ci/chart-release.sh" package "$CHART_DIRECTORY" "$NAME" "$VERSION" "$RUNNER_TEMP/chart")"
         echo "sha256=$sum" >>"$GITHUB_OUTPUT"
+    - uses: $/.github/actions/check-chart-libraries
+      with:
+        guard: "true"
     - id: upload
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

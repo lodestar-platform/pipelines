@@ -194,6 +194,9 @@ jobs:
         with:
           cluster: ${{ needs.settings.outputs.kind-cluster }}
           failed: ${{ job.status != 'success' }}
+      - uses: $/.github/actions/check-chart-libraries
+        with:
+          guard: "true"
       - id: result
         name: Note a failure
         if: always() && job.status != 'success'

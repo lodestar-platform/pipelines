@@ -837,6 +837,7 @@ LATE_IN_A_JOB = {
     ("reusable-frontend.yml", "openapi-drift"): {"setup-node"},
     ("reusable-kind.yml", "kind"): {
         *BROWSER,
+        "check-chart-libraries",  # the guard: what the project's targets left below charts/
         "setup-node",
         "run-suites",
         "scan-dast",
@@ -1634,8 +1635,12 @@ data = [{{"check_type": "kubernetes", "results": {{"skipped_checks": entries}}}}
     ("head", "base", "code"),
     [("A", "A", 0), ("A B", "A", 1), ("A", "", 1), ("", "A", 0), ("A", None, 0)],
 )
-def test_checkov_s_own_skips_are_compared_with_the_base_s(tmp_path, head, base, code):
-    """base=None: no base tree, as on the default branch."""
+@pytest.mark.parametrize("libraries", [0, 1], ids=["checked", "refused"])
+def test_checkov_s_own_skips_are_compared_with_the_base_s(tmp_path, head, base, code, libraries):
+    """base=None: no base tree, as on the default branch. libraries: the exit of the check of the
+    base tree's chart libraries; when it cannot be told the base is not scanned, never greener."""
+    if libraries and base is not None:
+        code = 1 if head else 0
     own = tmp_path / "own"
     (own / "infra/security").mkdir(parents=True)
     (own / "scripts").mkdir()
@@ -1651,11 +1656,23 @@ def test_checkov_s_own_skips_are_compared_with_the_base_s(tmp_path, head, base, 
         folder = tmp_path / "temp/scan-config/base"
         folder.mkdir(parents=True)
         (folder / "skipped").write_text(base)
+    python = tmp_path / "temp/libraries-venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        f'#!/bin/sh\necho "$PWD $EVENT_NAME $*" >"{tmp_path}/seen"\nexit {libraries}\n'
+    )
+    python.chmod(0o755)
     env = {"OWN": str(own), "RUNNER_TEMP": str(tmp_path / "temp"), "PATH": "/usr/bin:/bin"}
     env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "s")
+    env["EVENT_NAME"] = "pull_request"
     argv = ["bash", "-eo", "pipefail", "-c", step_of("scan-iac", "Checkov")]
     done = subprocess.run(argv, env=env, cwd=project, capture_output=True, text=True)
     assert done.returncode == code, done.stdout + done.stderr
+    if base is not None:
+        assert (tmp_path / "seen").read_text() == (
+            f"{tmp_path}/temp/scan-config/base push {own}/scripts/chart_libraries.py base\n"
+        )
+        assert (tmp_path / "temp/scan-base").exists() is not bool(libraries)
 
 
 def test_the_iac_scan_is_off_only_when_the_plan_says_so():

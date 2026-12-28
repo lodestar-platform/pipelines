@@ -160,6 +160,9 @@ jobs:
           fetch-depth: 0
       - uses: $/.github/actions/check-chart-libraries
       - uses: $/.github/actions/scan-iac
+      - uses: $/.github/actions/check-chart-libraries
+        with:
+          guard: "true"
       - id: result
         name: Note a failure
         if: always() && job.status != 'success'
@@ -251,6 +254,9 @@ jobs:
           fetch-depth: 0
       - uses: $/.github/actions/check-chart-libraries
       - uses: $/.github/actions/scan-k8s
+      - uses: $/.github/actions/check-chart-libraries
+        with:
+          guard: "true"
       - id: result
         name: Note a failure
         if: always() && job.status != 'success'

@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -115,7 +116,8 @@ class Project:
         path = self.chart / "Chart.lock"
         path.unlink(missing_ok=True)
         if lock is not None:
-            path.write_text(yaml.safe_dump({"dependencies": lock, "digest": "sha256:0"}))
+            data = {"dependencies": lock, "digest": "sha256:0", "generated": "2026-01-01T00:00:00Z"}
+            path.write_text(yaml.safe_dump(data))
 
     def settings(self, libraries):
         chart = {} if libraries is None else {"chart": {"libraries": libraries}}
@@ -150,7 +152,7 @@ class Project:
             self.signatures = []
         (self.registry / "signatures").write_text(json.dumps(self.signatures))
 
-    def run(self, **env):
+    def run(self, *args, **env):
         env = {
             "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(self.tmp),
@@ -159,7 +161,7 @@ class Project:
             **env,
         }
         return subprocess.run(
-            [sys.executable, str(SCRIPT)],
+            [sys.executable, str(SCRIPT), *args],
             cwd=self.root,
             env=env,
             capture_output=True,
@@ -314,6 +316,21 @@ def test_the_setting_only_in_the_pull_request(project, base):
     refused(project.run(**pull_request(project, base)), "app-lib", "merge the setting first")
 
 
+def test_a_pull_request_to_another_branch_needs_the_entry_on_the_default_branch_too(project):
+    git(project.root, "init", "-q", "-b", "main")
+    project.settings([])
+    main = commit(project.root, {})
+    git(project.root, "update-ref", "refs/remotes/origin/main", main)
+    project.settings([ENTRY])
+    feature = commit(project.root, {})
+    git(project.root, "update-ref", "refs/remotes/origin/feature", feature)
+    commit(project.root, {"note": "x\n"})
+    env = {"EVENT_NAME": "pull_request", "BASE_SHA": feature, "BASE_REF": "feature"}
+    refused(project.run(**env), "app-lib", "merge the setting first")
+    git(project.root, "update-ref", "refs/remotes/origin/main", feature)
+    passed(project.run(**env))
+
+
 def test_no_readable_base(project):
     pull_request(project, [ENTRY])
     refused(project.run(EVENT_NAME="pull_request", BASE_SHA="", BASE_REF="main"), "BASE_SHA")
@@ -380,6 +397,52 @@ def test_the_old_form_of_dependencies(project):
 def test_a_stale_lock(project, lock):
     project.declare([dependency()], lock=lock)
     refused(project.run(), "Chart.lock")
+
+
+@pytest.mark.parametrize("key", ["dependencieſ", "Dependencies", "apiVersion", "annotations"])
+def test_a_key_of_the_lock_that_helm_may_read(project, key):
+    lock = yaml.safe_load((project.chart / "Chart.lock").read_text())
+    lock[key] = [dependency(repository="https://x.invalid")]
+    (project.chart / "Chart.lock").write_text(yaml.safe_dump(lock, allow_unicode=True))
+    refused(project.run(), "Chart.lock", "keys")
+
+
+@pytest.mark.parametrize("key", ["digest", "generated", "dependencies"])
+def test_a_lock_without_a_key_of_helm_s(project, key):
+    lock = yaml.safe_load((project.chart / "Chart.lock").read_text())
+    del lock[key]
+    (project.chart / "Chart.lock").write_text(yaml.safe_dump(lock))
+    refused(project.run(), "Chart.lock", "keys")
+
+
+@pytest.mark.parametrize("key", ["Repository", "alias"])
+def test_a_key_of_a_locked_dependency_that_is_not_one_of_three(project, key):
+    project.declare([dependency()], lock=[dependency(**{key: "x"})])
+    refused(project.run(), "Chart.lock")
+
+
+def test_a_dependency_named_twice(project):
+    project.declare([dependency(), dependency(version="0.2.0")])
+    refused(project.run(), "app-lib", "named twice")
+
+
+def test_a_package_that_is_too_big_is_not_read(project):
+    data = project.data + b"x" * (5 * 1024 * 1024)
+    project.vendor(data)
+    project.publish(data)
+    refused(project.run(), "app-lib", "too big")
+    assert project.calls() == ""
+
+
+def test_a_manifest_that_is_no_helm_chart(project):
+    path = project.registry / "acme_charts_app-lib_0.1.0.json"
+    manifest = json.loads(path.read_text())
+    manifest["config"]["mediaType"] = "application/vnd.oci.image.config.v1+json"
+    path.write_text(json.dumps(manifest))
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    project.signatures[0]["image"] = f"ghcr.io/acme/charts/app-lib@sha256:{digest}"
+    (project.registry / "signatures").write_text(json.dumps(project.signatures))
+    refused(project.run(), "app-lib", "one chart")
 
 
 def test_a_missing_package(project):
@@ -469,6 +532,88 @@ def test_every_chart_of_the_project_is_checked(project):
     refused(project.run(CHART_DIRECTORY="charts/app"), "deploy/extra")
 
 
+# ------------------------------------------------------------- the guard
+
+
+def state(project) -> dict:
+    return {"CHART_STATE": str(project.tmp / "state.json")}
+
+
+def test_the_guard_passes_what_is_as_it_was_checked(project):
+    passed(project.run(**state(project)))
+    calls = project.calls()
+    (project.chart / "values.yaml").write_text("a: 1\n")
+    (project.root / "copy").mkdir()
+    (project.root / "copy/Chart.yaml").write_text("name: made-by-a-test\n")
+    done = project.run("guard", **state(project))
+    passed(done)
+    assert project.calls() == calls
+
+
+@pytest.mark.parametrize(
+    ("file", "how"),
+    [
+        ("charts/app-lib-0.1.0.tgz", "change"),
+        ("charts/app-lib-0.1.0.tgz", "remove"),
+        ("charts/app-lib-0.1.0.tgz", "link"),
+        ("charts/other-1.0.0.tgz", "add"),
+        ("charts/app-lib/Chart.yaml", "add"),
+        ("Chart.yaml", "change"),
+        ("Chart.lock", "change"),
+        ("Chart.lock", "remove"),
+    ],
+)
+def test_the_guard_refuses_a_difference(project, file, how):
+    passed(project.run(**state(project)))
+    path = project.chart / file
+    if how in ("remove", "link"):
+        data = path.read_bytes()
+        path.unlink()
+    if how == "link":
+        (project.root / "kept").write_bytes(data)
+        path.symlink_to(project.root / "kept")
+    elif how != "remove":
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes((path.read_bytes() if how == "change" else b"") + b"\n")
+    refused(project.run("guard", **state(project)), "charts/app", "since the check")
+
+
+def test_the_guard_without_the_check_s_sums_is_red(project):
+    refused(project.run("guard", **state(project)), "state.json")
+    refused(project.run("guard"), "CHART_STATE")
+    refused(project.run(CHART_STATE=str(project.root / "state.json")), "outside")
+
+
+# ------------------------------------------------------------- the base tree of iac-scan
+
+
+def test_in_the_base_tree_a_refused_chart_no_longer_renders(project):
+    other = project.root / "deploy/extra"
+    other.mkdir(parents=True)
+    good = "apiVersion: v2\nname: extra\nversion: 1.0.0\n"
+    (other / "Chart.yaml").write_text(good)
+    project.vendor(project.data + b"x")
+    done = project.run("base")
+    passed(done)
+    assert "::warning" in done.stdout and "charts/app" in done.stdout
+    assert "apiVersion" not in (project.chart / "Chart.yaml").read_text()
+    assert (other / "Chart.yaml").read_text() == good
+
+
+def test_in_the_base_tree_a_linked_chart_yaml_is_replaced_and_not_written_through(project):
+    real = project.root / "real.yaml"
+    (project.chart / "Chart.yaml").rename(real)
+    text = real.read_text()
+    (project.chart / "Chart.yaml").symlink_to(real)
+    passed(project.run("base"))
+    assert not (project.chart / "Chart.yaml").is_symlink() and real.read_text() == text
+
+
+def test_the_base_tree_that_cannot_be_walked_is_red(project):
+    (project.root / "linked").symlink_to("charts/app")
+    refused(project.run("base"), "link")
+
+
 # ------------------------------------------------------------- where it runs
 
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -503,7 +648,14 @@ def test_every_other_job_that_renders_the_chart_checks_after_its_checkout(workfl
 
 
 def test_the_action_takes_the_base_from_github_and_no_token():
-    (run,) = [s for s in action_steps("check-chart-libraries") if "chart_libraries" in s["run"]]
+    steps = action_steps("check-chart-libraries")
+    (run, guard) = [s for s in steps if "chart_libraries" in s["run"]]
+    assert [s["if"] for s in steps] == ["inputs.guard != 'true'"] * 2 + ["inputs.guard == 'true'"]
+    assert guard["run"].strip().endswith('chart_libraries.py" guard')
+    assert guard["env"] == {
+        "OWN": "${{ github.action_path }}/../../..",
+        "CHART_STATE": "${{ runner.temp }}/chart-libraries.json",
+    }
     assert run["env"] == {
         "OWN": "${{ github.action_path }}/../../..",
         "CHART_DIRECTORY": "${{ inputs.chart-directory }}",
@@ -511,5 +663,45 @@ def test_the_action_takes_the_base_from_github_and_no_token():
         "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
         "BASE_REF": "${{ github.event.pull_request.base.ref }}",
         "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+        "CHART_STATE": "${{ runner.temp }}/chart-libraries.json",
     }
     assert "token" not in (ACTIONS / "check-chart-libraries/action.yml").read_text().lower()
+
+
+GUARD = {"uses": USE, "with": {"guard": "true"}}
+
+
+def test_the_chart_gate_and_the_release_guard_at_the_end():
+    guard = {**GUARD}
+    assert action_steps("check-chart")[-1] == guard
+    package = action_steps("package-chart")
+    assert package[-2] == guard and package[-1]["uses"].startswith("actions/upload-artifact@")
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "after"),
+    [
+        ("reusable-security.yml", "iac-scan", "$/.github/actions/scan-iac"),
+        ("reusable-security.yml", "kubescape", "$/.github/actions/scan-k8s"),
+        ("reusable-kind.yml", "kind", "$/.github/actions/end-kind-cluster"),
+    ],
+)
+def test_the_other_jobs_guard_after_their_use_of_the_chart(workflow, job, after):
+    steps = yaml.safe_load((WORKFLOWS / workflow).read_text())["jobs"][job]["steps"]
+    at = steps.index(GUARD)
+    assert steps[at - 1]["uses"] == after
+    assert [s.get("id") for s in steps[at + 1 :]] == ["result"]
+
+
+def test_ct_never_builds_dependencies():
+    """A download after the check would replace the checked package; ct builds by default."""
+    found = []
+    for path in [
+        *ACTIONS.glob("*/action.yml"),
+        *WORKFLOWS.glob("*.yml"),
+        *ROOT.glob("scripts/**/*"),
+    ]:
+        if path.is_file() and path.suffix in (".yml", ".sh", ".py"):
+            lines = path.read_text().splitlines()
+            found += [li for li in lines if re.search(r"\bct (lint|install|lint-and-install) ", li)]
+    assert len(found) == 1 and " --skip-helm-dependencies " in found[0], found

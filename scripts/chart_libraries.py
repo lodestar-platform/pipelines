@@ -2,9 +2,14 @@
 """The committed chart library is the signed one. Run before anything renders, scans or packages a
 chart.
 
-Usage: chart_libraries.py, in the project's checkout, with
+Usage: chart_libraries.py [guard|base], in the project's checkout, with
   CHART_DIRECTORY  a chart that must be among those checked (optional)
+  CHART_STATE      a file outside the project: the check writes the sums of what it passed
   EVENT_NAME, BASE_SHA, BASE_REF, DEFAULT_BRANCH   the event and its base
+guard  Chart.yaml, Chart.lock and what lies below charts/ are still as the check left them
+       (CHART_STATE); no network. It runs after the steps that use the chart.
+base   in a throwaway checkout of the base that a scan renders: a chart that the check refuses gets
+       a Chart.yaml that Helm cannot load, so it does not render there.
 
 Every folder with a Chart.yaml is checked, from what is there: each dependency is exactly the one
 file charts/NAME-VERSION.tgz, nothing else lies below charts/, and Chart.lock names the same. A
@@ -15,7 +20,8 @@ cosign must find that manifest signed by this repository's reusable-chart-releas
 tag, for that source repository and the tag NAME-vVERSION. The registry is read anonymously. A
 chart without dependencies and without charts/ needs no network.
 
-Needs cosign and curl on PATH. Exit codes: 0 every chart passed, 1 refused (one line says why).
+Needs cosign and curl on PATH. Exit codes: 0 passed (base: done), 1 refused (one line says why),
+2 misuse.
 """
 
 from __future__ import annotations
@@ -56,6 +62,8 @@ CHART_KEYS = frozenset(
     "maintainers icon appVersion deprecated annotations".split()
 )
 DEPENDENCY_KEYS = {"name", "version", "repository"}
+# What helm writes. It matches these in any case too, so any other key is refused.
+LOCK_KEYS = {"dependencies", "digest", "generated"}
 MOST_PACKED = 5 * 1024 * 1024
 MOST_UNPACKED = 20 * 1024 * 1024
 MOST_MEMBERS = 1000
@@ -141,7 +149,12 @@ def dependencies(chart: Path) -> list[dict]:
     lock = chart / "Chart.lock"
     if listed or os.path.lexists(lock):
         need(os.path.lexists(lock), f"{chart}: Chart.lock is missing")
-        locked = mapping(lock).get("dependencies") or []
+        data = mapping(lock)
+        need(
+            set(data) == LOCK_KEYS,
+            f"{lock}: its keys must be {', '.join(sorted(LOCK_KEYS))}, not {', '.join(data)}",
+        )
+        locked = data["dependencies"] or []
 
         def lines(items: list) -> list[str]:
             return sorted(json.dumps(item, sort_keys=True, default=repr) for item in items)
@@ -286,7 +299,58 @@ def source_of(one: dict, head: dict, bases: list[dict]) -> str:
     return mine[0]["source"]
 
 
+def check_chart(chart: Path, listed: list[dict], settings: tuple[dict, list[dict]]) -> None:
+    """Every dependency of one chart is the signed package."""
+    if not listed:
+        print(f"chart_libraries: {clean(chart)}: no dependencies, nothing below charts/")
+    for one in listed:
+        name, version = one["name"], one["version"]
+        try:
+            source = source_of(one, *settings)
+            data = (chart / "charts" / f"{name}-{version}.tgz").read_bytes()
+            need(len(data) <= MOST_PACKED, "the package is too big")
+            digest = check_signed(one, source, data)
+            check_inside(data, name, version)  # only signed bytes are unpacked
+        except Exception as error:
+            raise Refused(f"{chart}: {name} {version}: {error}") from error
+        print(
+            f"chart_libraries: {clean(chart)}: {name} {version} is the package signed for "
+            f"{source} ({digest})"
+        )
+
+
+def seen(path: Path) -> dict[str, str]:
+    """What is at the path and below it, links not followed: its kind, and a file's sum."""
+    if not os.path.lexists(path):
+        return {}
+    mode = path.lstat().st_mode
+    if stat.S_ISREG(mode):
+        return {str(path): hashlib.sha256(path.read_bytes()).hexdigest()}
+    if stat.S_ISLNK(mode):
+        return {str(path): f"link to {os.readlink(path)}"}
+    found = {str(path): f"kind {stat.S_IFMT(mode)}"}
+    if stat.S_ISDIR(mode):
+        for name in sorted(os.listdir(path)):
+            found |= seen(path / name)
+    return found
+
+
+def sums(chart: Path) -> dict[str, str]:
+    return seen(chart / "Chart.yaml") | seen(chart / "Chart.lock") | seen(chart / "charts")
+
+
+def state_file() -> Path:
+    value = os.environ.get("CHART_STATE")
+    need(value, "CHART_STATE is not set")
+    path = Path(value).resolve()
+    need(not path.is_relative_to(Path.cwd().resolve()), "CHART_STATE must lie outside the project")
+    return path
+
+
 def check() -> None:
+    state = state_file() if os.environ.get("CHART_STATE") else None
+    if state:
+        state.unlink(missing_ok=True)
     charts = chart_folders()
     named = os.environ.get("CHART_DIRECTORY")
     need(
@@ -297,29 +361,46 @@ def check() -> None:
     if not charts:
         print("chart_libraries: the project has no chart")
     settings = signers() if any(listed for _, listed in found) else ({}, [])
+    before = {str(chart): sums(chart) for chart in charts}
     for chart, listed in found:
-        if not listed:
-            print(f"chart_libraries: {clean(chart)}: no dependencies, nothing below charts/")
-        for one in listed:
-            name, version = one["name"], one["version"]
-            try:
-                source = source_of(one, *settings)
-                data = (chart / "charts" / f"{name}-{version}.tgz").read_bytes()
-                need(len(data) <= MOST_PACKED, "the package is too big")
-                digest = check_signed(one, source, data)
-                check_inside(data, name, version)  # only signed bytes are unpacked
-            except Exception as error:
-                raise Refused(f"{chart}: {name} {version}: {error}") from error
-            print(
-                f"chart_libraries: {clean(chart)}: {name} {version} is the package signed for "
-                f"{source} ({digest})"
-            )
+        check_chart(chart, listed, settings)
+    if state:
+        state.write_text(json.dumps(before), encoding="utf-8")
 
 
-def main() -> int:
+def guard() -> None:
+    for chart, before in json.loads(state_file().read_text(encoding="utf-8")).items():
+        now = sums(Path(chart))
+        changed = sorted(n for n in before.keys() | now.keys() if before.get(n) != now.get(n))
+        need(not changed, f"{chart}: changed since the check: {', '.join(changed)}")
+    print("chart_libraries: the charts' dependencies are as they were checked")
+
+
+def base() -> None:
+    settings = None
+    for chart in chart_folders():
+        try:
+            listed = dependencies(chart)
+            if listed and settings is None:
+                settings = signers()
+            check_chart(chart, listed, settings or ({}, []))
+        except Exception as error:
+            print(f"::warning title=Base chart not rendered::{clean(error)[:400]}")
+            (chart / "Chart.yaml").unlink()  # never written through a link
+            (chart / "Chart.yaml").write_text("refused: by chart_libraries.py\n", encoding="utf-8")
+
+
+COMMANDS = {(): check, ("guard",): guard, ("base",): base}
+
+
+def main(argv: list[str]) -> int:
     os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+    command = COMMANDS.get(tuple(argv))
+    if command is None:
+        print("usage: chart_libraries.py [guard|base]", file=sys.stderr)
+        return 2
     try:
-        check()
+        command()
     except Exception as error:  # whatever cannot be told is refused
         print(f"::error::chart_libraries: {clean(error)[:400]}")
         return 1
@@ -327,4 +408,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

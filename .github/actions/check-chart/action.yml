@@ -2,7 +2,8 @@ name: Check the chart
 description: >-
   The chart gate: ct lint, every values file, kubeconform strict and offline and, as the `chart` block of project.yaml
   declares them (scripts/chart_settings.py), the CRD schemas against their pins, promtool and, last, the project's own
-  chart tests (make ci-chart-tests; a missing target fails). Nothing of this repository runs after the project's code.
+  chart tests (make ci-chart-tests; a missing target fails). Only the guard of the chart libraries runs
+  after the project's code.
   The tools, their pins and the scripts are those of this action's commit; the workspace is the project's checkout with
   its whole history.
 inputs:
@@ -63,7 +64,8 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
       run: '"$RUNNER_TEMP/pyyaml/bin/python" "$OWN/scripts/config_guard.py" ct'
-    # Before every render: it also fetches the dependencies of a chart into its folder.
+    # ct would build the dependencies anew, over the checked packages: switched off here, where no setting of the
+    # project can switch it on again.
     - name: ct lint
       shell: bash
       env:
@@ -76,7 +78,7 @@ runs:
         else
           set -- --config "$OWN/policy/ct/ct.yaml" --lint-conf "$OWN/policy/ct/lintconf.yaml" --chart-yaml-schema "$OWN/policy/ct/chart-schema.yaml"
         fi
-        PATH="$OWN/.tools/bin:$RUNNER_TEMP/yamllint/bin:$RUNNER_TEMP/yamale/bin:$PATH" ct lint "$@" --charts "$CHART" --validate-chart-schema=true --validate-yaml=true --exclude-deprecated=false
+        PATH="$OWN/.tools/bin:$RUNNER_TEMP/yamllint/bin:$RUNNER_TEMP/yamale/bin:$PATH" ct lint "$@" --charts "$CHART" --skip-helm-dependencies --validate-chart-schema=true --validate-yaml=true --exclude-deprecated=false
     - name: Lint and render every values file
       shell: bash
       env:
@@ -131,3 +133,6 @@ runs:
         SERVICE_NAME: ${{ steps.release.outputs.name }}
       # HELM_PLUGINS is an argument of make, not its environment: a project's Makefile may set the variable for its own tools.
       run: PATH="$OWN/.tools/bin:$PATH" make ci-chart-tests HELM_PLUGINS="$OWN/.tools/helm-plugins"
+    - uses: $/.github/actions/check-chart-libraries
+      with:
+        guard: "true"

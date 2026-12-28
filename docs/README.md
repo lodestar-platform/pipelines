@@ -120,8 +120,8 @@ and `externalDatabase.manageSecret` without `optional_objects`. A declared part 
 without a schema fails by its name, so rules need `crd_sources` with the schema of their kind.
 
 Each named flavour of `rules` is rendered and must hold a rule group; a rule object of another flavour in a render is
-red. A rule kind that only a subchart's templates hold (below `charts/`, packed too) is a warning; a subchart that
-`ct lint` downloads is seen only in the render. A templated kind (`kind: {{ ... }}`) cannot be read in a template, so
+red. A rule kind that only a subchart's templates hold (below `charts/`, packed too) is a warning. `ct lint` builds no
+dependency (`--skip-helm-dependencies`): every render takes the committed, checked package. A templated kind (`kind: {{ ... }}`) cannot be read in a template, so
 such a rule is seen only where a render holds it. `optional_objects` renders with the template chart's switches and needs `ci/gateway-values.yaml`. The template's
 monitoring switches are set only for a chart whose `values.yaml` has `monitoring.flavour`, and
 `monitoring.prometheusRule` and `monitoring.serviceMonitor` as booleans. A chart without `resource_floor`
@@ -165,6 +165,13 @@ repositories. The repository is an `oci://` address (not `file://` or `https://`
 `condition`, `tags`, `import-values` and `enabled` are refused, and so are `requirements.yaml` and unknown keys of
 `Chart.yaml`. The file is byte for byte the chart of the registry's manifest, signed by this repository's
 `reusable-chart-release.yml` at a final tag, for the `source` repository and the tag `NAME-vVERSION`.
+
+After the check, nothing of this repository builds dependencies anew, and the chart gate, the chart release, both
+scans and the cluster job end with a guard: `Chart.yaml`, `Chart.lock` and what lies below `charts/` are the same bytes
+as at the check, or the job is red. It catches a download by a project's target; code that means harm holds the machine
+and could change the guard too. The `iac-scan` of a pull request also renders the base: a chart there that the check
+refuses is not rendered, so its inline skips count as new. `Chart.lock` has `dependencies`, `digest` and `generated`
+and no other key.
 
 The registry is read anonymously: the library's package must be public. A private one would need `packages: read` for
 every job named above, a token in the check and read access for the project on the package; none of that is there.

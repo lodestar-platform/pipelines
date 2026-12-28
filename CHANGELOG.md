@@ -6,6 +6,17 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Changed
+
+- **A stricter chart check can turn a caller red** (chart gate, chart release, `iac-scan`, Kubescape, cluster tests),
+  also where nothing of the caller changed. What to do:
+  - a `https://`, `file://` or alias repository, such as an ordinary third-party chart: only signed libraries are taken.
+    Release the chart with `reusable-chart-release.yml` in a repository of yours, or leave it out of the chart;
+  - another file or folder below `charts/`, an unpacked subchart, `requirements.yaml`: move it out or remove it;
+  - a `Chart.yaml` anywhere in the repository that is not plain YAML (a scaffold): give the template another file name,
+    such as `Chart.yaml.jinja`;
+  - `ct lint` no longer builds dependencies: commit the packages that `helm dependency update` writes.
+
 ### Added
 
 - **The committed chart library is the signed one.** The chart gate, the chart release, `iac-scan`, the Kubescape scan
