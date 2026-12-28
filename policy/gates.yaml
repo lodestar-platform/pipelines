@@ -24,10 +24,10 @@ gates:
     workflow: reusable-build-sign-attest
   - id: lint
     description: "Lint, format and types."
-    not_applicable: [paths-unchanged]
+    not_applicable: [charts-only, paths-unchanged]
   - id: unit-tests
     description: "Unit tests."
-    not_applicable: [paths-unchanged]
+    not_applicable: [charts-only, paths-unchanged]
   - id: pins
     description: "Tool checksums, hashed locks and the nested-actions allow-list."
     not_applicable: []
@@ -57,13 +57,13 @@ gates:
     not_applicable: [no-chart, paths-unchanged]
   - id: kind
     description: "The chart in a kind cluster."
-    not_applicable: [no-chart, paths-unchanged]
+    not_applicable: [no-chart, no-suites, paths-unchanged]
   - id: live-suite
     description: "The live suite against the full stack."
     not_applicable: [no-images, paths-unchanged]
   - id: sast
     description: "Static analysis (CodeQL)."
-    not_applicable: []
+    not_applicable: [no-code]
   - id: iac-scan
     description: "Infrastructure-as-code scan (checkov): Terraform, CloudFormation and Kubernetes files."
     not_applicable: [no-iac, paths-unchanged]

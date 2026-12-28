@@ -38,8 +38,13 @@ runs:
         # however the skip is written. Its findings are not judged here.
         base="$RUNNER_TEMP/scan-config/base"
         if [[ -d "$base" ]]; then
-          PROJECT_ROOT="$base" CONFIG_FILE="$RUNNER_TEMP/scan-config/config.yaml" \
-            bash "$OWN/infra/security/run.sh" scan-iac.sh "$RUNNER_TEMP/scan-base" || true
+          # A chart of the base whose libraries are not the signed ones does not render there: its skips
+          # count as new. A base tree that cannot be checked is not scanned at all.
+          if (cd "$base" && EVENT_NAME=push PATH="$OWN/.tools/bin:$PATH" \
+            "$RUNNER_TEMP/libraries-venv/bin/python" "$OWN/scripts/chart_libraries.py" base); then
+            PROJECT_ROOT="$base" CONFIG_FILE="$RUNNER_TEMP/scan-config/config.yaml" \
+              bash "$OWN/infra/security/run.sh" scan-iac.sh "$RUNNER_TEMP/scan-base" || true
+          fi
           python3 "$OWN/scripts/scan_guard.py" skips "$RUNNER_TEMP/scan/iac" "$RUNNER_TEMP/scan-base/iac"
         fi
     - id: sarif

@@ -4,7 +4,8 @@
 Usage: image_release.py COMMAND; values come from the environment, answers go to GITHUB_OUTPUT.
   trigger      may this run release, and which identity signs? EVENT_NAME, REF, DEFAULT_BRANCH,
                WORKFLOW_REF (job.workflow_ref), VISIBILITY, ATTESTATIONS_ENABLED, REPOSITORY,
-               WORKFLOW_FILE (empty: the image workflow; or the chart release)
+               WORKFLOW_FILE (empty: the image workflow; or the chart release), CHARTS_FOLDER (the
+               chart release's; set: a tag NAME-vX.Y.Z of one chart, never vX.Y.Z)
   plan         the matrices, each entry with its slot, and the gates' modes. PLAN (gate_planner.py),
                IMAGES and PLATFORMS (container_matrix.py), PREFIX
   slot         one value of a matrix job's outputs, as AS. OUTPUTS (toJSON), NAME, SLOT (empty:
@@ -40,6 +41,11 @@ WORKFLOWS = "lodestar-platform/pipelines/.github/workflows/"
 RELEASES = ("reusable-build-sign-attest.yml", "reusable-chart-release.yml")
 NUMBER = r"(0|[1-9][0-9]*)"
 FINAL_TAG = rf"refs/tags/v{NUMBER}\.{NUMBER}\.{NUMBER}"
+# The tag of one of several charts, and NAME as it names its folder and its package.
+CHART_TAG = (
+    r"refs/tags/(?P<name>[a-z][a-z0-9]*(-[a-z0-9]+)*)"
+    rf"-v(?P<version>{NUMBER}\.{NUMBER}\.{NUMBER}(-rc\.{NUMBER})?)"
+)
 COMMIT = r"[0-9a-f]{40}"
 DIGEST = r"sha256:[0-9a-f]{64}"
 ID = r"[a-z0-9][a-z0-9-]*"
@@ -225,12 +231,19 @@ def trigger() -> None:
     event, ref = env("EVENT_NAME"), env("REF")
     need(event == "push", f"nothing to release on {event!r}: this workflow runs on a push")
     branch = f"refs/heads/{env('DEFAULT_BRANCH')}"
-    need(
-        ref == branch or ref.startswith("refs/tags/v"),
-        "nothing to release: push to the default branch or push a v* tag",
-    )
     file = os.environ.get("WORKFLOW_FILE") or RELEASES[0]
     need(file in RELEASES, "an unknown release workflow")
+    if file == RELEASES[1] and os.environ.get("CHARTS_FOLDER"):
+        need(
+            ref == branch or re.fullmatch(CHART_TAG, ref),
+            "nothing to release: with charts-folder, push a tag NAME-vX.Y.Z or NAME-vX.Y.Z-rc.N "
+            "(or push to the default branch, which publishes no chart)",
+        )
+    else:
+        need(
+            ref == branch or ref.startswith("refs/tags/v"),
+            "nothing to release: push to the default branch or push a v* tag",
+        )
     called = env("WORKFLOW_REF")
     path, _, version = called.partition("@")
     need(path == WORKFLOWS + file, f"this workflow must be {WORKFLOWS}{file}")

@@ -17,6 +17,9 @@ inputs:
   candidate:
     description: true when this workflow is called at a commit.
     required: true
+  source-tag:
+    description: The NAME-vX.Y.Z tag that the chart was released on; empty for the one chart on vX.Y.Z.
+    default: ""
 runs:
   using: composite
   steps:
@@ -43,10 +46,12 @@ runs:
         GH_TOKEN: ${{ github.token }}
         PROJECT: ${{ github.repository }}
         SHA: ${{ github.sha }}
+        SOURCE_TAG: ${{ inputs.source-tag }}
       run: |
         export PATH="$OWN/.tools/bin:$PATH"
         args=()
         if [[ "$CANDIDATE" == true ]]; then args+=(--candidate "$IDENTITY"); fi
+        if [[ -n "$SOURCE_TAG" ]]; then args+=(--source-tag "$SOURCE_TAG"); fi
         # The registry may not list a signature it just took: look again. A wrong identity still fails, some seconds later.
         bash "$OWN/scripts/ci/retry.sh" 5 10 300 bash "$OWN/scripts/verify-image.sh" "$CHART@$DIGEST" \
           --chart --repository "$PROJECT" --commit "$SHA" --profile "$PROFILE" "${args[@]}"

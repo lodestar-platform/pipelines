@@ -19,6 +19,7 @@ github/codeql-action/init@*
 github/codeql-action/upload-sarif@*
 lodestar-platform/pipelines/.github/actions/build-release-image@*
 lodestar-platform/pipelines/.github/actions/check-api-compatibility@*
+lodestar-platform/pipelines/.github/actions/check-chart-libraries@*
 lodestar-platform/pipelines/.github/actions/check-chart@*
 lodestar-platform/pipelines/.github/actions/check-codeql@*
 lodestar-platform/pipelines/.github/actions/check-dast@*

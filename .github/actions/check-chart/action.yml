@@ -2,19 +2,27 @@ name: Check the chart
 description: >-
   The chart gate: ct lint, every values file, kubeconform strict and offline and, as the `chart` block of project.yaml
   declares them (scripts/chart_settings.py), the CRD schemas against their pins, promtool and, last, the project's own
-  chart tests (make ci-chart-tests; a missing target fails). Nothing of this repository runs after the project's code.
+  chart tests (make ci-chart-tests; a missing target fails). Only the guard of the chart libraries runs
+  after the project's code.
   The tools, their pins and the scripts are those of this action's commit; the workspace is the project's checkout with
   its whole history.
 inputs:
   chart-directory:
     description: The chart's folder.
     required: true
+  charts-folder:
+    description: Set when the chart is one of several.
+    default: ""
   service-name:
     description: The release name; empty is the name in project.yaml.
     default: ""
 runs:
   using: composite
   steps:
+    # First: nothing renders or reads a chart's packages before they are known to be the signed ones.
+    - uses: $/.github/actions/check-chart-libraries
+      with:
+        chart-directory: ${{ inputs.chart-directory }}
     - name: Install the pinned chart tools and the schema sources
       shell: bash
       env:
@@ -39,6 +47,7 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
         CHART_DIRECTORY: ${{ inputs.chart-directory }}
+        CHARTS_FOLDER: ${{ inputs.charts-folder }}
         EVENT_NAME: ${{ github.event_name }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -59,7 +68,8 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
       run: '"$RUNNER_TEMP/pyyaml/bin/python" "$OWN/scripts/config_guard.py" ct'
-    # Before every render: it also fetches the dependencies of a chart into its folder.
+    # ct would build the dependencies anew, over the checked packages: switched off here, where no setting of the
+    # project can switch it on again.
     - name: ct lint
       shell: bash
       env:
@@ -72,13 +82,15 @@ runs:
         else
           set -- --config "$OWN/policy/ct/ct.yaml" --lint-conf "$OWN/policy/ct/lintconf.yaml" --chart-yaml-schema "$OWN/policy/ct/chart-schema.yaml"
         fi
-        PATH="$OWN/.tools/bin:$RUNNER_TEMP/yamllint/bin:$RUNNER_TEMP/yamale/bin:$PATH" ct lint "$@" --charts "$CHART" --validate-chart-schema=true --validate-yaml=true --exclude-deprecated=false
+        PATH="$OWN/.tools/bin:$RUNNER_TEMP/yamllint/bin:$RUNNER_TEMP/yamale/bin:$PATH" ct lint "$@" --charts "$CHART" --skip-helm-dependencies --validate-chart-schema=true --validate-yaml=true --exclude-deprecated=false
     - name: Lint and render every values file
+      if: steps.settings.outputs.library != 'true'
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
         CHART: ${{ inputs.chart-directory }}
         SERVICE_NAME: ${{ steps.release.outputs.name }}
+        CHART_EVERY_VALUES: ${{ steps.settings.outputs.every-values }}
       run: DEPLOY_RELEASE="$SERVICE_NAME" bash "$OWN/scripts/ci/chart-values.sh"
     - name: The vendored CRD schemas match their pinned sources
       if: steps.settings.outputs.crds == 'true'
@@ -99,6 +111,7 @@ runs:
         CHART_SWITCHES: ${{ steps.settings.outputs.switches }}
       run: bash "$OWN/scripts/ci/rules-test.sh"
     - name: kubeconform every render (strict, offline)
+      if: steps.settings.outputs.library != 'true'
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
@@ -111,6 +124,7 @@ runs:
         CHART_SWITCHES: ${{ steps.settings.outputs.switches }}
         CHART_TEMPLATE_RENDERS: ${{ steps.settings.outputs.optional }}
         CHART_CRDS: ${{ steps.settings.outputs.crds }}
+        CHART_EVERY_VALUES: ${{ steps.settings.outputs.every-values }}
         CHART_FLOOR_NOTICE: ${{ steps.settings.outputs.floor-notice }}
         SECRETSTORE_DIR: ${{ steps.settings.outputs.secretstores }}
         CLOUDFLARED_DIR: ${{ steps.settings.outputs.cloudflared }}
@@ -127,3 +141,6 @@ runs:
         SERVICE_NAME: ${{ steps.release.outputs.name }}
       # HELM_PLUGINS is an argument of make, not its environment: a project's Makefile may set the variable for its own tools.
       run: PATH="$OWN/.tools/bin:$PATH" make ci-chart-tests HELM_PLUGINS="$OWN/.tools/helm-plugins"
+    - uses: $/.github/actions/check-chart-libraries
+      with:
+        guard: "true"

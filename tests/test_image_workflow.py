@@ -58,7 +58,7 @@ def holds(expression: str, values: dict) -> bool:
     text = text.replace("format('refs/heads/{0}', github.event.repository.default_branch)", "MAIN")
     text = re.sub(r"startsWith\(github\.ref, ('[^']*')\)", r"REF.startswith(\1)", text)
     text = text.replace("github.ref", "REF").replace("&&", " and ").replace("||", " or ")
-    names = re.findall(r"(?:needs|github)(?:\.[\w-]+)+", text)
+    names = re.findall(r"(?:needs|github|inputs)(?:\.[\w-]+)+", text)
     for name in sorted(set(names), key=len, reverse=True):
         text = re.sub(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", repr(values[name]), text)
     return eval(text, {"MAIN": MAIN, "REF": values["ref"]})  # noqa: S307 (the file's own text)

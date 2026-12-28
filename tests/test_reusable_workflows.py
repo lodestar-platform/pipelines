@@ -35,6 +35,7 @@ PLACES = {
     "astro-lighthouse-port": 3419,
     "openapi-file": "frontend-nextjs/lib/api/openapi.json",
     "chart-directory": "charts/app",
+    "charts-folder": "",
     "healthcheck-exempt-ids": "frontend-astro waf",
     "unsigned-base-images": "",
     "policy-directory": "deploy/policies",
@@ -62,7 +63,7 @@ PASSED = {
     "docs-site": {"directory": "docs-directory", "python-version": "python-version"},
 }
 NEW_PASSED = {
-    "chart": {"chart-directory": "chart-directory"},
+    "chart": {"chart-directory": "chart-directory", "charts-folder": "charts-folder"},
     "container-hardening": {
         "healthcheck-exempt-ids": "healthcheck-exempt-ids",
         "unsigned-base-images": "unsigned-base-images",
@@ -88,7 +89,7 @@ NEW_PASSED = {
 }
 # The settings the planning job takes.
 PLANNED = [name for name in PLACES if name.endswith("-directory")]
-PLANNED += ["openapi-file", "bats-directories"]
+PLANNED += ["openapi-file", "bats-directories", "charts-folder"]
 GATES = [g["id"] for g in yaml.safe_load((ROOT / "policy/gates.yaml").read_text())["gates"]]
 
 
@@ -320,10 +321,22 @@ def grants(workflow: str) -> dict[str, str]:
 def example() -> dict:
     text = (ROOT / "docs/README.md").read_text()
     blocks = re.findall(r"```yaml\n(.*?)```", text, re.S)
-    (block,) = [b for b in blocks if "reusable-ci.yml@" in b]
+    callers = [b for b in blocks if "reusable-ci.yml@" in b]
+    # The second is that of a repository of charts: the same caller, plus the folder of its charts.
+    (block,) = [b for b in callers if "charts-folder" not in b]
     data = yaml.safe_load(block)
     data["on"] = data.pop(True)
     return data
+
+
+def test_the_caller_of_a_repository_of_charts_is_the_example_plus_its_folder():
+    text = (ROOT / "docs/README.md").read_text()
+    blocks = re.findall(r"```yaml\n(.*?)```", text, re.S)
+    (block,) = [b for b in blocks if "reusable-ci.yml@" in b and "charts-folder" in b]
+    charts = yaml.safe_load(block)
+    charts["on"] = charts.pop(True)
+    assert charts["jobs"]["ci"].pop("with") == {"charts-folder": "."}
+    assert charts == example()
 
 
 def test_the_example_caller_grants_exactly_what_the_called_jobs_ask_for():
@@ -683,6 +696,7 @@ def test_a_call_of_group_3_gets_its_places_from_the_callers_settings(call):
     inputs = load(CALLED[call])["on"]["workflow_call"]["inputs"]
     passed = {n: v for n, v in job["with"].items() if not n.startswith(("required", "run-"))}
     passed.pop("policies", None)
+    passed.pop("charts-only", None)  # the plan's answer too: test_chart_repository.py
     assert passed == {n: "${{ inputs." + v + " }}" for n, v in NEW_PASSED[call].items()}
     for name, ours in NEW_PASSED[call].items():
         assert inputs[name]["default"] == {**SETTINGS, **PLACES}[ours]
@@ -720,7 +734,8 @@ def test_the_chart_gate_runs_today_s_checks_in_today_s_order():
     assert job["timeout-minutes"] == 10 and "if" not in job
     (check,) = [s for s in steps(job) if s.get("uses") == "$/.github/actions/check-chart"]
     assert check["with"] == {
-        "chart-directory": "${{ needs.settings.outputs.chart-directory }}",
+        "chart-directory": "${{ matrix.chart.directory }}",
+        "charts-folder": "${{ inputs.charts-folder }}",
         "service-name": "${{ vars.SERVICE_NAME }}",
     }
 
@@ -852,6 +867,7 @@ LATE_IN_A_JOB = {
     ("reusable-frontend.yml", "openapi-drift"): {"setup-node"},
     ("reusable-kind.yml", "kind"): {
         *BROWSER,
+        "check-chart-libraries",  # the guard: what the project's targets left below charts/
         "setup-node",
         "run-suites",
         "scan-dast",
@@ -1657,8 +1673,12 @@ data = [{{"check_type": "kubernetes", "results": {{"skipped_checks": entries}}}}
     ("head", "base", "code"),
     [("A", "A", 0), ("A B", "A", 1), ("A", "", 1), ("", "A", 0), ("A", None, 0)],
 )
-def test_checkov_s_own_skips_are_compared_with_the_base_s(tmp_path, head, base, code):
-    """base=None: no base tree, as on the default branch."""
+@pytest.mark.parametrize("libraries", [0, 1], ids=["checked", "refused"])
+def test_checkov_s_own_skips_are_compared_with_the_base_s(tmp_path, head, base, code, libraries):
+    """base=None: no base tree, as on the default branch. libraries: the exit of the check of the
+    base tree's chart libraries; when it cannot be told the base is not scanned, never greener."""
+    if libraries and base is not None:
+        code = 1 if head else 0
     own = tmp_path / "own"
     (own / "infra/security").mkdir(parents=True)
     (own / "scripts").mkdir()
@@ -1674,11 +1694,23 @@ def test_checkov_s_own_skips_are_compared_with_the_base_s(tmp_path, head, base, 
         folder = tmp_path / "temp/scan-config/base"
         folder.mkdir(parents=True)
         (folder / "skipped").write_text(base)
+    python = tmp_path / "temp/libraries-venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        f'#!/bin/sh\necho "$PWD $EVENT_NAME $*" >"{tmp_path}/seen"\nexit {libraries}\n'
+    )
+    python.chmod(0o755)
     env = {"OWN": str(own), "RUNNER_TEMP": str(tmp_path / "temp"), "PATH": "/usr/bin:/bin"}
     env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "s")
+    env["EVENT_NAME"] = "pull_request"
     argv = ["bash", "-eo", "pipefail", "-c", step_of("scan-iac", "Checkov")]
     done = subprocess.run(argv, env=env, cwd=project, capture_output=True, text=True)
     assert done.returncode == code, done.stdout + done.stderr
+    if base is not None:
+        assert (tmp_path / "seen").read_text() == (
+            f"{tmp_path}/temp/scan-config/base push {own}/scripts/chart_libraries.py base\n"
+        )
+        assert (tmp_path / "temp/scan-base").exists() is not bool(libraries)
 
 
 def test_the_iac_scan_is_off_only_when_the_plan_says_so():

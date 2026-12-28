@@ -1,0 +1,44 @@
+name: Check the committed chart libraries
+description: >-
+  Every dependency of every chart is the committed package that its library's release signed
+  (scripts/chart_libraries.py). Run it before any step that renders, scans, tests or packages a chart. The workspace
+  is the project's checkout; on a pull request with its whole history. The registry is read anonymously.
+  With `guard`, after the steps that use the chart: it is still as the check left it.
+inputs:
+  chart-directory:
+    description: A chart that must be among those checked; empty names none.
+    default: ""
+  guard:
+    description: true compares with what the check of this job passed, and does nothing else.
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned cosign, and PyYAML
+      if: inputs.guard != 'true'
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: |
+        bash "$OWN/scripts/tools.sh" only cosign
+        bash "$OWN/scripts/yaml-venv.sh" "$RUNNER_TEMP/libraries-venv"
+    - name: The committed chart libraries are the signed ones
+      if: inputs.guard != 'true'
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART_DIRECTORY: ${{ inputs.chart-directory }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        CHART_STATE: ${{ runner.temp }}/chart-libraries.json
+      run: PATH="$OWN/.tools/bin:$PATH" "$RUNNER_TEMP/libraries-venv/bin/python" "$OWN/scripts/chart_libraries.py"
+    - name: The chart is as it was checked
+      if: inputs.guard == 'true'
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        CHART_STATE: ${{ runner.temp }}/chart-libraries.json
+      run: |
+        "$RUNNER_TEMP/libraries-venv/bin/python" "$OWN/scripts/chart_libraries.py" guard

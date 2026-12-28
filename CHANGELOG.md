@@ -6,6 +6,38 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- **A repository of charts.** `reusable-ci.yml` and `reusable-chart.yml` take `charts-folder`: each chart directly below
+  it gets the whole chart gate in a job that names it, and a folder without a chart is red. A library chart needs
+  `ci_tests`. In a repository without an app, `lint`, `unit-tests`, `sast`, `kind` and the gates of the image release
+  are off with a reason (`charts-only`, `no-code`, `no-suites`, `no-images`). There the shell lint says so, and is not red,
+  when no shell script is tracked. A project with one chart is unchanged
+  ([docs/README.md](docs/README.md), "A repository of charts").
+- **The committed chart library is the signed one.** The chart gate, the chart release, `iac-scan`, the Kubescape scan
+  and the cluster tests first check every chart: each dependency is exactly the package in `charts/` that
+  `reusable-chart-release.yml` signed for the repository that `chart.libraries` of `project.yaml` names (on a pull
+  request the base's too). A chart with an unpacked or undeclared dependency below `charts/` is now refused, as is a
+  `file://` or `https://` repository, a version range and an unknown key of `Chart.yaml`. The Renovate preset updates
+  the committed package with its lock ([docs/README.md](docs/README.md), "Use a chart library").
+  A project with an Actions allow-list adds the line of `check-chart-libraries` (`policy/caller-actions.txt`).
+- **Several charts in one repository.** `reusable-chart-release.yml` takes `charts-folder`: a tag `NAME-vX.Y.Z` releases
+  the chart `NAME` of it to `ghcr.io/OWNER/REPO/NAME`, `appVersion` untouched. `verify-image.sh --chart` takes
+  `--source-tag`, required for such a chart; without it, the certificate of a chart must name a version tag. A chart
+  with the package of an image is refused. A tag push whose chart was not verified now ends red, with and without
+  `charts-folder` ([docs/README.md](docs/README.md), "Release the chart").
+
+### Changed
+
+- **A stricter chart check can turn a caller red** (chart gate, chart release, `iac-scan`, Kubescape, cluster tests),
+  also where nothing of the caller changed. What to do:
+  - a `https://`, `file://` or alias repository, such as an ordinary third-party chart: only signed libraries are taken.
+    Release the chart with `reusable-chart-release.yml` in a repository of yours, or leave it out of the chart;
+  - another file or folder below `charts/`, an unpacked subchart, `requirements.yaml`: move it out or remove it;
+  - a `Chart.yaml` anywhere in the repository that is not plain YAML (a scaffold): give the template another file name,
+    such as `Chart.yaml.jinja`;
+  - `ct lint` no longer builds dependencies: commit the packages that `helm dependency update` writes.
+
 ### Fixed
 
 - A test fails when a new line of `policy/caller-actions.txt` is not named here. The 1.3.0 section now names its new

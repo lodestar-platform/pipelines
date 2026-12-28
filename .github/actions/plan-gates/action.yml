@@ -18,6 +18,9 @@ inputs:
   chart-directory:
     description: The chart's folder.
     default: charts/app
+  charts-folder:
+    description: The folder of several charts, instead of chart-directory.
+    default: ""
   policy-directory:
     description: The folder of the Kyverno policies.
     default: deploy/policies
@@ -59,6 +62,7 @@ runs:
         ASTRO_DIRECTORY: ${{ inputs.astro-directory }}
         DOCS_DIRECTORY: ${{ inputs.docs-directory }}
         CHART_DIRECTORY: ${{ inputs.chart-directory }}
+        CHARTS_FOLDER: ${{ inputs.charts-folder }}
         POLICY_DIRECTORY: ${{ inputs.policy-directory }}
         BATS_DIRECTORIES: ${{ inputs.bats-directories }}
         OPENAPI_FILE: ${{ inputs.openapi-file }}

@@ -188,6 +188,9 @@ reasons for each gate (`not_applicable`); any other pair is refused. `paths-unch
 | `no-database` | `migration-lint` |
 | `no-frontend` | `accessibility`, `lighthouse` |
 | `no-chart` | `chart`, `kind`, `dast` |
+| `charts-only` | `lint`, `unit-tests` |
+| `no-code` | `sast` |
+| `no-suites` | `kind` |
 | `no-images` | `signed-images`, `container-hardening`, `live-suite`, `sbom`, `vulnerability`, `licences`, `dast` |
 | `no-docs` | `docs` |
 | `no-iac` | `iac-scan` |
@@ -212,11 +215,11 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 | `frontend` | its folder is there | `lint`, `unit-tests`, `api-compatibility`, `accessibility`, `lighthouse` |
 | `frontend-astro` | its folder is there | `lint`, `unit-tests`, `accessibility`, `lighthouse` |
 | `docs` | the docs site's folder, a `docs` folder or a tracked `.md`, `.markdown`, `.mdx`, `.rst` or `.adoc` file is there; the usual files at the top alone do not count | `docs` |
-| `chart` | the chart's folder is there, or `project.yaml` has a `chart` block | `chart` |
+| `chart` | the chart's folder is there, or `project.yaml` has a `chart` block; with `charts-folder` always | `chart` |
 | `images` | a tracked Dockerfile or `.github/container-images.yml` is there | `container-hardening` |
 | `shell` | a tracked `.sh` or `.bats` file is there; never `unchanged` | `shell-policy-tests` |
 | `policies` | the policy folder is there; never `unchanged` | `shell-policy-tests` (its Kyverno tests) |
-| `kind` | the chart's folder is there | `kind`, `dast` |
+| `kind` | the chart's folder is there; with `charts-folder`, an app or `kind_suites` on either side | `kind`, `dast` |
 | `live` | a tracked Dockerfile or `.github/container-images.yml` is there | `live-suite` |
 
 - `absent`: neither the pull request nor its base has it.
@@ -246,7 +249,8 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
   checks Dockerfiles). Only the checkout decides; when the base had such a file, the summary says so in bold and the
   pull request shows a warning. A `.yaml`, `.yml` or `.json` file with a NUL byte counts, and in doubt the scan runs. Without a backend,
   `api-compatibility` and `dast` are `no-backend` and `migration-lint` is `no-database`. `lint` and `unit-tests` have no such reason:
-  in a project without any part they stay required and fail.
+  in a project without any part they stay required and fail. The one exception is a repository of charts
+  ([below](#a-repository-of-charts)).
 - A call of `reusable-ci.yml` runs when a part of one of its gates is `run` (the shell call: always). The frontend's call also runs for a change
   of the backend alone (the OpenAPI drift check) or of the static frontend alone (the guards); its other jobs are then
   skipped.
@@ -254,6 +258,42 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
   `CODE_OF_CONDUCT.md`, `AGENTS.md`, `CLAUDE.md` and `NAMING.md` (and the same names with the other suffixes).
 - The `docs` gate checks the Markdown's links and the guides' shell blocks. With a docs site it also builds and checks
   the site.
+
+## A repository of charts
+
+With `charts-folder` (an input of `reusable-ci.yml`, instead of `chart-directory`) each folder directly below that
+folder with a `Chart.yaml` is a chart. A `Chart.yaml` outside those charts stops the plan, and the `chart` part is
+never `unchanged` or `removed`: a folder without a chart is red.
+
+| Setting | Where | With `charts-folder` |
+|---|---|---|
+| `chart-directory`, `charts-folder` | the caller's `ci` | one of the two; `.` is the root |
+| `resource_floor` | `chart` in `project.yaml` | holds for each application chart |
+| `crd_sources` | the same | holds for each chart that has `ci/crds`; at least one must |
+| `ci_tests` | the same | `make ci-chart-tests` runs once for each chart, `CHART` naming it; a library chart needs it |
+| `secretstore_dir`, `cloudflared_dir` | the same | checked when named; without the line nothing asks for it |
+| `libraries` | the same | as for one chart |
+| `bootstrap_script`, `rules`, `render_modes`, `optional_objects`, `gmp_environment` | the same | refused: the one-chart template's checks |
+
+Where the repository builds nothing on any side (head, base and, towards another branch, the default branch), these
+gates are off. It builds something with `src`, `uv.lock` or `alembic.ini`, a frontend's folder, a Dockerfile or an
+image manifest, or anywhere a `pyproject.toml`, `package.json`, `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`,
+`build.gradle.kts`, `*.csproj`, `Gemfile`, `composer.json` or a source file of a language that CodeQL knows (a chart's
+own folder included), or a workflow that calls `reusable-build-sign-attest.yml`.
+
+| Gate | Reason |
+|---|---|
+| `lint`, `unit-tests` | `charts-only`: the `chart` gate lints and tests the charts |
+| `sast` | `no-code`: there is no source file |
+| `kind` | `no-suites`, when neither side lists `kind_suites`; a listed suite keeps the gate on, and the cluster tests do not know `charts-folder` |
+| `signed-images`, `sbom`, `vulnerability`, `licences` | `no-images`: there is no release of images |
+
+A pull request that removes an app keeps these gates on, and they are red, as for any project. Only in such a
+repository may the shell lint find no shell script; it says so.
+
+A library chart is linted and not rendered only with `charts-folder`, and a pull request cannot turn a chart that
+the base has as another type into a library. A `ci/*.yml` file is refused: a values file is `ci/<name>.yaml`.
+`secretstore_dir` and `cloudflared_dir` are refused when every chart is a library.
 
 ## The final check
 
@@ -320,7 +360,14 @@ first entry) runs it after its own targets; no setting of the project chooses th
 
 A job's steps share the machine: the project's code (its make targets, scripts, tests, package installs) could replace
 this repository's scripts and tools, or set `BASH_ENV` for the steps after it. So the shared checks run first. The
-chart job starts with `ct lint`, which also fetches the chart's dependencies for the renders, and ends with
+chart job starts with the check of the committed chart libraries
+([README.md](README.md#use-a-chart-library)): every dependency is the signed package in `charts/`, before anything
+reads a chart. `iac-scan`, the Kubescape scan and the cluster job run the same check after their checkout, since a gate
+runs beside the chart gate, which can be advisory; Checkov and Helm would otherwise render a changed package, or
+Checkov download a missing one. The shell and unit-test jobs do not: they run the project's own targets with a
+read-only token and publish nothing. Each of the four ends with a guard: the checked files are unchanged. In the chart
+gate and the cluster job it runs after the project's code, so it catches a mistake, not code that means harm. Then
+`ct lint` runs, building no dependency, and the job ends with
 `kubeconform` and, when declared, `make ci-chart-tests` ([what a chart declares](README.md#the-chart-gate)); the shell job runs the Kyverno tests before it
 installs the project's tools and runs its bats files.
 

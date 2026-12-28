@@ -32,11 +32,12 @@ def needs_of(job: str) -> list[str]:
     return JOBS[job].get("needs", [])
 
 
-def simulate(event="push", ref=TAG, fail=(), cancel=(), release="true"):
+def simulate(event="push", ref=TAG, fail=(), cancel=(), release="true", folder="", accepted=""):
     results: dict[str, str] = {}
     for job in JOBS:  # the file lists each job after what it needs
         assert set(needs_of(job)) <= set(results)
         values = {"ref": ref, "github.event_name": event, "needs.plan.outputs.release": release}
+        values |= {"inputs.charts-folder": folder, "needs.plan.outputs.release-ref": accepted}
         values |= {f"needs.{n}.result": results[n] for n in needs_of(job)}
         expression = str(JOBS[job].get("if", "True"))
         runs = holds(expression, values)
@@ -110,7 +111,7 @@ def test_push_and_sign_wait_for_the_tests_and_the_package():
 
 @pytest.mark.parametrize("result", ["success", "failure", "skipped", "cancelled"])
 def test_the_chart_is_named_only_when_it_verified(result):
-    (step,) = JOBS["report"]["steps"]
+    step = JOBS["report"]["steps"][0]
     values = {"ref": MAIN, "needs.verify.result": result}
     assert holds(step["if"], values) is (result == "success")
     for name, output in ON["workflow_call"]["outputs"].items():
@@ -190,9 +191,13 @@ def test_the_order_of_the_push_and_of_the_signature():
 
 def test_the_example_caller_calls_the_chart_after_the_images():
     blocks = re.findall(r"```yaml\n(.*?)```", (ROOT / "docs/README.md").read_text(), re.S)
-    (block,) = [b for b in blocks if NAME + "@v" in b]
-    job = yaml.safe_load(block)["jobs"]["chart"]
-    assert job["needs"] == "images"
+    found = [yaml.safe_load(b) for b in blocks if NAME + "@v" in b]
+    one, several = (c["jobs"]["chart"] for c in found)
+    assert one["needs"] == "images"
+    assert several["with"] == {"charts-folder": "charts"}
+    assert found[1][True]["push"] == {"tags": ["*-v[0-9]*"]}
+    assert several["permissions"] == one["permissions"]
+    job = one
     order = ["read", "write"]
     wanted: dict[str, str] = {}
     for body in JOBS.values():
@@ -460,8 +465,334 @@ def test_the_real_package_has_the_version_of_the_release_and_passes_the_check(tm
 
 
 @needs_helm
-def test_a_dependency_that_is_not_vendored_is_refused_and_nothing_is_fetched(tmp_path):
+def test_a_missing_dependency_fails_the_package_and_nothing_is_fetched(tmp_path):
     folder = project(tmp_path, CHART_YAML + DEPENDENCY)
     done = shell(folder, "package", "charts/app", "app", "1.0.0", str(tmp_path / "out"))
-    assert done.returncode == 1 and "the dependency lib is not vendored" in done.stderr
-    assert not (tmp_path / "out").exists()
+    assert done.returncode == 1 and "helm package failed" in done.stderr
+    assert not list((tmp_path / "out").iterdir())
+
+
+# ---------------------------------------------------------------- one of several charts
+
+TENANT = "refs/tags/tenant-v1.2.3"
+TENANT_YAML = "apiVersion: v2\nname: tenant\nversion: 1.2.3\n"
+
+
+def several(tmp_path: Path, chart: str = TENANT_YAML, at: str = "charts/tenant") -> Path:
+    folder = tmp_path / "several"
+    (folder / at).mkdir(parents=True, exist_ok=True)
+    (folder / at / "Chart.yaml").write_text(chart)
+    return folder
+
+
+def plan_one(tmp_path, ref=TENANT, candidate="false", folder=None, **change):
+    change = {"CHARTS_FOLDER": "charts"} | change
+    return plan(tmp_path, ref, candidate, folder or several(tmp_path), **change)
+
+
+@pytest.mark.parametrize(
+    ("ref", "charts", "at", "name", "version"),
+    [
+        (TENANT, "charts", "charts/tenant", "tenant", "1.2.3"),
+        (TENANT, ".", "tenant", "tenant", "1.2.3"),
+        (
+            "refs/tags/secret-store-v1.0.0-rc.2",
+            "a/b",
+            "a/b/secret-store",
+            "secret-store",
+            "1.0.0-rc.2",
+        ),
+        ("refs/tags/vault-v2.0.0", "charts", "charts/vault", "vault", "2.0.0"),
+        ("refs/tags/a-v2-v1.0.0", "charts", "charts/a-v2", "a-v2", "1.0.0"),
+    ],
+)
+def test_the_tag_names_the_chart(tmp_path, ref, charts, at, name, version):
+    folder = several(tmp_path, f"name: {name}\nversion: {version}\n", at)
+    done, out = plan_one(tmp_path, ref, folder=folder, CHARTS_FOLDER=charts)
+    assert done.returncode == 0, done.stdout
+    assert out == {
+        "release": "true",
+        "release-ref": ref,
+        "chart-directory": at,
+        "version": version,
+        "name": name,
+        "registry": "ghcr.io/acme/shop",
+        "chart": f"ghcr.io/acme/shop/{name}",
+        "profile": "standard",
+    }
+
+
+def test_a_candidate_of_one_chart(tmp_path):
+    done, out = plan_one(tmp_path, candidate="true")
+    assert done.returncode == 0, done.stdout
+    assert out["version"] == "1.2.3-candidate.77.2"
+
+
+def test_without_charts_folder_the_plan_names_the_chart_directory(tmp_path):
+    done, out = plan(tmp_path)
+    assert done.returncode == 0, done.stdout
+    assert out["chart-directory"] == "charts/app" and "release-ref" not in out
+
+
+@pytest.mark.parametrize("candidate", ["false", "true"])
+def test_the_default_branch_publishes_no_chart_of_several(tmp_path, candidate):
+    done, out = plan_one(tmp_path, MAIN, candidate)
+    assert done.returncode == 0 and out == {"release": "false"}
+    assert "No chart is published" in done.stdout
+
+
+def refused(done, out, words):
+    assert done.returncode == 1 and not out, done.stdout
+    assert done.stdout.startswith("::error::") and words in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "v1.2.3",
+        "v1.2.3-rc.1",
+        "tenant-v1.2",
+        "tenant-v01.2.3",
+        "tenant-v1.2.3-beta.1",
+        "tenant-v1.2.3-rc.01",
+        "tenant-v1.2.3+build",
+        "Tenant-v1.2.3",
+        "tenant--x-v1.2.3",
+        "-tenant-v1.2.3",
+        "tenant--v1.2.3",
+        "1tenant-v1.2.3",
+        "ten_ant-v1.2.3",
+        "a/tenant-v1.2.3",
+        "../tenant-v1.2.3",
+        "tenant-v1.2.3\n",
+    ],
+)
+def test_a_tag_that_names_no_chart_is_refused(tmp_path, tag):
+    refused(*plan_one(tmp_path, f"refs/tags/{tag}"), "NAME-vX.Y.Z")
+
+
+@pytest.mark.parametrize("ref", ["refs/pull/1/merge", "tenant-v1.2.3"])
+def test_another_ref_is_refused(tmp_path, ref):
+    refused(*plan_one(tmp_path, ref), "NAME-vX.Y.Z")
+
+
+def test_a_tag_without_a_chart_of_its_name_is_refused(tmp_path):
+    refused(*plan_one(tmp_path, "refs/tags/other-v1.2.3"), "charts/other/Chart.yaml")
+
+
+def test_a_chart_of_another_name_is_refused(tmp_path):
+    folder = several(tmp_path, "name: app-lib\nversion: 1.2.3\n")
+    refused(*plan_one(tmp_path, folder=folder), "name in Chart.yaml")
+
+
+@pytest.mark.parametrize("version", ["1.2.4", "1.2.3-rc.1", "v1.2.3", "1.2", None])
+def test_a_chart_of_another_version_is_refused(tmp_path, version):
+    line = "" if version is None else f"version: {version}\n"
+    folder = several(tmp_path, f"name: tenant\n{line}")
+    refused(*plan_one(tmp_path, folder=folder), "version in Chart.yaml")
+
+
+@pytest.mark.parametrize("ref", [TENANT, MAIN])
+def test_both_inputs_are_refused(tmp_path, ref):
+    refused(*plan_one(tmp_path, ref, CHART_DIRECTORY="charts/tenant"), "not both")
+
+
+@pytest.mark.parametrize(
+    "charts", ["..", "../several/charts", "/etc", "charts/../charts", "charts/", "./charts"]
+)
+def test_a_charts_folder_that_is_a_path_trick_is_refused(tmp_path, charts):
+    refused(*plan_one(tmp_path, CHARTS_FOLDER=charts), "charts-folder")
+
+
+@pytest.mark.parametrize("what", ["folder", "chart", "file"])
+def test_a_linked_chart_is_refused(tmp_path, what):
+    folder = several(tmp_path, at="real/tenant")
+    if what == "folder":
+        (folder / "charts").symlink_to(folder / "real")
+    elif what == "chart":
+        (folder / "charts").mkdir()
+        (folder / "charts/tenant").symlink_to(folder / "real/tenant")
+    else:
+        (folder / "charts/tenant").mkdir(parents=True)
+        (folder / "charts/tenant/Chart.yaml").symlink_to(folder / "real/tenant/Chart.yaml")
+    refused(*plan_one(tmp_path, folder=folder), "link")
+
+
+def test_the_trigger_takes_the_tag_of_one_chart_only_with_charts_folder(tmp_path):
+    done, _ = trigger(tmp_path, REF=TENANT, CHARTS_FOLDER="charts")
+    assert done.returncode == 0, done.stdout
+    assert trigger(tmp_path, REF=MAIN, CHARTS_FOLDER="charts")[0].returncode == 0
+    for ref in (TAG, "refs/heads/feature", "refs/tags/nightly", "refs/tags/tenant-v1"):
+        refused(*trigger(tmp_path, REF=ref, CHARTS_FOLDER="charts"), "NAME-vX.Y.Z")
+    for event in ("workflow_dispatch", "pull_request"):
+        change = {"EVENT_NAME": event, "REF": TENANT, "CHARTS_FOLDER": "charts"}
+        assert trigger(tmp_path, **change)[0].returncode == 1
+    assert trigger(tmp_path, REF=TENANT)[0].returncode == 1
+    image = CALL.replace("chart-release", "build-sign-attest")
+    change = {"REF": TENANT, "WORKFLOW_REF": f"{image}@refs/tags/v1.0.0", "CHARTS_FOLDER": "charts"}
+    assert trigger(tmp_path, file="", **change)[0].returncode == 1
+
+
+def release(tmp_path, ref: str, charts: str) -> tuple[str, dict]:
+    """The plan job's two checks, then the workflow's own conditions on their answers."""
+    done, out = trigger(tmp_path, REF=ref, CHARTS_FOLDER=charts)
+    if done.returncode == 0:
+        folder = several(tmp_path)
+        (folder / "charts/app").mkdir(exist_ok=True)
+        (folder / "charts/app/Chart.yaml").write_text("name: app\n")
+        done, out = plan_one(tmp_path, ref, folder=folder, CHARTS_FOLDER=charts)
+    failed = ("plan",) if done.returncode else ()
+    results = simulate(
+        ref=ref,
+        fail=failed,
+        release=out.get("release", ""),
+        folder=charts,
+        accepted=out.get("release-ref", ""),
+    )
+    return results["plan"], results
+
+
+@pytest.mark.parametrize(
+    ("ref", "charts", "planned", "releases"),
+    [
+        (TAG, "", "success", True),
+        (TENANT, "charts", "success", True),
+        (TENANT, "", "failure", False),
+        ("refs/tags/vault-v1.0.0", "", "failure", False),
+        (TAG, "charts", "failure", False),
+        (MAIN, "", "success", False),
+        (MAIN, "charts", "success", False),
+    ],
+    ids=["v-tag", "name-tag", "name-tag-old", "v-name-old", "v-tag-new", "branch", "branch-new"],
+)
+def test_what_runs_on_a_push(tmp_path, ref, charts, planned, releases):
+    outcome, results = release(tmp_path, ref, charts)
+    assert outcome == planned
+    expected = "success" if releases else "skipped"
+    assert {results[job] for job in AFTER} == {expected}
+
+
+@pytest.mark.parametrize("ref", ["refs/tags/other-v1.2.3", "refs/heads/feature", TAG])
+def test_a_name_tag_opens_push_and_sign_for_the_accepted_ref_alone(ref):
+    results = simulate(ref=ref, folder="charts", accepted=TENANT)
+    assert results["push"] == results["sign"] == "skipped"
+
+
+@pytest.mark.parametrize("folder", ["", "charts"])
+@pytest.mark.parametrize("result", ["success", "failure", "skipped", "cancelled"])
+@pytest.mark.parametrize(
+    ("event", "ref"),
+    [("push", TAG), ("push", TENANT), ("push", MAIN), ("workflow_dispatch", TAG)],
+)
+def test_a_tag_push_without_a_verified_chart_is_red(folder, result, event, ref):
+    step = JOBS["report"]["steps"][1]
+    values = {"ref": ref, "github.event_name": event, "needs.verify.result": result}
+    red = event == "push" and ref.startswith("refs/tags/") and result != "success"
+    assert holds(step["if"], values | {"inputs.charts-folder": folder}) is red
+    done = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, check=False)
+    assert done.returncode == 1 and b"::error::" in done.stdout
+
+
+def test_the_jobs_get_the_plan_s_folder_and_the_verification_the_tag():
+    (package,) = [s for s in JOBS["package"]["steps"] if s.get("id") == "package"]
+    assert package["with"]["chart-directory"] == "${{ needs.plan.outputs.chart-directory }}"
+    assert package["with"]["keep-app-version"] == "${{ inputs.charts-folder != '' }}"
+    (verify,) = JOBS["verify"]["steps"]
+    assert (
+        verify["with"]["source-tag"] == "${{ inputs.charts-folder != '' && github.ref_name || '' }}"
+    )
+    for job, step in (("plan", "release"), ("plan", "chart")):
+        (found,) = [s for s in JOBS[job]["steps"] if s.get("id") == step]
+        assert found["with"]["charts-folder"] == "${{ inputs.charts-folder }}"
+    assert ON["workflow_call"]["inputs"]["charts-folder"]["default"] == ""
+    for name, variable, value in (
+        ("check-release", "CHARTS_FOLDER", "inputs.charts-folder"),
+        ("plan-chart", "CHARTS_FOLDER", "inputs.charts-folder"),
+        ("package-chart", "KEEP_APP_VERSION", "inputs.keep-app-version"),
+        ("verify-release-chart", "SOURCE_TAG", "inputs.source-tag"),
+    ):
+        found = [s["env"][variable] for s in action_steps(name) if variable in s.get("env", {})]
+        assert found == ["${{ " + value + " }}"], name
+    plan_chart = yaml.safe_load((ACTIONS / "plan-chart/action.yml").read_text())["outputs"]
+    for output in ("release-ref", "chart-directory"):
+        assert plan_chart[output]["value"] == "${{ steps.plan.outputs." + output + " }}"
+        assert JOBS["plan"]["outputs"][output] == "${{ steps.chart.outputs." + output + " }}"
+
+
+def images(tmp_path: Path, text: str) -> Path:
+    folder = several(tmp_path)
+    (folder / ".github").mkdir()
+    (folder / ".github/container-images.yml").write_text(text)
+    return folder
+
+
+@pytest.mark.parametrize(
+    "repository",
+    ["ghcr.io/acme/shop/tenant", "ghcr.io/${OWNER}/${REPO}/tenant", "ghcr.io/${OWNER}/shop/tenant"],
+)
+def test_a_chart_with_the_package_of_an_image_is_refused(tmp_path, repository):
+    text = (
+        f"images:\n  - id: a\n    repository: ghcr.io/acme/shop/api\n  - repository: {repository}\n"
+    )
+    refused(*plan_one(tmp_path, folder=images(tmp_path, text)), "is an image of this repository")
+
+
+def test_images_of_other_names_leave_the_chart_alone(tmp_path):
+    text = "images:\n  - repository: ghcr.io/${OWNER}/${REPO}/tenant-api\n"
+    done, out = plan_one(tmp_path, folder=images(tmp_path, text))
+    assert done.returncode == 0 and out["release"] == "true", done.stdout
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "images: [",
+        "",
+        "[]\n",
+        "images: {}\n",
+        "images: [a]\n",
+        "images:\n  - id: a\n",
+        "images:\n  - repository: ghcr.io/${NAME}/tenant\n",
+    ],
+)
+def test_a_list_of_images_that_cannot_be_read_is_refused(tmp_path, text):
+    refused(*plan_one(tmp_path, folder=images(tmp_path, text)), "container-images.yml")
+
+
+def test_a_dangling_list_of_images_is_refused(tmp_path):
+    folder = several(tmp_path)
+    (folder / ".github").mkdir()
+    (folder / ".github/container-images.yml").symlink_to(folder / "gone")
+    refused(*plan_one(tmp_path, folder=folder), "container-images.yml")
+
+
+@needs_helm
+@pytest.mark.parametrize("app", ["appVersion: '7.8'\n", ""], ids=["kept", "none"])
+def test_the_real_package_of_one_chart_leaves_the_app_version(tmp_path, app):
+    folder = several(tmp_path, TENANT_YAML + app, "tenant")
+    out = tmp_path / "out"
+    done = subprocess.run(
+        [
+            "bash",
+            str(ROOT / "scripts/ci/chart-release.sh"),
+            "package",
+            "tenant",
+            "tenant",
+            "1.2.3",
+            str(out),
+        ],
+        cwd=folder,
+        env={
+            "PATH": f"{TOOLS}:{os.environ['PATH']}",
+            "TMPDIR": str(folder),
+            "KEEP_APP_VERSION": "true",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    with tarfile.open(out / "tenant-1.2.3.tgz") as archive:
+        chart = yaml.safe_load(io.TextIOWrapper(archive.extractfile("tenant/Chart.yaml")))
+    assert chart["version"] == "1.2.3"
+    assert chart.get("appVersion") == ("7.8" if app else None)

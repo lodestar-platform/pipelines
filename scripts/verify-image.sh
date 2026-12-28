@@ -10,13 +10,17 @@
 #                         vulnerability-scan, licences, dast, test-summary. An advisory kind is left out.
 #   --chart               a chart, not an image: made by reusable-chart-release.yml. Its provenance and test
 #                         summary are required, it has no SBOM, and no other kind may be asked for.
+#   --source-tag TAG      with --chart: the chart was released on the tag NAME-vX.Y.Z (or -rc.N) of --repository,
+#                         NAME the last part of the image's name. Required for one of several charts.
+#                         Without it the certificates of a chart's statements must name a tag vX.Y.Z (or -PRE),
+#                         or with --candidate also a branch.
 #   --candidate IDENTITY  take exactly this identity instead of a final tag: the same workflow file at a full
 #                         commit id. The result says that such an image is not admitted anywhere.
 #
 # Exit codes: 0 all proven; 1 something is refused; 2 misuse, or a tool that could not answer (network,
 # registry): then nothing is said about that check.
 #
-# Usage: verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profile P [--chart] [--required KIND,…] [--candidate IDENTITY]
+# Usage: verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profile P [--chart] [--source-tag TAG] [--required KIND,…] [--candidate IDENTITY]
 set -euo pipefail
 
 ISSUER=https://token.actions.githubusercontent.com
@@ -40,10 +44,10 @@ case "${1:-}" in
     exit 0
     ;;
 esac
-image="" repository="" commit="" profile="" required="" candidate="" is_candidate=0 chart=0
+image="" repository="" commit="" profile="" required="" candidate="" is_candidate=0 chart=0 source_tag="" has_tag=0
 while (($#)); do
   case "$1" in
-    --repository | --commit | --profile | --required | --candidate)
+    --repository | --commit | --profile | --required | --candidate | --source-tag)
       (($# >= 2)) || misuse "$1 needs a value"
       case "$1" in
         --repository) repository="$2" ;;
@@ -51,6 +55,7 @@ while (($#)); do
         --profile) profile="$2" ;;
         --required) required="$2" ;;
         --candidate) candidate="$2" is_candidate=1 ;;
+        --source-tag) source_tag="$2" has_tag=1 ;;
       esac
       shift 2
       ;;
@@ -85,6 +90,22 @@ if ((chart)); then
   for kind in "${kinds[@]}"; do [[ "${kind}" == test-summary ]] || misuse "a chart has no ${kind} statement"; done
   kinds=(test-summary)
 fi
+# One of several charts is bound to its own tag: another chart's signature of the same commit does not pass.
+cosign_ref=() gh_ref=()
+((chart || ! has_tag)) || misuse "--source-tag goes with --chart"
+if ((has_tag)); then
+  name="${image%@*}"
+  name="${name##*/}"
+  name="${name%%:*}"
+  [[ "${name}" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ && "${source_tag}" == "${name}-v"* &&
+    "${source_tag#"${name}-v"}" =~ ^${NUMBER}\.${NUMBER}\.${NUMBER}(-rc\.${NUMBER})?$ ]] ||
+    misuse "--source-tag takes ${name}-vX.Y.Z or ${name}-vX.Y.Z-rc.N, the tag of this chart"
+  cosign_ref=(--certificate-github-workflow-ref "refs/tags/${source_tag}")
+  gh_ref=(--source-ref "refs/tags/${source_tag}")
+fi
+# The refs on which the one chart of a repository is released (chart_release.py): a version tag, semver.
+PRE='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+VERSION_REF="^refs/tags/v${NUMBER}\\.${NUMBER}\\.${NUMBER}(-${PRE}(\\.${PRE})*)?\$"
 FINAL_TAG="^${WORKFLOW//./\\.}@refs/tags/v${NUMBER}\\.${NUMBER}\\.${NUMBER}\$"
 
 if ((is_candidate)); then
@@ -118,17 +139,44 @@ failed() {
 
 if cosign verify "${image}" --certificate-oidc-issuer "${ISSUER}" "${cosign_identity[@]}" \
   --certificate-github-workflow-repository "${repository}" --certificate-github-workflow-sha "${commit}" \
+  "${cosign_ref[@]}" \
   >/dev/null 2>"${work}/error"; then
   echo "ok signature"
 else
   failed signature
 fi
 
+# chart_ref NAME — the certificates of a chart's statements name one ref, the same for all, and one that may
+# release this chart; else NAME is refused. It sets `ref`.
+seen_ref=""
+chart_ref() {
+  local why=""
+  if ! ref="$(jq -r '[.[] | .verificationResult.signature.certificate.sourceRepositoryRef
+      | if type == "string" then . else "" end] | unique | if length == 1 then .[0] else "" end' \
+    "${work}/found" 2>"${work}/error")"; then
+    no_answer "$1" "its answer cannot be read"
+    return 1
+  fi
+  if [[ -z "${ref}" || (-n "${seen_ref}" && "${ref}" != "${seen_ref}") ]]; then
+    why="its certificates do not name one source ref"
+  elif ((has_tag)); then
+    [[ "${ref}" == "refs/tags/${source_tag}" ]] || why="signed for ${ref}, not for refs/tags/${source_tag}"
+  elif [[ ! "${ref}" =~ ${VERSION_REF} ]] && ! { ((is_candidate)) && [[ "${ref}" == refs/heads/* ]]; }; then
+    why="signed for ${ref}, not for a tag vX.Y.Z: for one of several charts give --source-tag NAME-vX.Y.Z"
+  fi
+  if [[ -n "${why}" ]]; then
+    echo "REFUSED $1: ${why}"
+    refused=1
+    return 1
+  fi
+  seen_ref="${ref}"
+}
+
 # statement NAME TYPE OURS — every verified statement of TYPE; one of our own must also say passed.
 statement() {
-  local why
+  local why ref
   if ! gh attestation verify "oci://${image}" --bundle-from-oci --repo "${repository}" \
-    "${gh_identity[@]}" --cert-oidc-issuer "${ISSUER}" --source-digest "${commit}" \
+    "${gh_identity[@]}" --cert-oidc-issuer "${ISSUER}" --source-digest "${commit}" "${gh_ref[@]}" \
     --predicate-type "$2" --limit 1000 --format json >"${work}/found" 2>"${work}/error"; then
     failed "$1"
     return
@@ -150,8 +198,10 @@ statement() {
   elif [[ -n "${why}" ]]; then
     echo "REFUSED $1: ${why}"
     refused=1
-  else
+  elif ((! chart)); then
     echo "ok $1"
+  elif chart_ref "$1"; then
+    echo "ok $1 (${ref})"
   fi
 }
 

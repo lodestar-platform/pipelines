@@ -40,6 +40,23 @@ def identity_fits(found, exact, expression):
     return bool(re.search(re.sub(r"\$$", r"\\Z", found[expression]), signer))
 
 
+def ref_fits(wanted):
+    """Whether the certificate's ref is the one asked for."""
+    return wanted is None or wanted in refs()
+
+
+def refs():
+    """What the certificates name: STUB_REF, one or several in turn; empty: no certificate field."""
+    return os.environ.get("STUB_REF", "refs/tags/v1.2.3").split(" ")
+
+
+def verified(kind, predicate, number):
+    result = {"statement": {"predicateType": kind, "predicate": predicate}}
+    if ref := refs()[number % len(refs())]:
+        result["signature"] = {"certificate": {"sourceRepositoryRef": ref}}
+    return {"attestation": {}, "verificationResult": result}
+
+
 def cosign(words):
     if words[0] != "verify" or "@sha256:" not in words[1]:
         wrong("not a verify of a digest")
@@ -49,6 +66,7 @@ def cosign(words):
     fits = identity_fits(found, "--certificate-identity", "--certificate-identity-regexp")
     fits = fits and found["--certificate-github-workflow-repository"] == os.environ["STUB_PROJECT"]
     fits = fits and found["--certificate-github-workflow-sha"] == os.environ["STUB_COMMIT"]
+    fits = fits and ref_fits(found.get("--certificate-github-workflow-ref"))
     if os.environ.get("STUB_COSIGN_DOWN"):
         print('Error: Get "https://registry.invalid/v2/": dial tcp: i/o timeout', file=sys.stderr)
         sys.exit(1)
@@ -87,13 +105,13 @@ def attestation(words):
             file=sys.stderr,
         )
         sys.exit(1)
-    result = [
-        {
-            "attestation": {},
-            "verificationResult": {"statement": {"predicateType": kind, "predicate": predicate}},
-        }
-        for predicate in statements
-    ]
+    if not ref_fits(found.get("--source-ref")):
+        print(
+            f"Error: expected SourceRepositoryRef to be {found['--source-ref']}, got another",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    result = [verified(kind, p, n) for n, p in enumerate(statements)]
     print(json.dumps(result))
 
 

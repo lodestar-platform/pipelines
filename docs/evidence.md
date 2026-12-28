@@ -73,7 +73,7 @@ in, and with a login to the registry) and `jq`.
 
 ```text
 verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profile P
-                [--chart] [--required KIND,...] [--candidate IDENTITY]
+                [--chart] [--source-tag TAG] [--required KIND,...] [--candidate IDENTITY]
 ```
 
 - The image is named by its digest. A tag alone is refused.
@@ -85,6 +85,11 @@ verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profi
 - `--chart` checks a chart instead: the signature, the provenance and the test summary must come from
   `reusable-chart-release.yml` at a final tag. A chart has no SBOM, and no other kind may be asked for. An image does
   not pass as a chart, nor a chart as an image.
+- `--source-tag NAME-vX.Y.Z` (or `-rc.N`), with `--chart`: the signature and the statements must also name that tag of
+  `--repository`, and `NAME` must be the last part of the chart's name. It is required for one of
+  [several charts](README.md#several-charts-in-one-repository), wherever it lies.
+- Without `--source-tag`, the certificates of a chart's statements must all name the same tag `vX.Y.Z` (or `-PRE`), with
+  `--candidate` also a branch. Anything else is refused, a `NAME-vX.Y.Z` tag included. The `ok` lines name the ref.
 - `--candidate` takes exactly the given identity instead of a final tag: the same workflow at a full commit id. The
   result then says `candidate: not admitted anywhere`.
 

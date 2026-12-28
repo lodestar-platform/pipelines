@@ -7,7 +7,8 @@
 #
 # Usage: chart-values.sh [-h|--help]
 # Env: PROJECT_ROOT (default: the current folder), CHART (default charts/app, relative to PROJECT_ROOT),
-#      DEPLOY_RELEASE (default: the name in project.yaml), GITHUB_STEP_SUMMARY (optional).
+#      DEPLOY_RELEASE (default: the name in project.yaml), GITHUB_STEP_SUMMARY (optional),
+#      CHART_EVERY_VALUES (true: every <chart>/ci/*.yaml is a values file, not only *-values.yaml).
 # Exit codes: 0 every file lints and renders; 1 no chart folder, a link that leads out of the chart; 2 an argument, a PROJECT_ROOT that is no folder or an unreadable project.yaml; 127 helm is
 # missing; otherwise helm's own status.
 set -Eeuo pipefail
@@ -50,6 +51,10 @@ lib_default_release
 
 shopt -s nullglob
 files=("${CHART}"/values.*.yaml "${CHART}"/ci/*-values.yaml)
+if [[ "${CHART_EVERY_VALUES:-false}" == true ]]; then
+  files=("${CHART}"/values.*.yaml)
+  for f in "${CHART}"/ci/*.yaml; do [[ "${f##*/}" == identity.yaml ]] || files+=("${f}"); done
+fi
 work="$(mktemp -d)"
 exit_hook_add rm -rf "${work}"
 # render NAME HELM-VALUES...: lint and template.

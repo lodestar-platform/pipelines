@@ -164,7 +164,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: $/.github/actions/check-chart-libraries
       - uses: $/.github/actions/scan-iac
+      - uses: $/.github/actions/check-chart-libraries
+        with:
+          guard: "true"
       - id: result
         name: Note a failure
         if: always() && job.status != 'success' && !inputs.required-iac-scan
@@ -254,7 +258,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: $/.github/actions/check-chart-libraries
       - uses: $/.github/actions/scan-k8s
+      - uses: $/.github/actions/check-chart-libraries
+        with:
+          guard: "true"
       - id: result
         name: Note a failure
         if: always() && job.status != 'success' && !inputs.required-kubernetes-scan

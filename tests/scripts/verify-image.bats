@@ -183,7 +183,7 @@ PY
 CHART_WORKFLOW=https://github.com/lodestar-platform/pipelines/.github/workflows/reusable-chart-release.yml
 
 chart() {
-  run --separate-stderr bash "${SCRIPT}" "${IMAGE}" --chart --repository acme/shop --commit "${SHA}" \
+  run --separate-stderr bash "${SCRIPT}" "${CHART_IMAGE:-ghcr.io/acme/shop/charts/api@${IMAGE#*@}}" --chart --repository acme/shop --commit "${SHA}" \
     --profile production "$@"
 }
 
@@ -215,4 +215,92 @@ chart() {
   [ "${status}" -eq 2 ]
   chart --required test-summary
   [ "${status}" -ne 2 ]
+}
+
+# A chart of several: ghcr.io/OWNER/REPO/NAME, released on the tag NAME-vX.Y.Z.
+of_one() { # NAME SIGNED_TAG VERIFY_ARGS...
+  local name="$1" signed="$2"
+  shift 2
+  STUB_SIGNER="${CHART_WORKFLOW}@refs/tags/v1.2.3" STUB_REF="refs/tags/${signed}" \
+    CHART_IMAGE="ghcr.io/acme/shop/${name}@${IMAGE#*@}" chart "$@"
+}
+
+@test "a chart of several passes only for the tag of its own name and version" {
+  of_one app-lib app-lib-v1.0.0 --source-tag app-lib-v1.0.0
+  [ "${status}" -eq 0 ]
+  [ "$(grep -c '^ok ' <<<"${output}")" -eq 3 ]
+  of_one app-lib tenant-v1.0.0 --source-tag app-lib-v1.0.0
+  [ "${status}" -eq 1 ]
+  [ "$(refused)" -eq 3 ]
+  of_one app-lib app-lib-v1.0.1 --source-tag app-lib-v1.0.0
+  [ "${status}" -eq 1 ]
+  of_one app-lib app-lib-v1.0.0-rc.1 --source-tag app-lib-v1.0.0-rc.1
+  [ "${status}" -eq 0 ]
+}
+
+@test "a chart of several needs its tag, of its own name and no other form" {
+  local tag
+  of_one app-lib app-lib-v1.0.0
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"--source-tag"* ]]
+  for tag in "" tenant-v1.0.0 app-v1.0.0 v1.0.0 app-lib-v1.0 app-lib-v1.0.0-beta.1 app-lib-v01.0.0 \
+    refs/tags/app-lib-v1.0.0 app-lib-v1.0.0$'\n'x; do
+    of_one app-lib app-lib-v1.0.0 --source-tag "${tag}"
+    [ "${status}" -eq 2 ] || { echo "taken: ${tag}"; return 1; }
+  done
+  verify --source-tag api-v1.0.0
+  [ "${status}" -eq 2 ]
+}
+
+# at IMAGE_NAME REF VERIFY_ARGS... — a chart of the chart workflow whose certificates name REF, found at IMAGE_NAME.
+at() {
+  local image="$1" ref="$2"
+  shift 2
+  STUB_SIGNER="${CHART_WORKFLOW}@refs/tags/v1.2.3" STUB_REF="${ref}" CHART_IMAGE="${image}@${IMAGE#*@}" chart "$@"
+}
+
+@test "without --source-tag a chart passes for a version tag alone, and the line names it" {
+  local ref
+  for ref in refs/tags/v1.2.3 refs/tags/v1.2.3-rc.1 refs/tags/v1.2.3-beta.x-1; do
+    at ghcr.io/acme/shop/charts/api "${ref}"
+    [ "${status}" -eq 0 ] || { echo "refused: ${ref}"; return 1; }
+    [[ "${output}" == *"ok provenance (${ref})"* && "${output}" == *"ok test-summary (${ref})"* ]]
+  done
+}
+
+@test "without --source-tag another chart's tag is refused wherever the chart lies" {
+  local image
+  for image in ghcr.io/acme/shop/charts/api mirror.example/shop/app ghcr.io:443/acme/shop/tenant \
+    ghcr.io/acme/shop/tenant:1.0.0; do
+    at "${image}" refs/tags/tenant-v1.0.0
+    [ "${status}" -eq 1 ] || { echo "taken: ${image}"; return 1; }
+    [ "$(refused)" -eq 2 ]
+    [[ "${output}" == *"give --source-tag"* ]]
+  done
+}
+
+@test "a branch, another ref, no ref or two refs are refused; a branch passes for a candidate" {
+  local ref
+  for ref in refs/heads/main refs/tags/v1 refs/tags/v01.2.3 refs/tags/v1.2.3+b refs/pull/1/merge "" \
+    "refs/tags/v1.2.3 refs/tags/v2.0.0"; do
+    at ghcr.io/acme/shop/charts/api "${ref}"
+    [ "${status}" -eq 1 ] || { echo "taken: ${ref}"; return 1; }
+  done
+  STUB_SIGNER="${CHART_WORKFLOW}@${OTHER}" STUB_REF=refs/heads/main chart --candidate "${CHART_WORKFLOW}@${OTHER}"
+  [ "${status}" -eq 0 ]
+  STUB_SIGNER="${CHART_WORKFLOW}@${OTHER}" STUB_REF=refs/tags/tenant-v1.0.0 chart --candidate "${CHART_WORKFLOW}@${OTHER}"
+  [ "${status}" -eq 1 ]
+}
+
+@test "with --source-tag a certificate without the ref is refused" {
+  at ghcr.io/acme/shop/api "" --source-tag api-v1.0.0
+  [ "${status}" -eq 1 ]
+}
+
+@test "an image's check does not look at the ref" {
+  STUB_REF=refs/tags/tenant-v1.0.0 verify
+  [ "${status}" -eq 0 ]
+  STUB_REF="" verify
+  [ "${status}" -eq 0 ]
+  [[ "${output}" != *"refs/"* ]]
 }

@@ -118,6 +118,8 @@ def test_a_minimal_chart_needs_no_block(repo, tmp_path):
         "cloudflared": "",
         "ci-tests": "false",
         "ct": "default",
+        "every-values": "false",
+        "library": "false",
     }
 
 
@@ -431,7 +433,8 @@ def test_every_step_of_the_gate_runs_for_the_template(repo, tmp_path):
     conditions = [s["if"] for s in steps() if "if" in s]
     wanted = {f"steps.settings.outputs.{k} == 'true'" for k in ("crds", "ci-tests")}
     wanted |= {"steps.settings.outputs.rules != ''", "steps.settings.outputs.ct == 'project'"}
-    assert set(conditions) == wanted and len(conditions) == 4
+    wanted.add("steps.settings.outputs.library != 'true'")  # the render and kubeconform
+    assert set(conditions) == wanted and len(conditions) == 6
     assert all(applies(condition, found) for condition in conditions)
 
 
@@ -643,11 +646,15 @@ def walk(repo: Path, tmp_path: Path) -> str:
         "github.event.pull_request.base.ref": "",
         "github.event.repository.default_branch": "main",
         "inputs.chart-directory": "charts/app",
+        "inputs.charts-folder": "",
         "inputs.service-name": "",
     }
     outputs: dict[str, dict[str, str]] = {}
     said, skipped = "", []
     for step in steps():
+        if "uses" in step:  # the libraries' check: tests/test_chart_libraries.py
+            assert step["uses"] == "$/.github/actions/check-chart-libraries"
+            continue
         if "if" in step and not applies(step["if"], outputs["settings"]):
             continue
         if step["name"] in INSTALLS:

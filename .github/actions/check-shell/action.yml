@@ -19,6 +19,9 @@ inputs:
   policies:
     description: Whether the project has policies.
     required: true
+  charts-only:
+    description: Whether the plan found a repository of charts, which may have no shell script.
+    default: "false"
 runs:
   using: composite
   steps:
@@ -36,7 +39,15 @@ runs:
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
-      run: SHFMT="$OWN/.tools/bin/shfmt" bash "$OWN/scripts/ci/shell-lint.sh" "$OWN/.tools/bin/shellcheck"
+        CHARTS_ONLY: ${{ inputs.charts-only }}
+      # shell-lint.sh fails on a project without a shell script, which a repository of charts may be: said, not red.
+      run: |
+        found="$(git ls-files -- '*.sh' '*.bats')" || exit 1
+        if [ -z "$found" ] && [ "$CHARTS_ONLY" = true ]; then
+          echo "Shellcheck and shfmt: no shell script is tracked" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        SHFMT="$OWN/.tools/bin/shfmt" bash "$OWN/scripts/ci/shell-lint.sh" "$OWN/.tools/bin/shellcheck"
     - name: Secret templates
       shell: bash
       env:

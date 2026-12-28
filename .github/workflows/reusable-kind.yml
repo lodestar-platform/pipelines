@@ -125,6 +125,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: $/.github/actions/check-chart-libraries
       - name: Create the cluster
         timeout-minutes: 15
         uses: $/.github/actions/create-kind-cluster
@@ -193,6 +194,9 @@ jobs:
         with:
           cluster: ${{ needs.settings.outputs.kind-cluster }}
           failed: ${{ job.status != 'success' }}
+      - uses: $/.github/actions/check-chart-libraries
+        with:
+          guard: "true"
       - id: result
         name: Note a failure
         if: always() && job.status != 'success' && !inputs.required-kind
