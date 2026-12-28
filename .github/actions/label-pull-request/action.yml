@@ -1,0 +1,19 @@
+name: Label the pull request
+description: >-
+  Sets the labels `from: …`, `kind: …` and `breaking` of a pull request from its author and title
+  (scripts/ci/pr_labels.py). No checkout; the run's own token, so the change starts no other run.
+runs:
+  using: composite
+  steps:
+    - name: Set the labels
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+        PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        PR_FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: python3 -I "$OWN/scripts/ci/pr_labels.py"

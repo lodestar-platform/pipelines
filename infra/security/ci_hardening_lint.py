@@ -98,6 +98,7 @@ SHARED_WORKFLOWS = (
     *SHARED_RELEASES,
     "reusable-override-report.yml",
     "reusable-baseline.yml",
+    "reusable-labels.yml",
 )
 # What docs/README.md gives a call of a release, no more and no less.
 SHARED_GRANTS = {

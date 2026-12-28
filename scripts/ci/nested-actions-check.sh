@@ -181,7 +181,7 @@ uses_values() {
 # (SHARED_WORKFLOWS); a test compares this copy with it.
 NUMBER='(0|[1-9][0-9]*)'
 SHARED_REPOSITORY='lodestar-platform/pipelines'
-SHARED_WORKFLOWS='reusable-ci|reusable-build-sign-attest|reusable-chart-release|reusable-override-report|reusable-baseline'
+SHARED_WORKFLOWS='reusable-ci|reusable-build-sign-attest|reusable-chart-release|reusable-override-report|reusable-baseline|reusable-labels'
 FINAL_TAG="v${NUMBER}\.${NUMBER}\.${NUMBER}"
 SHARED_RE="^${SHARED_REPOSITORY}/\.github/workflows/(${SHARED_WORKFLOWS})\.yml@${FINAL_TAG}\$"
 

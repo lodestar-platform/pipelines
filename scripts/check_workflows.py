@@ -19,6 +19,8 @@ Rules (docs/README.md says them in plain words):
      policy/gates.yaml
   e  top-level `permissions: {}`; every job that runs has `permissions` and `timeout-minutes`
   f  an expression in `run:` names only fixed values (ALLOWED); all else goes through `env:`
+  g  a workflow with more than one event under `on:` has the `run-name:` RUN_NAME. With --project
+     and --pins this is only reported and never fails
 
 Exit codes: 0 no problem, 1 problems, 2 no file to read or a file that cannot be read.
 """
@@ -58,6 +60,14 @@ ALLOWED = frozenset(
         "sha run_id run_number run_attempt repository repository_id workspace action_path "
         "event_name server_url api_url ref_type ref_protected"
     ).split()
+)
+# One line for every workflow. A push to main gives '': GitHub then shows the commit title.
+RUN_NAME = (
+    "${{ github.event_name == 'pull_request' && format('PR #{0}: {1}', "
+    "github.event.pull_request.number, github.event.pull_request.title) || "
+    "github.event_name == 'schedule' && format('scheduled: {0}', github.workflow) || "
+    "github.event_name == 'workflow_dispatch' && format('by hand: {0}, {1}', github.workflow, "
+    "github.actor) || github.ref_type == 'tag' && format('release {0}', github.ref_name) || '' }}"
 )
 LITERALS = frozenset(["true", "false", "null", "nan", "infinity"])
 TOKEN = re.compile(
@@ -156,6 +166,7 @@ class File:
         self.name = path.relative_to(root).as_posix()
         self.is_workflow = self.name.startswith(".github/workflows/")
         self.problems: list[tuple[int, str, str]] = []
+        self.notes: list[tuple[int, str, str]] = []  # reported, never a failure
         self.source = path.read_text(encoding="utf-8")
         self.top = yaml.compose(self.source, Loader=yaml.SafeLoader)
         if not isinstance(self.top, yaml.MappingNode):
@@ -178,6 +189,7 @@ class File:
             empty = isinstance(permissions, yaml.MappingNode) and not permissions.value
             if not (self.pins_only or empty):
                 self.add(permissions or self.top, "e", "the workflow needs `permissions: {}`")
+            self.check_run_name(top)
             steps = []
             for name, node in jobs.items():
                 job = pairs(node)
@@ -192,6 +204,14 @@ class File:
         if not self.project:
             self.check_own_repository()
         return sorted(self.problems)
+
+    def check_run_name(self, top: dict[str, yaml.Node]) -> None:
+        events = top.get("on")
+        several = len(pairs(events) or items(events)) > 1
+        if several and text_of(top.get("run-name")) != RUN_NAME:
+            found = self.notes if self.project else self.problems
+            line = top.get("run-name", self.top).start_mark.line + 1
+            found.append((line, "g", "this workflow needs the shared `run-name:` line"))
 
     def check_image(self, image: yaml.Node | None) -> None:
         """A Docker action's image from a registry needs a digest; a Dockerfile is of the commit."""
@@ -362,6 +382,8 @@ def main() -> int:
             continue
         for line, rule, message in problems:
             print(f"{file.name}:{line}: rule {rule}: {message}")
+        for line, rule, message in file.notes:
+            print(f"{file.name}:{line}: rule {rule} (report only): {message}")
         found += len(problems)
     if unreadable:
         return 2

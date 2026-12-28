@@ -6,6 +6,13 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- **Labels on pull requests.** `reusable-labels.yml` sets `from: …`, `kind: …` and `breaking` from the author and the
+  title; it creates no label and fails no run ([docs/README.md](docs/README.md), "Labels of a pull request").
+- **Run names.** A workflow with more than one trigger carries one shared `run-name:` line. `check_workflows.py`
+  only reports a missing one in another repository ([docs/README.md](docs/README.md), "Run names").
+
 ## [1.2.1] - 2026-12-27
 
 ### Fixed

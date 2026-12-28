@@ -1,0 +1,19 @@
+name: PR labels
+
+# This repository's own pull requests get the labels. Not a required check and not part of `CI OK`.
+on:
+  pull_request:
+    types: [opened, edited, reopened]
+
+permissions: {}
+
+concurrency:
+  group: pr-labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  labels:
+    name: Labels
+    permissions:
+      pull-requests: write # the labels of this pull request
+    uses: ./.github/workflows/reusable-labels.yml

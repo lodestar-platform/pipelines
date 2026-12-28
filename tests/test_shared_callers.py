@@ -44,6 +44,7 @@ def test_the_docs_print_the_callers():
         "build-sign-attest",
         "build-sign-attest+chart-release",
         "ci",
+        "labels",
         "override-report",
     ]
 
