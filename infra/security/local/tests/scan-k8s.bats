@@ -1183,3 +1183,49 @@ _each_template_is_scanned_or_named() {
   [ ! -L "${KUBESCAPE_SEEN}/deploy/link.yaml" ]
   grep -qxF '  name: linked' "${KUBESCAPE_SEEN}/deploy/link.yaml"
 }
+
+# _packaged — a chart with a committed package (a Deployment in "redis"), a template with two Deployments and one with one.
+_packaged() {
+  local root="${BATS_TEST_TMPDIR}/repo" sub="${BATS_TEST_TMPDIR}/redis"
+  mkdir -p "${root}/charts/app/templates" "${root}/charts/app/charts" "${sub}/templates" "${BATS_TEST_TMPDIR}/out"
+  dep() { printf -- '---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: %s\n' "$1"; }
+  printf '%s\n' 'apiVersion: v2' 'name: redis' 'version: 1.0.0' >"${sub}/Chart.yaml"
+  dep r >"${sub}/templates/d.yaml"
+  printf '%s\n' 'apiVersion: v2' 'name: app' 'version: 0.1.0' 'dependencies:' '  - name: redis' '    version: 1.0.0' >"${root}/charts/app/Chart.yaml"
+  helm package "${sub}" -d "${root}/charts/app/charts" >/dev/null
+  { dep one; dep two; } >"${root}/charts/app/templates/all.yaml"
+  dep single >"${root}/charts/app/templates/single.yaml"
+  printf '%s' "${root}"
+}
+
+# _reports NAME:FILE... — the SARIF and the JSON of a scan in which control C-1 fails on each of these Deployments.
+_reports() {
+  printf '%s\n' "$@" | jq -Rnc '[inputs | split(":")] as $a
+    | {version: "2.1.0", runs: [{results: [$a[] | {ruleId: "C-1", message: {text: "m\n\nAffected fields:\nx"}, fixes: [{}],
+        partialFingerprints: {kubescapeFindingFingerprint: "f"},
+        locations: [{physicalLocation: {artifactLocation: {uri: .[1]}, region: {startLine: 9}}}]}]}]}' >"${BATS_TEST_TMPDIR}/in.sarif"
+  printf '%s\n' "$@" | jq -Rnc '[inputs | split(":")] as $a
+    | {results: [$a[] | {resourceID: .[0], controls: [{controlID: "C-1", status: {status: "failed"}}]}],
+       resources: [$a[] | {resourceID: .[0], object: {kind: "Deployment", metadata: {name: .[0]}}, source: {relativePath: .[1]}}]}' >"${BATS_TEST_TMPDIR}/in.json"
+  export KUBESCAPE_SARIF_FIXTURE="${BATS_TEST_TMPDIR}/in.sarif" KUBESCAPE_JSON_FIXTURE="${BATS_TEST_TMPDIR}/in.json"
+}
+
+_lines() {
+  jq -r '.runs[].results[] | [.locations[0].physicalLocation.artifactLocation.uri, .locations[0].physicalLocation.region.startLine,
+    .partialFingerprints.primaryLocationLineHash // "-", (.message.text | gsub("\n"; "/"))] | join(" | ")' "${BATS_TEST_TMPDIR}/out/k8s/k8s.sarif" | LC_ALL=C sort
+}
+
+@test "findings of a packaged chart are at the wrapper's Chart.yaml, and a template with several objects has one for each" {
+  _stub_kubescape 0
+  root="$(_packaged)"
+  _reports one:charts/app/templates/all.yaml two:charts/app/templates/all.yaml \
+    single:charts/app/templates/single.yaml r:charts/app/charts/redis/templates/d.yaml
+  SCAN_ADVISORY=0 PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${BATS_TEST_TMPDIR}/out"
+  [ "${status}" -eq 1 ]
+  [ "$(jq -r '"\(.status) \(.results)"' "${BATS_TEST_TMPDIR}/out/k8s/report.json")" = "RED 4" ]
+  [ "$(_lines)" = "charts/app/Chart.yaml | 5 | redis:Deployment/default/r | m//Resource: Deployment/default/r, of the packaged chart redis
+charts/app/templates/all.yaml | 1 | Deployment/default/one | m//Resource: Deployment/default/one
+charts/app/templates/all.yaml | 1 | Deployment/default/two | m//Resource: Deployment/default/two
+charts/app/templates/single.yaml | 1 | - | m//Affected fields:/x" ]
+  [[ "${output}" != *"dropped"* ]]
+}

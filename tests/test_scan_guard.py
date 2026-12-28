@@ -323,6 +323,74 @@ def test_a_chart_is_known_by_its_folder_not_by_its_place_in_the_render(repo):
     assert guard(repo, {}, "skips", head, base).returncode == 1
 
 
+OLD, NEW = "/old.yaml", "/new.yaml"
+SKIP, READ = ("skipped_checks", "CKV_K8S_40"), ("passed_checks", "CKV_K8S_1")
+
+
+@pytest.mark.parametrize(
+    ("head", "base", "code"),
+    [
+        pytest.param([(SKIP, NEW)], [(SKIP, OLD)], 0, id="moved"),
+        pytest.param([(SKIP, NEW), (READ, OLD)], [(SKIP, OLD)], 1, id="still-in-its-old-file"),
+        pytest.param([(SKIP, NEW)], [(SKIP, OLD), (READ, NEW)], 1, id="was-in-the-new-file-before"),
+        pytest.param([(SKIP, NEW), (SKIP, NEW)], [(SKIP, OLD)], 1, id="moved-and-one-more"),
+        pytest.param([(SKIP, NEW), (SKIP, "/3.yaml")], [(SKIP, OLD)], 1, id="moved-to-two-files"),
+        pytest.param(
+            [(("skipped_checks", "CKV_K8S_2"), NEW)], [(SKIP, OLD)], 1, id="with-another-check"
+        ),
+        # The skip of a deleted object is not for another one of that name that also moved.
+        pytest.param([(SKIP, NEW)], [(SKIP, OLD), (READ, "/2.yaml")], 1, id="or-another-object"),
+        pytest.param([(SKIP, NEW)], [(SKIP, OLD), (SKIP, "/2.yaml")], 0, id="both-had-the-skip"),
+        pytest.param(
+            [(SKIP, NEW), (READ, "/2.yaml")], [(SKIP, OLD), (READ, "/2.yaml")], 0, id="other-stays"
+        ),
+    ],
+)
+@pytest.mark.parametrize("quiet", [None, "head", "base"])
+def test_an_object_that_moves_to_another_file_keeps_its_skip(repo, head, base, code, quiet):
+    """A thin chart renders every object from one file. Records without the passed checks
+    cannot tell a move: then each skip of another file is a new one."""
+    folders = skips(repo, [], [])
+    for name, folder, rows in (("head", folders[0], head), ("base", folders[1], base)):
+        results = {"passed_checks": [], "failed_checks": [], "skipped_checks": []}
+        for (kind, check), file in rows:
+            results[kind].append(
+                {"check_id": check, "file_path": file, "resource": "Pod.default.p"}
+            )
+        if quiet == name:
+            del results["passed_checks"]
+        data = [{"check_type": "kubernetes", "results": results}]
+        (Path(folder) / "checkov.json").write_text(json.dumps(data))
+        (Path(folder) / "checkov-charts.json").write_text("[]")
+    done = guard(repo, {}, "skips", *folders)
+    assert done.returncode == (1 if quiet else code), done.said
+
+
+@pytest.mark.parametrize(
+    ("report", "charts", "code"),
+    [
+        ({"status": "GREEN"}, "", 0),
+        ({"status": "RED"}, "", 0),
+        ({"status": "RED", "unscanned_count": 1}, "", 1),
+        ({"status": "INCOMPLETE"}, "", 1),
+        ({"status": "ERROR"}, "", 1),
+        ({"status": "GREEN"}, "c/\0", 1),
+    ],
+)
+def test_a_base_that_was_not_read_whole_shows_no_move(repo, report, charts, code):
+    """What the base's scan did not read may be the object that the pull request now skips."""
+    head, base = skips(repo, [], [])
+    for folder, file in ((head, NEW), (base, OLD)):
+        row = {"check_id": "CKV_K8S_40", "file_path": file, "resource": "Pod.default.p"}
+        data = [{"results": {"passed_checks": [], "skipped_checks": [row]}}]
+        (Path(folder) / "checkov.json").write_text(json.dumps(data))
+        (Path(folder) / "checkov-charts.json").unlink()
+    (Path(base) / "report.json").write_text(json.dumps(report))
+    (Path(base) / "charts").write_text(charts)
+    done = guard(repo, {}, "skips", head, base)
+    assert done.returncode == code, done.said
+
+
 def test_a_green_head_scan_without_records_is_refused_and_no_base_records_are_none(repo):
     head, base = skips(repo, [ONE], [ONE])
     (Path(base) / "checkov.json").unlink()

@@ -449,7 +449,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `.github/actionlint.yaml` | not read, and named (self-hosted labels are therefore unknown) |
 | `# shellcheck disable` in a `run:` block | allowed: a reader of the change sees it (actionlint runs shellcheck with `--norc`) |
 | `.checkov.yaml`, `.checkov.yml` at the top | refused |
-| `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused; a plain new comment is refused before the scan |
+| `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused, unless the object only moved: it is gone from its old file, the base did not have it in the new one, each object of that name that left its file had the skip, and the base was scanned whole (a pod check names the pod by its labels: another label is a new skip); a plain new comment is refused before the scan |
 | `<chart>/ci/identity.yaml`, then `<chart>/ci/scan-iac.yaml` (the render's values) | the base's. A chart that the change adds brings its own `ci/identity.yaml`, which is named, unless the change also removes or moves a chart: move it in one pull request, and add the file in the next. A new chart above a chart of the base (`charts/` in it) is refused. In a chart that is there already, add that file in one pull request and the value it is needed for in the next |
 | `.kubescapeignore` | the base's; a change is named. `.github/changes.yml` needs no entry: it is left out while it holds no `apiVersion` |
 | `infra/security/config.yaml` (exceptions of Checkov, Kubescape and OSV) | the base's, printed. A Kubescape exception can be [for named resources only](README.md#a-kubescape-exception-for-named-resources) |
@@ -479,8 +479,8 @@ What these scans do not see:
 - A workspace member named with `**` is not recognised: its manifest fails as one without a lock.
 - `.github/allowed-actions.txt` is the pull request's own: it mirrors the repository's setting, which GitHub enforces.
 - The dependency review blocks in the `runtime` scope only, the action's default, as today (decided).
-- Kubescape puts a finding of a rendered chart on its template at line 1, one for each control; the report in the
-  artifact has each resource.
+- Checkov and Kubescape put a finding of a rendered chart on its template at line 1, one for each rule, when the
+  rendered file holds one object; the reports in the artifact have each resource.
 
 `sbom`, `vulnerability`, `licences` and `signed-images` come with the build on the default branch, not with `CI OK`
 (`workflow:` in `policy/gates.yaml`), which only names them when a job of a workflow file of the project, at that commit,
@@ -501,6 +501,11 @@ nothing. Where GitHub answers that code scanning is not enabled (a private repos
 job warns and passes, and the scan's own result still counts. Every other answer and every failed upload fails the gate;
 an upload that code scanning refuses, or does not process, ends with one error line that names the artifact.
 GuardDog uploads nothing.
+
+A rendered file with several objects has one result for each rule and object (`kind/namespace/name`, its fingerprint),
+so that a new object is a new alert. A finding in a chart that is committed as a package under `charts/` is at the
+`Chart.yaml` that depends on it, at the line of that dependency (else line 1), also one for each rule and object. Dismiss
+or fix it there. `iac-scan` is not complete when Checkov did not read a workload of a file with several objects.
 
 When the last chart and manifest are removed, Kubescape says that there is nothing to scan and uploads a complete run
 without findings, which closes the old alerts of its category. Every template of a chart is rendered and scanned, or

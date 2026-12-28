@@ -86,3 +86,26 @@ scan_exit() {
     *) exit 1 ;;
   esac
 }
+
+# chart_objects DIR: for the rendered files of DIR, named NUL-ended on stdin, one JSON object: file -> its objects, as
+# {kind, ns, name, id} (the items of a List are objects); id is Checkov's name of it, "" when it leaves the object out:
+# an empty namespace is None, and an object without a name has its labels. A file that yq cannot read has none.
+chart_objects() {
+  local f
+  while IFS= read -r -d '' f; do
+    "${YQ_BIN:-yq}" -o=json -I=0 'explode(.)' "$1/${f}" 2>/dev/null | jq -sc --arg f "${f}" '{($f): [.[] | objects
+      | if .kind == "List" then (.items // [])[] | objects else . end | select(has("apiVersion") and has("kind"))
+      | (.metadata | objects // {}) as $m | {kind, ns: ($m.namespace // "default" | tostring), name: ($m.name // "" | tostring)}
+      | .id = ((if ($m | has("namespace")) and $m.namespace == null then "None" else .ns end) as $ns
+          | (if .name != "" then .name else [$m.labels | objects | to_entries[] | "\(.key)-\(.value // "None")"] | join(".") end)
+          | if . == "" then "" else "\($ns).\(.)" end) | if .id != "" then .id = "\(.kind).\(.id)" else . end]}' 2>/dev/null ||
+      jq -nc --arg f "${f}" '{($f): []}'
+  done | jq -sc 'add // {}'
+}
+# chart_dep_lines FILE KEY: for each dependency of the Chart.yaml FILE, "KEY<its folder under charts/> TAB its line".
+chart_dep_lines() {
+  local name line
+  while IFS=$'\t' read -r name line; do [[ -z "${line}" ]] || printf '%s%s\t%s\n' "$2" "${name}" "${line}"; done < <(
+    "${YQ_BIN:-yq}" -r '(.dependencies // [])[] | [(.alias // .name), (. | line)] | @tsv' "$1" 2>/dev/null || true
+  )
+}

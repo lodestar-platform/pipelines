@@ -127,12 +127,17 @@ seen="$CHECKOV_SEEN"; [ "$chart" -eq 0 ] || seen="$CHART_SEEN"
 # leaves out the passed checks; CHECKOV_PASSED_BAD / CHART_PASSED_BAD makes the records unreadable.
 passed="$(while IFS= read -r f; do
   case "$f" in *.yaml|*.yml|*.json) ;; *) continue ;; esac
-  grep -qE '^kind:[[:space:]]*(Pod|Deployment|StatefulSet|DaemonSet|Job|CronJob)[[:space:]]*$|"kind"[[:space:]]*:[[:space:]]*"(Pod|Job)"' "$f" || continue
+  grep -qE '^kind:[[:space:]]*"?(Pod|Deployment|StatefulSet|DaemonSet|Job|CronJob)"?[[:space:]]*$|"kind"[[:space:]]*:[[:space:]]*"(Pod|Job)"' "$f" || continue
   ! grep -q '{{' "$f" || continue
   ! grep -q ': !' "$f" || continue
   case "$f" in *.json) grep -q '"apiVersion"' "$f" || continue ;; *) grep -q '^apiVersion:' "$f" || continue ;; esac
   yq e true "$f" >/dev/null 2>&1 || continue
   jq -nc --arg p "/${f#./}" '{check_id:"CKV_K8S_1",file_path:$p}'
+  # and, as the real tool, one record for each object that has a name (no number) or labels, not for one with
+  # generateName only
+  yq -o=json -I=0 . "$f" | jq -c --arg p "/${f#./}" 'objects | .kind as $k | .metadata | select((.name | type) != "number" and (.name != null or .labels != null))
+    | (if has("namespace") then .namespace // "None" else "default" end) as $ns
+    | {check_id:"CKV_K8S_1",file_path:$p,resource:"\($k).\($ns).\(.name // ([.labels | to_entries[] | "\(.key)-\(.value)"] | join(".")))"}'
 done < "$seen" | jq -sc .)"
 if [ "$chart" -eq 0 ]; then [ -z "${CHECKOV_PASSED_BAD:-}" ] || passed='"oops"'; else [ -z "${CHART_PASSED_BAD:-}" ] || passed='"oops"'; fi
 # CloudFormation (the repository scan only). A YAML template that does not parse is dropped without a
@@ -544,7 +549,7 @@ _results() { jq '[.runs[].results[]] | length' "${SEC_OUTPUT_DIR}/iac/iac.sarif"
   [ ! -s "${CHECKOV_ARGV}" ]
 }
 
-@test "a rendered file <number>/<chart name>/<path> is <chart directory>/<path>: dots, spaces, a name that ends like its directory, the root chart; a dependency chart's results are dropped and counted" {
+@test "a rendered file <number>/<chart name>/<path> is <chart directory>/<path>: dots, spaces, a name that ends like its directory, the root chart; a dependency chart's results are at its Chart.yaml and counted" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   _stub_checkov 0
   root="$(_repo_raw)"
@@ -557,10 +562,10 @@ _results() { jq '[.runs[].results[]] | length' "${SEC_OUTPUT_DIR}/iac/iac.sarif"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "${status}" -eq 0 ]
   [ "$(_status)" = "RED" ]
-  [ "$(_uris)" = "charts/app.v2/templates/a.yaml charts/b%20c%2A/templates/a.yaml charts/my-app/templates/my%20pod.yaml" ]
+  [ "$(_uris)" = "charts/app.v2/templates/a.yaml charts/b%20c%2A/templates/a.yaml charts/my-app/Chart.yaml charts/my-app/Chart.yaml charts/my-app/templates/my%20pod.yaml" ]
   jq -e '[.runs[].results[].message.text] | index("m Resources: Pod.default.s")' "${SEC_OUTPUT_DIR}/iac/iac.sarif" >/dev/null
   [ "$(yq -r '.dependency_results' "${SEC_OUTPUT_DIR}/iac/report.json")" -eq 2 ]
-  [[ "${output}" == *"dropped 2 result(s) in a dependency chart, not scanned here"* ]]
+  [[ "${output}" == *"2 result(s) of a packaged chart are reported at the Chart.yaml that depends on it"* ]]
   root2="${BATS_TEST_TMPDIR}/rootchart"
   _chart "${root2}" . top
   export CHART_URIS="0/top/templates/b.yaml"
@@ -569,7 +574,7 @@ _results() { jq '[.runs[].results[]] | length' "${SEC_OUTPUT_DIR}/iac/iac.sarif"
   [ "$(_uris)" = "templates/b.yaml" ]
 }
 
-@test "an umbrella chart: a subchart committed under charts/ in a directory named like it is reported on its own files; an aliased one is a dependency" {
+@test "an umbrella chart: a subchart committed under charts/ in a directory named like it is reported on its own files; an aliased one is a dependency, at the parent's Chart.yaml" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   _stub_checkov 0
   root="$(_repo_raw)"
@@ -579,7 +584,7 @@ _results() { jq '[.runs[].results[]] | length' "${SEC_OUTPUT_DIR}/iac/iac.sarif"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "${status}" -eq 0 ]
   [ "$(_status)" = "RED" ]
-  [ "$(_uris)" = "deploy/app/charts/api/templates/a.yaml deploy/app/templates/b.yaml" ]
+  [ "$(_uris)" = "deploy/app/Chart.yaml deploy/app/Chart.yaml deploy/app/charts/api/templates/a.yaml deploy/app/templates/b.yaml" ]
   jq -e '[.runs[].results[].message.text] | index("m Resources: Pod.default.api")' "${SEC_OUTPUT_DIR}/iac/iac.sarif" >/dev/null
   [ "$(yq -r '.dependency_results' "${SEC_OUTPUT_DIR}/iac/report.json")" -eq 2 ]
 }
@@ -1035,7 +1040,11 @@ re.compile("|".join(f"({paths})"))' "${CHECKOV_ARGV}"
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   root="$(_repo)"
   _stub_checkov 0
-  export CHART_URIS="0/app/charts/redis/templates/a.yaml 0/app/charts/redis/templates/b.yaml"
+  git -C "${root}" init -q
+  git -C "${root}" add .
+  printf '%s\n' "kind: Pod" >"${root}/deploy/new1.yaml"
+  printf '%s\n' "kind: Pod" >"${root}/deploy/new2.yaml"
+  export CHECKOV_EXIT=1 CHECKOV_URIS="deploy/new1.yaml deploy/new2.yaml"
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   [ "${status}" -eq 0 ]
   [ "$(_status)" = "RED" ]
@@ -2086,4 +2095,116 @@ STUB
   export CHECKOV_MODE=object
   PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
   grep -qF '/lib/charts/app --output-dir' "${HELM_ARGV}"
+}
+
+# _lines — each result as "uri line fingerprint message", sorted.
+_lines() {
+  jq -r '.runs[].results[] | [.locations[0].physicalLocation.artifactLocation.uri, .locations[0].physicalLocation.region.startLine,
+    .partialFingerprints.primaryLocationLineHash // "-", .message.text] | join(" | ")' "${SEC_OUTPUT_DIR}/iac/iac.sarif" | LC_ALL=C sort
+}
+
+# _pod FILE NAME... — a file with one Pod for each NAME; "-" is a Pod that has generateName only.
+_pod() {
+  local file="$1" n
+  shift
+  : >"${file}"
+  for n in "$@"; do
+    [ "${n}" = - ] && n='generateName: gen-' || n="name: ${n}"
+    printf -- '---\napiVersion: v1\nkind: Pod\nmetadata:\n  %s\n' "${n}" >>"${file}"
+  done
+}
+
+@test "a finding in a packaged dependency is at the wrapper's Chart.yaml, at the dependency's line, one for each rule and resource" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stub_checkov 0
+  root="$(_repo)"
+  printf '%s\n' 'dependencies:' '  - name: redis' '    version: 1.0.0' '  - name: cache' '    alias: kv' '    version: 1.0.0' >>"${root}/charts/my-app/Chart.yaml"
+  export CHART_URIS="0/app/charts/redis/templates/a.yaml|Deployment.default.r1 0/app/charts/redis/templates/a.yaml|Deployment.default.r2 0/app/charts/kv/templates/a.yaml|Deployment.ns.k 0/app/charts/unlisted/templates/a.yaml|Job.default.u"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 0 ]
+  [ "$(_status)" = "RED" ]
+  [ "$(_lines)" = "charts/my-app/Chart.yaml | 1 | unlisted:Job/default/u | m Resource: Job/default/u, of the packaged chart unlisted
+charts/my-app/Chart.yaml | 5 | redis:Deployment/default/r1 | m Resource: Deployment/default/r1, of the packaged chart redis
+charts/my-app/Chart.yaml | 5 | redis:Deployment/default/r2 | m Resource: Deployment/default/r2, of the packaged chart redis
+charts/my-app/Chart.yaml | 7 | kv:Deployment/ns/k | m Resource: Deployment/ns/k, of the packaged chart kv" ]
+}
+
+@test "a rendered file with several objects has one result for each rule and resource; a file with one keeps its shape" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stub_checkov 0
+  root="$(_repo)"
+  _pod "${root}/charts/my-app/templates/a.yaml" one two.x
+  _pod "${root}/charts/my-app/templates/b.yaml" b
+  export CHART_URIS="0/app/templates/a.yaml|Pod.default.one 0/app/templates/a.yaml|Pod.default.two.x 0/app/templates/a.yaml|Pod.default.one.app-v2 0/app/templates/b.yaml|Pod.default.b"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 0 ]
+  [ "$(_status)" = "RED" ]
+  [ "$(_lines)" = "charts/my-app/templates/a.yaml | 1 | Pod/default/one | m Resource: Pod/default/one
+charts/my-app/templates/a.yaml | 1 | Pod/default/two.x | m Resource: Pod/default/two.x
+charts/my-app/templates/b.yaml | 1 | - | m Resources: Pod.default.b" ]
+}
+
+@test "packaged and multi-object findings leave the verdict as it was: RED and exit 1" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stub_checkov 0
+  root="$(_repo)"
+  _pod "${root}/charts/my-app/templates/a.yaml" one two
+  export SCAN_ADVISORY=0 CHART_URIS="0/app/templates/a.yaml|Pod.default.one 0/app/charts/redis/templates/a.yaml|Pod.default.r"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 1 ]
+  [ "$(_status)" = "RED" ]
+  [ "$(yq -r '.failed' "${SEC_OUTPUT_DIR}/iac/report.json")" -eq 2 ]
+}
+
+@test "objects that Checkov names in its own way are read: an empty namespace, labels for a name, quotes" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stub_checkov 0
+  root="$(_repo)"
+  _pod "${root}/charts/my-app/templates/a.yaml" one
+  printf -- '---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: n\n  namespace:\n' >>"${root}/charts/my-app/templates/a.yaml"
+  printf -- '---\napiVersion: v1\nkind: "Job"\nmetadata:\n  generateName: g-\n  labels: {app: x, tier: "2"}\n' >>"${root}/charts/my-app/templates/a.yaml"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 0 ]
+  [ "$(_status)" = "GREEN" ]
+}
+
+@test "an unread object is named also when its kind is in quotes or its name a number, without control characters" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stub_checkov 0
+  root="$(_repo)"
+  local n=0 bad
+  for bad in 'generateName: g-' 'name: 123' 'generateName: "a"
+  namespace: "x\0y"'; do
+    n=$((n + 1))
+    printf -- '---\napiVersion: v1\nkind: "Pod"\nmetadata:\n  %s\n' 'name: one' "${bad}" >"${root}/charts/my-app/templates/${n}.yaml"
+  done
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 3 ]
+  [ "$(jq -r '.unscanned[] | "\(.path | split("/")[-1]) \(.reason)"' "${SEC_OUTPUT_DIR}/iac/report.json" | sort)" = "1.yaml Checkov did not read Pod/default/(no name) in it
+2.yaml Checkov did not read Pod/default/123 in it
+3.yaml Checkov did not read Pod/x?y/(no name) in it" ]
+}
+
+@test "two objects of one name keep their pods' findings apart" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stub_checkov 0
+  root="$(_repo)"
+  _pod "${root}/charts/my-app/templates/a.yaml" web
+  printf -- '---\napiVersion: v1\nkind: Job\nmetadata:\n  name: web\n' >>"${root}/charts/my-app/templates/a.yaml"
+  export CHART_URIS="0/app/templates/a.yaml|Pod.default.web.app-a 0/app/templates/a.yaml|Pod.default.web.app-b"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "$(_lines | cut -d'|' -f3)" = " Pod/default/web.app-a 
+ Pod/default/web.app-b " ]
+}
+
+@test "one object that Checkov does not read in a rendered file of several is named, and nothing is uploaded" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stub_checkov 0
+  root="$(_repo)"
+  _pod "${root}/charts/my-app/templates/a.yaml" one -
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 3 ]
+  [ "$(_status)" = "INCOMPLETE" ]
+  [ "$(_runs)" -eq 0 ]
+  [ "$(jq -r '.unscanned[0] | "\(.path): \(.reason)"' "${SEC_OUTPUT_DIR}/iac/report.json")" = "0/app/templates/a.yaml: Checkov did not read Pod/default/(no name) in it" ]
 }

@@ -550,31 +550,65 @@ def k8s(args: list[str]) -> None:
     of_base(base, ignore, "Kubescape takes the old one")
 
 
-def skipped(folder: Path) -> Counter:
-    """(check, file, resource) of each check that Checkov says it skipped."""
+def records(folder: Path) -> tuple[Counter, set[tuple[str, str]] | None]:
+    """(check, file, resource) of each check that Checkov says it skipped, and the (file, resource)
+    of each object it read: None when one may be missing (not all read, or no passed checks)."""
     listed = folder / "charts"
     charts = listed.read_text(encoding="utf-8").split("\0") if listed.is_file() else []
     found: Counter = Counter()
+    objects: set[tuple[str, str]] = set()
+    whole = status_of(folder / "report.json") in ("GREEN", "RED")
+    whole = whole and not unscanned(folder / "report.json")
     for name in ("checkov.json", "checkov-charts.json"):
         if not (folder / name).is_file():
+            whole = whole and name == "checkov-charts.json" and not any(charts)
             continue
         data = json.loads((folder / name).read_text(encoding="utf-8"))
         for block in data if isinstance(data, list) else [data]:
-            for one in block.get("results", {}).get("skipped_checks", []):
-                file = re.sub(r"^(\./|/)+", "", one["file_path"])
-                if name == "checkov-charts.json":
-                    # The render's folders are numbers, which a new chart moves.
-                    number, _, rest = file.partition("/")
-                    file = f"{charts[int(number)]}: {rest}"
-                found[one["check_id"], file, one["resource"]] += 1
-    return found
+            results = block.get("results", {})
+            whole = whole and (not results or "passed_checks" in results)
+            for kind in ("passed_checks", "failed_checks", "skipped_checks"):
+                for one in results.get(kind, []):
+                    file = re.sub(r"^(\./|/)+", "", one["file_path"])
+                    if name == "checkov-charts.json":
+                        # The render's folders are numbers, which a new chart moves.
+                        number, _, rest = file.partition("/")
+                        file = f"{charts[int(number)]}: {rest}"
+                    objects.add((file, one["resource"]))
+                    if kind == "skipped_checks":
+                        found[one["check_id"], file, one["resource"]] += 1
+    return found, objects if whole else None
+
+
+def new_skips(head: Path, base: Path) -> Counter:
+    """The new skips, less those of an object that moved to another file, as into a library chart
+    that renders all from one: it is gone from its old file, and its new file did not have it.
+    Objects are told apart by name only, so each one that left its file must have had the skip."""
+    (now, here), (before, there) = records(head), records(base)
+    new, gone = now - before, before - now
+    if here is None or there is None:
+        return new
+    left = Counter()
+    for (check, file, resource), count in gone.items():
+        if (file, resource) not in here:
+            left[check, resource] += count
+    for file, resource in there - here:
+        for check in {check for check, one in left if one == resource}:
+            if not before[check, file, resource]:
+                left[check, resource] = 0
+    for check, file, resource in sorted(new):
+        if (file, resource) not in there:
+            kept = min(new[check, file, resource], left[check, resource])
+            new[check, file, resource] -= kept
+            left[check, resource] -= kept
+    return +new
 
 
 def skips(args: list[str]) -> None:
     head, base = Path(args[0]), Path(args[1])
     if not (head / "checkov.json").is_file():
         raise Refused("Checkov left no records: what it skipped cannot be judged")
-    new = sorted(skipped(head) - skipped(base))
+    new = sorted(new_skips(head, base))
     for check, file, resource in new:
         summary(f"new skip: `{shown(check)}` of `{shown(resource)}` in `{shown(file)}`")
     if new:

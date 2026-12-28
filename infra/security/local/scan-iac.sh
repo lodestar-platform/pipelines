@@ -412,6 +412,24 @@ _unread() {
     printf '%s\0%s\0' "${f}" "${why}" >>"${tmp}/unscanned"
   done <"${tmp}/norecord"
 }
+# _unread_objects JSON -- a rendered file with several objects can lose one without a word, while its records name the
+# file: each of its workloads must have a record of its own. Needs the passed checks (see _unread).
+_unread_objects() {
+  [ "$(jq -r '[if type == "array" then .[] else . end | select(.check_type? == "kubernetes") | (.results // {}) | has("passed_checks")] | all' "$1")" = true ] || return 0
+  jq -j --slurpfile o "${tmp}/objects.json" '
+    def shown: tostring | explode | map(if . < 32 or . == 127 then 63 else . end) | implode;
+    [(if type == "array" then .[] else . end) | select(.check_type? == "kubernetes") | (.results // {})
+     | ((.passed_checks // []) + (.failed_checks // []) + (.skipped_checks // []))[]
+     | {key: ((.file_path | tostring | sub("^(\\./|/)+"; "")) + " " + (.resource | tostring)), value: true}] | from_entries as $rec
+    | $o[0] | keys[] as $f | .[$f] | select(length > 1) | .[]
+    | select(.kind | IN("Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController", "Job", "CronJob"))
+    | select(.id == "" or ($rec[$f + " " + .id] | not))
+    | $f, "\u0000", "Checkov did not read \(.kind)/\(.ns | shown)/\(if .name == "" then "(no name)" else .name | shown end) in it", "\u0000"' \
+    "$1" >>"${tmp}/unscanned" || {
+      tool_error=1
+      error "checkov tool error: its records in ${1##*/} cannot be read"
+    }
+}
 # _not_cfn PATH — PATH, relative to the repository, is not in the list of CloudFormation templates.
 # A list that cannot be read is a tool error, not "no template".
 _not_cfn() {
@@ -465,6 +483,7 @@ if [ -n "${helm_bin}" ]; then
     printf '%s\0%s\0' "${_f}" "a template that no render has; leave it out with exceptions.checkov_paths" >>"${tmp}/unscanned"
   done < <(_py kept "${REPO_ROOT}" "${tmp}" <"${tmp}/missed")
   _py rendered "${REPO_ROOT}" "${tmp}" >"${tmp}/rendered"
+  (cd "${tmp}/render" && find . -type f -print0 | sed -z 's|^\./||') | chart_objects "${tmp}/render" >"${tmp}/objects.json"
   {
     IFS= read -r -d '' rendered_kind
     while IFS= read -r -d '' _f; do unread+=("${_f}"); done
@@ -578,10 +597,12 @@ if [ "${helm_state}" = "scanned" ]; then
     error "checkov tool error: the rendered charts hold workloads, but Checkov read 0 resources from them"
   elif [ "${tool_error}" -eq 0 ]; then
     _unread "${out_abs}/checkov-charts.json" "${tmp}/rendered_workloads" "${tmp}/render" "Checkov read no resource in this rendered file; leave its template out with exceptions.checkov_paths" 0
+    _unread_objects "${out_abs}/checkov-charts.json"
   fi
 else
   printf '%s\n' '{"runs":[]}' >"${tmp}/iac-charts.sarif.json"
   printf '%s\n' '[]' >"${tmp}/checkov-charts.json"
+  printf '%s\n' '{}' >"${tmp}/objects.json"
 fi
 charts_json="${tmp}/checkov-charts.json"
 [ "${helm_state}" != "scanned" ] || charts_json="${out_abs}/checkov-charts.json"
@@ -640,9 +661,12 @@ fi
 # existing untracked one (dropped and counted); anything else is ERROR. A rendered file
 # <n>/<chart name>/<path> is <directory of chart n>/<path>, which must be a known file
 # (else ERROR); under <n>/<chart name>/charts/ it is that file when known (a committed
-# subchart in a directory named like it), else a dependency chart, dropped and counted.
+# subchart in a directory named like it), else a dependency chart: at the Chart.yaml of
+# chart n, at that dependency's line (else 1), one per rule and resource, counted.
 # Suppressed results are left out. Chart results: one per rule and template, line 1, the
-# resources in the message. One run (code scanning takes one per category): the rules are
+# resources in the message; a rendered file with several objects has one per rule and
+# resource. These and the dependencies' carry the resource as their fingerprint, so that a
+# new one is a new alert. One run (code scanning takes one per category): the rules are
 # merged and the rule indexes dropped. No fingerprint: the upload action adds the line hash.
 # Code scanning shows 5000 results of a run and rejects a run above 25000; far below here.
 untracked=0
@@ -651,7 +675,11 @@ suppressed=0
 if [ "${status}" = "RED" ] || [ "${status}" = "GREEN" ]; then
   charts_dir="${out_abs}"
   [ "${helm_state}" = "scanned" ] || charts_dir="${tmp}"
-  if jq -n --slurpfile rs "${out_abs}/iac.sarif.json" --slurpfile rj "${out_abs}/checkov.json" \
+  for _i in "${!charts[@]}"; do
+    chart_dep_lines "${REPO_ROOT}/${charts[${_i}]}Chart.yaml" "${_i}/"
+  done | jq -Rn '[inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}' >"${tmp}/deplines.json"
+  if jq -n --slurpfile objs "${tmp}/objects.json" --slurpfile lines "${tmp}/deplines.json" \
+    --slurpfile rs "${out_abs}/iac.sarif.json" --slurpfile rj "${out_abs}/checkov.json" \
     --slurpfile cs "${charts_dir}/iac-charts.sarif.json" --slurpfile cj "${charts_dir}/checkov-charts.json" \
     --rawfile files "${tmp}/known" --arg prefix "${git_prefix}" \
     --argjson dirs "$(jq -nc '$ARGS.positional' --args ${charts[@]+"${charts[@]}"})" \
@@ -676,16 +704,38 @@ if [ "${status}" = "RED" ] || [ "${status}" = "GREEN" ]; then
       def kept: map(select(._l.repo) | .locations[0].physicalLocation.artifactLocation = {uri: (($prefix | enc) + ._l.repo)} | del(.ruleIndex, ._l));
       ($rs[0] | results) as $r | ($cs[0] | results) as $c
       | ($r | open | place(repo_loc)) as $rp | ($c | open | place(chart_loc)) as $cp
-      | [$cj[0] | entries | .results.failed_checks[]? | {check_id, resource, uri: (.file_path | ltrimstr("/") | enc | chart_loc | .repo)}] as $cf
-      | ($cp | map(select(._l.repo)) | group_by([.ruleId, ._l.repo]) | map(.[0] | . as $x
-          | .message = {text: (.message.text + " Resources: " + ([$cf[] | select(.check_id == $x.ruleId and .uri == $x._l.repo) | .resource] | unique | join(", ")))}
-          | .locations[0].physicalLocation.region = {startLine: 1})) as $cg
+      | [$cj[0] | entries | .results.failed_checks[]? | (.file_path | ltrimstr("/") | enc) as $raw
+          | {check_id, resource, raw: $raw, uri: ($raw | chart_loc | .repo)}] as $cf
+      | ($objs[0] | with_entries(.key |= enc)) as $o
+      | ($lines[0] | with_entries(.key |= enc)) as $dl
+      # kind/namespace/name of a resource of Checkov, "Kind.namespace.name"; a pod of a workload has its labels after the
+      # name, which change with a release; they stay when two objects of the file have that name.
+      | def rid($file): . as $res | (capture("^(?<k>[^.]*)\\.(?<ns>[^.]*)\\.(?<rest>.*)$") // null)
+          | if . == null then $res else . as $p
+            | (if .k == "Pod" then [$o[$file][]?.name | select(. != "" and (. as $n | $p.rest == $n or ($p.rest | startswith($n + "."))))] | max_by(length) else null end) as $name
+            | "\(.k)/\(.ns)/\(if ([$o[$file][]? | select(.name == $name)] | length) > 1 then .rest else $name // .rest end)" end;
+        def ids($rule; $raw): [$cf[] | select(.check_id == $rule and .raw == $raw) | .resource | rid($raw)] | unique;
+        def one($id; $text): .message = {text: (.message.text + $text)} | .partialFingerprints = {primaryLocationLineHash: $id};
+        ($cp | map(select(._l.repo)) | group_by([.ruleId, ._l.repo]) | map(.[0] | (uri) as $raw
+          | .locations[0].physicalLocation.region = {startLine: 1} | . as $x
+          | if (($o[$raw] // []) | length) > 1 and (ids($x.ruleId; $raw) | length) > 0 then
+              ids($x.ruleId; $raw)[] as $id | $x | one($id; " Resource: " + $id)
+            else
+              .message = {text: (.message.text + " Resources: " + ([$cf[] | select(.check_id == $x.ruleId and .uri == $x._l.repo) | .resource] | unique | join(", ")))}
+            end)) as $cg
+      # An object of a packaged dependency has no file of the project: the Chart.yaml that depends on it.
+      | ($cp | map(select(._l.dep)) | group_by([.ruleId, ._l.dep]) | map(.[0] | . as $x | ($x._l.dep | split("/")) as $s | ($x._l.dep) as $raw
+          | (ids($x.ruleId; $raw) | if length == 0 then [null] else . end)[] as $id | $x
+          | .locations = [{physicalLocation: {artifactLocation: {uri: (($prefix | enc) + $d[$s[0] | tonumber] + "Chart.yaml")},
+              region: {startLine: ($dl[$s[0] + "/" + $s[3]] // 1)}}}]
+          | one($s[3] + ":" + ($id // ($s[3:] | join("/"))); (if $id then " Resource: \($id)," else "" end) + " of the packaged chart " + $s[3])
+          | del(.ruleIndex, ._l)) | unique_by([.ruleId, .locations, .partialFingerprints])) as $dg
       | {suppressed: (($r + $c | length) - ($r + $c | open | length)), total: ($r + $c | open | length),
          untracked: [$rp[]._l.untracked // empty], deps: [$cp[]._l.dep // empty], bad: [$cp[]._l.bad // empty] | unique,
          agree: (($r | open | length) >= ($rj[0] | failed) and ($c | open | length) >= ($cj[0] | failed)),
          sarif: {version: "2.1.0", runs: [($rs[0].runs[0] // $cs[0].runs[0] // {tool: {driver: {name: "Checkov"}}})
            | .tool.driver.rules = ([$rs[0], $cs[0] | .runs[].tool.driver.rules[]?] | unique_by(.id))
-           | .results = ($rp + $cg | kept)]}}' >"${tmp}/merged.json" 2>"${tmp}/jq.err"; then
+           | .results = ($rp + $cg | kept) + $dg]}}' >"${tmp}/merged.json" 2>"${tmp}/jq.err"; then
     jq -j '.untracked | unique | map(. + "\u0000") | add // ""' "${tmp}/merged.json" | _py exists "${REPO_ROOT}" "${tmp}" >"${tmp}/missing"
     read -r total untracked deps suppressed agree kept <<<"$(jq -r '[.total, (.untracked | length), (.deps | length), .suppressed, .agree, (.sarif.runs[0].results | length)] | @tsv' "${tmp}/merged.json")"
     bad="$(jq -r '.bad | join(", ")' "${tmp}/merged.json")"
@@ -702,7 +752,7 @@ if [ "${status}" = "RED" ] || [ "${status}" = "GREEN" ]; then
       # Something not scanned: the empty SARIF stays, so open alerts stay open. The findings are in the JSON reports.
       [ "${unscanned_count}" -gt 0 ] || jq '.sarif' "${tmp}/merged.json" >"${merged_sarif}"
       [ "${untracked}" -eq 0 ] || warn "checkov: dropped ${untracked} result(s) in files git does not track"
-      [ "${deps}" -eq 0 ] || warn "checkov: dropped ${deps} result(s) in a dependency chart, not scanned here"
+      [ "${deps}" -eq 0 ] || log "checkov: ${deps} result(s) of a packaged chart are reported at the Chart.yaml that depends on it"
       [ "${status}" != "RED" ] || [ "${kept}" -gt 0 ] || [ "${unscanned_count}" -gt 0 ] || warn "checkov: nothing kept (all ${total} result(s) dropped): the upload carries an empty run"
     fi
   else
@@ -726,7 +776,7 @@ jq -n \
   --argjson resources "${resource_count}" \
   --argjson failed "${failed_count}" \
   --argjson parsing "${parse_count}" \
-  --argjson dropped "$((untracked + deps))" \
+  --argjson dropped "${untracked}" \
   --argjson deps "${deps}" \
   --argjson suppressed "${suppressed}" \
   --argjson unread "${#unread[@]}" \
