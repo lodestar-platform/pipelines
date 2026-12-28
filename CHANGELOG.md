@@ -6,6 +6,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-28
+
 ### Fixed
 
 - **Findings in a packaged chart reach code scanning.** `iac-scan` and `kubernetes-scan` dropped a finding in a chart
