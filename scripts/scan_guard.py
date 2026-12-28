@@ -27,6 +27,8 @@ Usage: scan_guard.py KIND [ARG...], in the project's checkout with its whole his
                     `incomplete` beside it, or where code scanning is not enabled
   verdict NAME REPORT CODE   end with a scanner script's verdict: green needs exit 0 and GREEN; for
                     a scan of REPORTED also findings of a scan that finished
+                    OSV-Scanner and GuardDog may also skip when neither the commit nor its
+                    base tracks a manifest or lockfile
 
 On a pull request every setting is read from the base: from the base commit towards the default
 branch, else from the default branch. A comment that skips a check is refused when the base does
@@ -74,6 +76,24 @@ CALLED = re.compile(r"\./\.github/workflows/[^/]+\.ya?ml")
 LOCKS = ("uv.lock", "poetry.lock", "pyproject.toml", "package.json", "pnpm-lock.yaml")
 LOCKS += ("package-lock.json", "yarn.lock", "go.mod", "Cargo.lock")
 
+
+# The names of the manifests and lockfiles that pip-audit, OSV-Scanner and GuardDog know, and the
+# manifests beside those lockfiles. A name too many only keeps a job red. Not Chart.lock: none of
+# them reads it.
+DEPENDENCIES = re.compile(
+    r"""(requirements.*\.txt | pyproject\.toml | setup\.(py|cfg) | Pipfile(\.lock)?
+    | (uv|poetry|pdm)\.lock | pylock.*\.toml
+    | package(-lock)?\.json | npm-shrinkwrap\.json | pnpm-lock\.yaml | yarn\.lock | bun\.lockb?
+    | deno\.(jsonc?|lock) | composer\.(json|lock) | Gemfile(\.lock)? | gems\.(rb|locked)
+    | Cargo\.(toml|lock) | go\.mod | conanfile\.(txt|py) | conan\.lock | mix\.(exs|lock)
+    | pom\.xml | build\.gradle(\.kts)? | .*gradle\.lockfile | verification-metadata\.xml
+    | pubspec\.(yaml|lock) | renv\.lock | packages\.(config|lock\.json) | .*\.(cs|fs|vb)proj
+    | .*\.deps\.json | .*\.cabal | cabal\.project\.freeze | stack\.yaml(\.lock)?
+    | Package\.(swift|resolved) | Podfile(\.lock)? | bom\.(json|xml) | .*\.(cdx|spdx)(\..*)?)""",
+    re.IGNORECASE | re.VERBOSE,
+)
+# The advisory scanners that end SKIPPED with nothing to read. pip-audit decides for itself.
+SKIPPING = ("osv-scanner", "guarddog")
 
 # Scans whose findings are only reported: ZAP says nothing about what is new.
 REPORTED = ("dast",)
@@ -629,6 +649,19 @@ def upload(args: list[str]) -> None:
     output(upload=str(enabled).lower())
 
 
+def without_dependencies() -> bool:
+    """Whether neither the commit under test nor its base tracks anything that the scanners could
+    have read. A submodule's files are not listed, so it counts as something."""
+    commits = ["HEAD", trusted()]
+    if pull_request():
+        commits.append(commit_of(os.environ.get("BASE_SHA", "")))
+    return not any(
+        mode == "160000" or DEPENDENCIES.fullmatch(name.rpartition("/")[2])
+        for commit in commits
+        for name, mode in files(commit).items()
+    )
+
+
 def verdict(args: list[str]) -> int:
     name, report, code = args[0], Path(args[1]), int(args[2])
     status = status_of(report)
@@ -639,6 +672,16 @@ def verdict(args: list[str]) -> int:
                 "kubescape: off: nothing to scan, no chart and no manifest; an empty run is "
                 "uploaded, which closes this category's old alerts"
             )
+            return 0
+    if name in SKIPPING and status == "SKIPPED" and code == 3 and not unscanned(report):
+        if without_dependencies():
+            line = "nothing to scan: this repository tracks no dependency manifest or lockfile"
+            print(f"::notice title={name}::{line}")
+            summary(f"{name}: {line}")
+            if name == "osv-scanner":  # a complete run without findings, as pip-audit's
+                scan = {"tool": {"driver": {"name": name, "rules": []}}, "results": []}
+                text = json.dumps({"version": "2.1.0", "runs": [scan]})
+                (report.parent / "osv.sarif").write_text(text, encoding="utf-8")
             return 0
     if name in REPORTED and status == "RED" and code in (0, 1):
         line = "findings, which are only reported; the artifact holds them"

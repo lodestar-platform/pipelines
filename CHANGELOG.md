@@ -6,6 +6,13 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- **The advisory scanners are not red when there is nothing to scan.** In a repository that tracks no dependency manifest
+  or lockfile, such as a repository of Helm charts, `OSV-Scanner` and `GuardDog` are green with a notice. On a pull
+  request the base must track none either, so a lockfile that the change removes still fails. A manifest without a
+  lockfile, a file that was not read, a tool error and a finding fail as before ([docs/gates.md](docs/gates.md)).
+
 ## [1.4.0] - 2026-12-28
 
 ### Added

@@ -369,6 +369,98 @@ def test_only_a_green_report_with_exit_0_is_green(repo, tmp_path, status, code, 
     assert "scan" in done.summary
 
 
+# a repository that tracks no dependency file: OSV-Scanner and GuardDog have nothing to scan
+
+CHARTS = {
+    "charts/a/Chart.yaml": "name: a\n",
+    "charts/a/Chart.lock": "dependencies: []\n",
+    "charts/a/templates/lock.yaml": "a: b\n",
+}
+NOTHING = "nothing to scan: this repository tracks no dependency manifest or lockfile"
+
+
+def judge(repo, tmp_path, event, name, **report):
+    path = tmp_path / "scan/report.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"status": "SKIPPED", **report}))
+    return guard(repo, event, "verdict", name, str(path), "3")
+
+
+@pytest.mark.parametrize("name", ["osv-scanner", "guarddog"])
+@pytest.mark.parametrize("on", ["pull_request", "push"])
+def test_without_any_dependency_file_the_scanner_is_green_and_says_so(repo, tmp_path, name, on):
+    base = repo.commit(CHARTS)
+    repo.commit({"b": "b\n"})
+    event = repo.pull_request(base) if on == "pull_request" else repo.main()
+    done = judge(repo, tmp_path, event, name)
+    assert done.returncode == 0, done.said
+    assert f"{name}: {NOTHING}" in done.summary
+    assert f"::notice title={name}::{NOTHING}" in done.stdout
+    findings = tmp_path / "scan/osv.sarif"
+    assert findings.exists() is (name == "osv-scanner")
+    if findings.exists():
+        # A complete run without findings: it is uploaded, as pip-audit's is.
+        (run,) = json.loads(findings.read_text())["runs"]
+        assert run["results"] == [] and run["tool"]["driver"]["name"] == "osv-scanner"
+
+
+@pytest.mark.parametrize(
+    "file",
+    ["uv.lock", "web/pnpm-lock.yaml", "package.json", "a/b/pyproject.toml", "requirements-dev.txt"]
+    + ["go.mod", "Cargo.toml", "Gemfile.lock", "pom.xml", "x/gradle.lockfile", "a.deps.json"]
+    + ["package-lock.json", "yarn.lock", "bun.lock", "composer.json", "Pipfile", "setup.py"]
+    + ["packages.lock.json", "App.csproj", "stack.yaml.lock", "bom.json", "sbom.spdx.json"],
+)
+@pytest.mark.parametrize("name", ["osv-scanner", "guarddog"])
+def test_a_tracked_manifest_or_lockfile_keeps_a_skipped_scan_red(repo, tmp_path, name, file):
+    repo.commit({**CHARTS, file: "x\n"})
+    done = judge(repo, tmp_path, repo.main(), name)
+    assert done.returncode == 3, done.said
+    assert NOTHING not in done.summary
+    assert not (tmp_path / "scan/osv.sarif").exists()
+
+
+@pytest.mark.parametrize("name", ["osv-scanner", "guarddog"])
+@pytest.mark.parametrize("to", ["main", "other"])
+def test_a_dependency_file_that_the_pull_request_removes_stays_red(repo, tmp_path, name, to):
+    base = repo.commit({**CHARTS, "uv.lock": "x\n"})
+    repo.git("update-ref", "refs/remotes/origin/main", base)
+    if to == "other":  # only the base branch has it, not the default branch
+        repo.git("update-ref", "refs/remotes/origin/main", repo.commit({"uv.lock": None}))
+        base = repo.commit({"uv.lock": "x\n"})
+    repo.commit({"uv.lock": None})
+    done = judge(repo, tmp_path, {**repo.pull_request(base), "BASE_REF": to}, name)
+    assert done.returncode == 3, done.said
+    assert NOTHING not in done.summary
+
+
+def test_a_submodule_could_hold_a_manifest_and_stays_red(repo, tmp_path):
+    sha = repo.commit(CHARTS)
+    repo.git("update-index", "--add", "--cacheinfo", f"160000,{sha},sub")
+    repo.git("commit", "-qm", "c")
+    assert judge(repo, tmp_path, repo.main(), "osv-scanner").returncode == 3
+
+
+@pytest.mark.parametrize(
+    ("name", "status", "code", "extra"),
+    [
+        ("osv-scanner", "INCOMPLETE", 3, {"unscanned": ["x: a link"]}),
+        ("osv-scanner", "SKIPPED", 3, {"unscanned": ["x: a link"]}),
+        ("guarddog", "ERROR", 1, {}),
+        ("guarddog", "RED", 1, {}),
+        ("osv-scanner", "SKIPPED", 2, {}),
+        ("pip-audit", "SKIPPED", 3, {}),
+    ],
+)
+def test_only_a_scan_with_nothing_to_read_is_excused(repo, tmp_path, name, status, code, extra):
+    repo.commit(CHARTS)
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"status": status, **extra}))
+    done = guard(repo, repo.main(), "verdict", name, str(path), str(code))
+    assert done.returncode == code, done.said
+    assert NOTHING not in done.summary
+
+
 # workflow hardening
 
 SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -570,7 +662,7 @@ def test_only_the_findings_of_a_complete_scan_are_kept_for_code_scanning(
 def test_only_kubescape_with_neither_chart_nor_manifest_is_off(
     repo, tmp_path, name, report, expected
 ):
-    repo.commit()
+    repo.commit({"package.json": "{}\n"})  # OSV-Scanner had something to read
     path = tmp_path / "report.json"
     path.write_text(json.dumps(report))
     done = guard(repo, repo.main(), "verdict", name, str(path), "3")
