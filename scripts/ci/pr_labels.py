@@ -56,7 +56,7 @@ def wanted(title: str, author: str, author_type: str, head: str) -> list[str]:
         labels.append("from: person")
     if found := TITLE.fullmatch(title):
         kind, scope, breaking = found.groups()
-        deps = "deps" in (scope or "").split(",")
+        deps = not {"deps", "deps-dev"}.isdisjoint((scope or "").split(","))
         labels.append("kind: " + ("deps" if deps else KINDS.get(kind, "other")))
         if breaking:
             labels.append("breaking")

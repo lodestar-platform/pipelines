@@ -130,6 +130,8 @@ def test_the_origin_is_the_author(login, kind, head, expected):
         ("build(docker): x", ["kind: ci"]),
         ("chore(deps): x", ["kind: deps"]),
         ("fix(deps): x", ["kind: deps"]),
+        ("chore(deps-dev): x", ["kind: deps"]),
+        ("build(deps-dev): x", ["kind: deps"]),
         ("feat(api,deps): x", ["kind: deps"]),
         ("chore: x", ["kind: other"]),
         ("refactor: x", ["kind: other"]),

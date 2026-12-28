@@ -506,7 +506,7 @@ than `pull_request` the job is skipped. A repository with an Actions allow-list 
 | `kind: fix` | `d73a4a` | `fix` |
 | `kind: docs` | `0075ca` | `docs` |
 | `kind: ci` | `fbca04` | `ci`, `build` |
-| `kind: deps` | `c5def5` | the scope `deps`, whatever the type |
+| `kind: deps` | `c5def5` | the scope `deps` or `deps-dev`, whatever the type |
 | `kind: other` | `ededed` | every other type |
 | `breaking` | `b60205` | `!` before the colon |
 
