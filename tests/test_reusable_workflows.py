@@ -357,6 +357,7 @@ def action(name: str) -> list:
         ("report-gates", "scripts/gate_report.py"),
         ("check-settings", "scripts/backend_settings.py"),
         ("check-pr-title", "scripts/ci/pr-title.sh"),
+        ("label-pull-request", "scripts/ci/pr_labels.py"),
         ("lint-migrations", "scripts/ci/squawk.sh"),
         ("check-api-compatibility", "scripts/ci/oasdiff.sh"),
     ],
@@ -1672,7 +1673,7 @@ def test_only_the_uploads_may_write_and_only_codeql_reads_the_alerts():
     writers = [p.name for p in WORKFLOWS.glob("reusable-*.yml") if ": write" in p.read_text()]
     # The release workflows write on a push alone: test_image_workflow.py, test_chart_workflow.py.
     releases = ["reusable-build-sign-attest.yml", "reusable-chart-release.yml"]
-    assert sorted(writers) == [*releases, "reusable-ci.yml", SECURITY]
+    assert sorted(writers) == [*releases, "reusable-ci.yml", "reusable-labels.yml", SECURITY]
 
 
 @pytest.mark.parametrize("name", [*CODEQL, "scorecard"])

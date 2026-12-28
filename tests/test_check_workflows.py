@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_workflows.py"
@@ -435,11 +436,13 @@ def test_d_continue_on_error_under_another_event_is_refused(tmp_path, on):
 
 
 def test_d_continue_on_error_under_call_and_dispatch_passes(tmp_path):
-    passed(one(tmp_path, with_on(f"on:\n  workflow_call:\n{SPEC}  workflow_dispatch:\n{SPEC}")))
+    on = f"on:\n  workflow_call:\n{SPEC}  workflow_dispatch:\n{SPEC}"
+    passed(one(tmp_path, with_on(RUN_NAME + on)))
 
 
 def test_d_another_event_without_continue_on_error_passes(tmp_path):
-    passed(one(tmp_path, step("- run: echo", SPEC).replace("on:\n", "on:\n  push:\n")))
+    text = step("- run: echo", SPEC).replace("on:\n", f"{RUN_NAME}on:\n  push:\n")
+    passed(one(tmp_path, text))
 
 
 # rule a: `$/` is an action of this repository, under .github/actions
@@ -703,3 +706,70 @@ def test_the_image_of_a_docker_action_needs_a_digest_in_every_mode(tmp_path, pro
     argv = [sys.executable, str(SCRIPT), "--root", str(tmp_path)]
     done = subprocess.run(argv + ["--project"] * project, capture_output=True, text=True)
     assert done.returncode == 1 and "rule a" in done.stdout, done.stdout + done.stderr
+
+
+RUN_NAME = (
+    "run-name: \"${{ github.event_name == 'pull_request' && format('PR #{0}: {1}', "
+    "github.event.pull_request.number, github.event.pull_request.title) || "
+    "github.event_name == 'schedule' && format('scheduled: {0}', github.workflow) || "
+    "github.event_name == 'workflow_dispatch' && format('by hand: {0}, {1}', github.workflow, "
+    "github.actor) || github.ref_type == 'tag' && "
+    "format('release {0}', github.ref_name) || '' }}\"\n"
+)
+
+
+def triggered(on: str, run_name: str = "") -> str:
+    return f"""\
+name: T
+{run_name}on: {on}
+permissions: {{}}
+jobs:
+  j:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {{}}
+    steps:
+      - run: echo
+"""
+
+
+@pytest.mark.parametrize(
+    "on", ["[push, pull_request]", "{schedule: [{cron: x}], workflow_dispatch: null}"]
+)
+def test_more_than_one_trigger_needs_the_run_name(tmp_path, on):
+    done = check(tmp_path, {"workflows/t.yml": triggered(on)})
+    assert done.returncode == 1 and "t.yml:1: rule g:" in done.stdout, done.stdout
+    assert check(tmp_path, {"workflows/t.yml": triggered(on, RUN_NAME)}).returncode == 0
+
+
+def test_another_run_name_is_not_that_line(tmp_path):
+    other = RUN_NAME.replace("by hand", "manual")
+    done = check(tmp_path, {"workflows/t.yml": triggered("[push, pull_request]", other)})
+    assert done.returncode == 1 and "rule g" in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize("on", ["push", "[pull_request]", "{workflow_call: null}"])
+def test_one_trigger_needs_no_run_name(tmp_path, on):
+    assert check(tmp_path, {"workflows/t.yml": triggered(on)}).returncode == 0
+
+
+@pytest.mark.parametrize("flag", ["--project", "--pins"])
+def test_in_another_repository_the_run_name_is_only_reported(tmp_path, flag):
+    check(tmp_path, {"workflows/t.yml": triggered("[push, pull_request]")})
+    done = subprocess.run(
+        [sys.executable, str(SCRIPT), "--root", str(tmp_path), flag],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout
+    assert "rule g (report only)" in done.stdout and "1 files, no problem" in done.stdout
+
+
+def test_the_docs_print_the_line():
+    assert RUN_NAME in (ROOT / "docs/README.md").read_text(encoding="utf-8")
+
+
+def test_the_run_name_reads_as_one_expression():
+    """A plain YAML scalar would be cut at ` #`."""
+    value = yaml.safe_load(RUN_NAME)["run-name"]
+    assert value.startswith("${{") and value.endswith("}}") and "PR #{0}" in value
