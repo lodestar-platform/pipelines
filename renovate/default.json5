@@ -41,6 +41,12 @@
       "addLabels": ["major"]
     },
     {
+      // A second Helm, pinned as the alias `helm3` in mise.toml, is there to prove that a chart still works on 3.x.
+      "description": "helm3 stays on 3.x",
+      "matchDepNames": ["helm3"],
+      "allowedVersions": "<4"
+    },
+    {
       // The tag is part of the identity that signs an image: verify-image.sh and the admission policy refuse a
       // shared workflow named by a commit or by a candidate (-rc) tag.
       "description": "Lodestar releases: at once, by final tag, never by commit or candidate",

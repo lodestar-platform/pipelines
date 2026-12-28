@@ -143,6 +143,16 @@ are named in a warning with the old and the new value. A `chart` block on the ba
 production release that must not render a development `ENV`. With `ci_tests` a missing target fails the gate. It runs
 with `CHART` and `SERVICE_NAME` set and the pinned helm and helm-unittest on `PATH`.
 
+Of [several charts](#a-repository-of-charts) (`charts-folder`), the gate runs the target twice for each chart, with
+Helm 3 and then with Helm 4, and fails when either run fails. It passes two variables to `make`:
+
+| Variable | What it is | Use it |
+|---|---|---|
+| `HELM` | the path of the Helm to test with | `"$(HELM)"` in a recipe, `"${HELM:-helm}"` in a script; a plain `helm` on `PATH` stays Helm 4 |
+| `RENDER_COMPARE` | [`render_compare.py`](#compare-two-renders) with a Python that has PyYAML, as shell words | `$(RENDER_COMPARE) a.yaml b.yaml` in a recipe; `eval "$RENDER_COMPARE \"\$a\" \"\$b\""` in a script |
+
+With one chart (`chart-directory`) the gate passes neither.
+
 #### A repository of charts
 
 A repository may hold only charts: several application and library charts, each a folder with its own version, and
@@ -203,8 +213,9 @@ The release is [Several charts in one repository](#several-charts-in-one-reposit
 #### Compare two renders
 
 `scripts/render_compare.py` answers whether a change of a chart, such as templates that move into a library, renders
-the same objects as before. It is not a gate: a project runs it itself, from a checkout of this repository at a release
-tag, with a Python that has PyYAML.
+the same objects as before. It is not a gate. The chart tests of a repository of charts get it as `RENDER_COMPARE`
+([The chart gate](#the-chart-gate)); elsewhere it runs from a checkout of this repository at a release tag, with a
+Python that has PyYAML.
 
 ```bash
 helm template t ./before -f values.yaml >before.yaml

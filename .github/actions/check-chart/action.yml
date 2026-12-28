@@ -2,8 +2,8 @@ name: Check the chart
 description: >-
   The chart gate: ct lint, every values file, kubeconform strict and offline and, as the `chart` block of project.yaml
   declares them (scripts/chart_settings.py), the CRD schemas against their pins, promtool and, last, the project's own
-  chart tests (make ci-chart-tests; a missing target fails). Only the guard of the chart libraries runs
-  after the project's code.
+  chart tests (make ci-chart-tests; a missing target fails; of several charts, once with Helm 3 and once with
+  Helm 4). Only the guard of the chart libraries runs after the project's code.
   The tools, their pins and the scripts are those of this action's commit; the workspace is the project's checkout with
   its whole history.
 inputs:
@@ -30,6 +30,12 @@ runs:
       run: |
         bash "$OWN/scripts/tools.sh" only helm kubeconform promtool yq ct helm-unittest
         bash "$OWN/scripts/tools.sh" k8s-openapi
+    - name: Install the pinned Helm 3, for the chart tests of a repository of charts
+      if: inputs.charts-folder != ''
+      shell: bash
+      env:
+        OWN: ${{ github.action_path }}/../../..
+      run: bash "$OWN/scripts/tools.sh" only helm3
     - name: Install PyYAML, yamllint and yamale
       shell: bash
       env:
@@ -132,15 +138,36 @@ runs:
         set -o pipefail
         DEPLOY_RELEASE="$SERVICE_NAME" bash "$OWN/scripts/ci/kubeconform.sh" | tee "$RUNNER_TEMP/kubeconform.txt"
         echo "- $(tail -n 1 "$RUNNER_TEMP/kubeconform.txt")" >>"$GITHUB_STEP_SUMMARY"
+    # One chart: the pinned helm on PATH. Several: once with each Helm version, which the target takes as HELM, with the
+    # comparison of two renders as RENDER_COMPARE (shell words, quoted for paths with spaces).
     - name: The project's chart tests (unit tests, golden renders, its own guards)
       if: steps.settings.outputs.ci-tests == 'true'
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
         CHART: ${{ inputs.chart-directory }}
+        CHARTS_FOLDER: ${{ inputs.charts-folder }}
         SERVICE_NAME: ${{ steps.release.outputs.name }}
       # HELM_PLUGINS is an argument of make, not its environment: a project's Makefile may set the variable for its own tools.
-      run: PATH="$OWN/.tools/bin:$PATH" make ci-chart-tests HELM_PLUGINS="$OWN/.tools/helm-plugins"
+      run: |
+        if [[ -z "${CHARTS_FOLDER:-}" ]]; then
+          PATH="$OWN/.tools/bin:$PATH" make ci-chart-tests HELM_PLUGINS="$OWN/.tools/helm-plugins"
+          exit
+        fi
+        compare="$(printf '%q -I %q' "$RUNNER_TEMP/pyyaml/bin/python" "$OWN/scripts/render_compare.py")"
+        helms=("$OWN/.tools/bin/helm3" "$OWN/.tools/bin/helm")
+        # Both versions are read before the project's code runs.
+        versions=("$("${helms[0]}" version --short)" "$("${helms[1]}" version --short)")
+        failed=0
+        for i in 0 1; do
+          echo "== make ci-chart-tests with Helm ${versions[i]}"
+          PATH="$OWN/.tools/bin:$PATH" make ci-chart-tests HELM_PLUGINS="$OWN/.tools/helm-plugins" \
+            HELM="${helms[i]}" RENDER_COMPARE="$compare" || {
+            echo "::error::ci-chart-tests failed with Helm ${versions[i]}"
+            failed=1
+          }
+        done
+        exit "$failed"
     - uses: $/.github/actions/check-chart-libraries
       with:
         guard: "true"

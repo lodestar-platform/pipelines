@@ -3,6 +3,7 @@
 import itertools
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -851,6 +852,8 @@ PROJECT_CODE = re.compile(
 AFTER_PROJECT_CODE = {
     ("setup-node", "Check the pnpm version"),  # it judges what the project's script installed
     ("check-shell", "The project's bats files"),  # the project's own tests
+    # The project's own tests: they get the pinned Helm and the comparison, and nothing is judged.
+    ("check-chart", "The project's chart tests (unit tests, golden renders, its own guards)"),
 }
 
 # The same for whole jobs: the shared actions that come after project code, also in docs/gates.md.
@@ -1926,6 +1929,72 @@ def test_the_chart_tests_find_the_helm_plugin_whatever_the_project_s_makefile_se
         check=True,
     )
     assert result.stdout.strip() == "plugins=/own/.tools/helm-plugins"
+
+
+def chart_tests(tmp_path, recipe: str, charts_folder: str, prefix: str = "own dir"):
+    """The chart gate's step for the project's tests, with stand-ins for both Helm versions."""
+    own, temp, project = tmp_path / prefix, tmp_path / "runner temp", tmp_path / "project"
+    for folder in (own / ".tools/bin", own / "scripts", temp / "pyyaml/bin", project):
+        folder.mkdir(parents=True)
+    shutil.copy(ROOT / "scripts/render_compare.py", own / "scripts")
+    for name, version in (("helm3", "v3.22.2"), ("helm", "v4.3.3")):
+        (own / ".tools/bin" / name).write_text(f"#!/bin/sh\necho {version}\n")
+        (own / ".tools/bin" / name).chmod(0o755)
+    python = temp / "pyyaml/bin/python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    (project / "Makefile").write_text(f"ci-chart-tests:\n{recipe}")
+    (project / "a.yaml").write_text("kind: ConfigMap\nmetadata: {name: a}\n")
+    (step,) = [s for s in action("check-chart") if "ci-chart-tests" in s.get("run", "")]
+    env = {"PATH": "/usr/bin:/bin", "OWN": str(own), "RUNNER_TEMP": str(temp)}
+    return subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]],
+        cwd=project,
+        env=env | {"CHARTS_FOLDER": charts_folder},
+        capture_output=True,
+        text=True,
+    )
+
+
+SHOW = (
+    '\t@"$(HELM)" version --short\n'
+    "\t@$(RENDER_COMPARE) a.yaml a.yaml\n"
+    "\t@sh -c 'eval \"$$RENDER_COMPARE a.yaml a.yaml\"'\n"
+)
+
+
+def test_the_chart_tests_of_one_chart_get_what_they_got_before(tmp_path):
+    recipe = "\t@echo run helm=[$(HELM)] compare=[$(RENDER_COMPARE)] plugins=[$(HELM_PLUGINS)]\n"
+    done = chart_tests(tmp_path, recipe, "", prefix="own")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == f"run helm=[] compare=[] plugins=[{tmp_path}/own/.tools/helm-plugins]\n"
+
+
+def test_a_chart_of_several_is_tested_with_both_helm_versions_in_paths_with_spaces(tmp_path):
+    done = chart_tests(tmp_path, SHOW, ".")
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = done.stdout.splitlines()
+    for version in ("v3.22.2", "v4.3.3"):
+        assert f"== make ci-chart-tests with Helm {version}" in lines
+        assert version in lines
+    assert lines.count("render-compare: the two renders are the same") == 4
+
+
+@pytest.mark.parametrize("broken", ["v3.22.2", "v4.3.3"])
+def test_a_failure_with_either_helm_version_fails_the_job_after_both_ran(tmp_path, broken):
+    version = '"$$("$(HELM)" version --short)"'
+    recipe = f'\t@"$(HELM)" version --short\n\t@[ {version} != {broken} ]\n'
+    done = chart_tests(tmp_path, recipe, ".")
+    assert done.returncode != 0
+    assert {"v3.22.2", "v4.3.3"} <= set(done.stdout.splitlines())
+    assert f"::error::ci-chart-tests failed with Helm {broken}" in done.stdout
+
+
+def test_only_a_chart_of_several_installs_helm_3():
+    (step,) = [s for s in action("check-chart") if "only helm3" in s.get("run", "")]
+    assert step["if"] == "inputs.charts-folder != ''"
+    text = "\n".join(commands("check-chart"))
+    assert text.index("only helm3") < text.index("make ci-chart-tests")
 
 
 def every_job():

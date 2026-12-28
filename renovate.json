@@ -11,6 +11,15 @@
   "pip_requirements": { "managerFilePatterns": ["/^tools/requirements/(dev|pip-audit|pyyaml|yamale|yamllint)\\.txt$/"] },
   "customManagers": [
     {
+      "description": "mise.toml: helm3, an alias that Renovate's mise manager cannot read",
+      "customType": "regex",
+      "managerFilePatterns": ["/^mise\\.toml$/"],
+      "matchStrings": ["(?m)^(?<depName>helm3) = \"(?<currentValue>[0-9][^\"]*)\""],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "helm/helm",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
       "description": "tools/pins.tsv: mise itself (GitHub release)",
       "customType": "regex",
       "managerFilePatterns": ["/^tools/pins\\.tsv$/"],
@@ -48,6 +57,18 @@
     }
   ],
   "packageRules": [
+    {
+      "description": "helm3 stays on 3.x, and no mise lock runs for its line",
+      "matchDepNames": ["helm3"],
+      "allowedVersions": "<4",
+      "prBodyNotes": ["This changes `mise.toml` only: write `mise.lock` too (`make pins-refresh`); the `pins` check is red until then."]
+    },
+    {
+      "description": "The mise manager leaves helm3 to the regex manager",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["helm3"],
+      "enabled": false
+    },
     {
       "description": "Weekly group for minor and patch updates",
       "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],

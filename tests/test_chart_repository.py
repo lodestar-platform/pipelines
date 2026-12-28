@@ -553,7 +553,7 @@ def action_env(action, variable):
     [
         ("plan-gates", "CHARTS_FOLDER", ["inputs.charts-folder"]),
         ("check-part-settings", "CHARTS_FOLDER", ["inputs.charts-folder"]),
-        ("check-chart", "CHARTS_FOLDER", ["inputs.charts-folder"]),
+        ("check-chart", "CHARTS_FOLDER", ["inputs.charts-folder"] * 2),
         ("check-chart", "CHART_EVERY_VALUES", ["steps.settings.outputs.every-values"] * 2),
         ("check-shell", "CHARTS_ONLY", ["inputs.charts-only"]),
     ],
