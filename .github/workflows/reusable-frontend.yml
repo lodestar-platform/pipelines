@@ -249,11 +249,12 @@ jobs:
         if: always() && job.status != 'success'
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
-  # Build runs before the unit tests.
+  # No job here uses what another made (each installs and builds for itself), so all start after the settings:
+  # a job created late also waits longest for a runner.
   build:
     name: Build
-    needs: [settings, eslint, prettier, type-check]
-    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && (inputs.run-unit-tests || inputs.run-accessibility || inputs.run-lighthouse) }}
+    needs: [settings]
+    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-unit-tests }}
@@ -276,10 +277,10 @@ jobs:
         if: always() && job.status != 'success'
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
-  # The coverage gates live in the vitest config. The whole suite then runs once with coverage.
+  # The coverage gates live in the vitest config. The whole suite also runs once with coverage.
   unit:
     name: Unit tests
-    needs: [settings, build]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -313,7 +314,7 @@ jobs:
 
   integration:
     name: Integration tests and coverage
-    needs: [settings, unit]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -349,7 +350,7 @@ jobs:
   # Lists the Playwright tests only, which checks the config and discovery with no browser.
   playwright-list:
     name: Playwright config
-    needs: [settings, integration]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -376,7 +377,7 @@ jobs:
   # axe scans the built app through Playwright's webServer; the spec answers the API itself.
   a11y:
     name: Accessibility (axe)
-    needs: [settings, build]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-accessibility }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -424,7 +425,7 @@ jobs:
 
   lighthouse:
     name: Lighthouse CI
-    needs: [settings, build]
+    needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-lighthouse }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
