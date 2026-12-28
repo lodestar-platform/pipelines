@@ -3,6 +3,7 @@
 
 Usage: chart_settings.py, in the project's checkout with its whole history, with
   CHART_DIRECTORY  the chart's folder (default charts/app)
+  CHARTS_FOLDER    set when that chart is one of several (`.` or their folder)
   EVENT_NAME, BASE_SHA, BASE_REF, DEFAULT_BRANCH   the event and its base
 
 The block, each key optional:
@@ -24,6 +25,11 @@ the files without the line, move a declared path away from a file that stays, or
 on a pull request the higher floor of its own and the base's counts (and, towards another branch,
 the default branch's), and each side's GMP environment is rendered.
 
+With CHARTS_FOLDER the block holds for every chart: the keys of the one-chart template
+(bootstrap_script, rules, render_modes, optional_objects, gmp_environment) are refused and its
+default files ask for nothing; every ci/*.yaml is a values file; crd_sources holds for charts with
+ci/crds. A library chart needs ci_tests. Writes also every-values and library.
+
 Writes floor, floor-notice, bootstrap, rules, switches, optional, gmp, crds, secretstores,
 cloudflared, ci-tests and ct (project or default) to GITHUB_OUTPUT. Exit codes: 0 written,
 2 refused: nothing is written.
@@ -41,7 +47,7 @@ from pathlib import Path
 
 import yaml
 from gate_planner import clean, read_yaml
-from parts import CHART_PATHS, FOLDERS, folder
+from parts import CHART_PATHS, FOLDERS, charts_prefix, direct_charts, folder
 from plan_run import PROJECT, Refused, base_file, default_tip, entry, head_file, tracked
 from suites import base_commit
 
@@ -81,6 +87,7 @@ OPTIONAL_VALUES = (
     "externalDatabase.manageSecret",
 )
 CT = ".github/ct.yaml"
+ONE_CHART = ("bootstrap_script", "rules", "render_modes", "optional_objects", "gmp_environment")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 CHART_TESTS = re.compile(
     r"^(?![ \t#])[^=#\n]*(?<![\w-])ci-chart-tests(?![\w-])[^=#\n]*:(?!=)", re.M
@@ -204,9 +211,15 @@ def template_monitoring(values: dict) -> bool:
     )
 
 
-def problems(chart: str, found: dict) -> list[str]:
-    """Each file of a part without its line, and each line without its files."""
-    said = []
+def problems(chart: str, found: dict, charts: list[str]) -> list[str]:
+    """Each file of a part without its line, and each line without its files.
+
+    `charts`: all the charts of charts-folder, empty for the one chart of chart-directory."""
+    said = [
+        f"chart.{key} is for one chart (chart-directory), not for charts-folder"
+        for key in ONE_CHART
+        if charts and key in found
+    ]
 
     def undeclared(what: object, line: str) -> None:
         said.append(
@@ -217,7 +230,7 @@ def problems(chart: str, found: dict) -> list[str]:
         said.append(f"chart.{line} is declared, but {what} is not there")
 
     script = found.get("bootstrap_script", "")
-    if script != BOOTSTRAP and there(BOOTSTRAP):
+    if not charts and script != BOOTSTRAP and there(BOOTSTRAP):
         undeclared(BOOTSTRAP, f"bootstrap_script: {BOOTSTRAP}")
     if script and not Path(script).is_file():
         missing("bootstrap_script", script)
@@ -251,7 +264,7 @@ def problems(chart: str, found: dict) -> list[str]:
 
     declared = set(found.get("render_modes", []))
     modes = set()
-    for path in files(f"{chart}/ci", "*values.y*ml"):
+    for path in [] if charts else files(f"{chart}/ci", "*values.y*ml"):
         mode = path.name.removesuffix("-values.yaml")
         if mode != path.name and NAME.fullmatch(mode):
             modes.add(mode)
@@ -266,12 +279,14 @@ def problems(chart: str, found: dict) -> list[str]:
     sources = f"{crds}/sources.tsv"
     if not found.get("crd_sources") and tracked("HEAD", crds):
         undeclared(crds, "crd_sources: true")
-    if found.get("crd_sources") and not Path(sources).is_file():
+    if found.get("crd_sources") and not any(
+        Path(one, "ci/crds/sources.tsv").is_file() for one in charts or [chart]
+    ):
         missing("crd_sources", sources)
 
     for key, (default, pattern) in DIRS.items():
         named = found.get(key, "")
-        if named != default and files(default, pattern):
+        if not charts and named != default and files(default, pattern):
             undeclared(files(default, pattern)[0], f"{key}: {default}")
         if named and not files(named, pattern):
             missing(key, f"{named}/{pattern}")
@@ -305,6 +320,12 @@ def problems(chart: str, found: dict) -> list[str]:
     if "gmp_environment" in found and not (script and "gmp" in rules):
         missing("gmp_environment", "a bootstrap_script and gmp in rules")
     return said
+
+
+def is_library(chart: str) -> bool:
+    path = Path(chart, "Chart.yaml")
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None
+    return isinstance(data, dict) and data.get("type") == "library"
 
 
 def subchart_rules(chart: str, rules: list[str]) -> list[str]:
@@ -386,10 +407,23 @@ def settings() -> tuple[dict[str, str], str, list[str]]:
     with tempfile.TemporaryDirectory() as scratch:
         blocks = [base_block(commit, Path(scratch)) for commit in bases]
     # The checkout is checked as the push after this run will be; the bases only add to that.
-    said = problems(chart, head)
+    several = os.environ.get("CHARTS_FOLDER")
+    prefix = charts_prefix(several) if several else ""
+    charts = direct_charts(tracked("HEAD"), prefix) if several else []
+    said = problems(chart, head, charts)
+    library = is_library(chart)
+    if library and not head.get("ci_tests"):
+        said.append(
+            f"{chart} is a library chart, which nothing renders: it needs a test of its own, "
+            f"make ci-chart-tests on a chart that uses it: add `ci_tests: true` under chart: in "
+            f"{PROJECT}"
+        )
     warnings = []
     for commit, old in zip(bases, blocks, strict=True):
         said += moved(head, old)
+        if several:
+            gone = set(direct_charts(tracked(commit), prefix)) - set(charts)
+            warnings += [f"no more checks for the chart {one}" for one in sorted(gone)]
         warnings += [f"no more checks for the chart's {what}" for what in dropped(head, old)]
         warnings += changed(head, old)
         before = environments(commit, chart)
@@ -422,11 +456,15 @@ def settings() -> tuple[dict[str, str], str, list[str]]:
         "switches": str(template_monitoring(values)).lower(),
         "optional": str(head.get("optional_objects", False)).lower(),
         "gmp": " ".join(gmp),
-        "crds": str(head.get("crd_sources", False)).lower(),
+        "crds": str(
+            head.get("crd_sources", False) and Path(chart, "ci/crds/sources.tsv").is_file()
+        ).lower(),
         "secretstores": head.get("secretstore_dir", ""),
         "cloudflared": head.get("cloudflared_dir", ""),
         "ci-tests": str(head.get("ci_tests", False)).lower(),
         "ct": "project" if there(CT) else "default",
+        "every-values": str(bool(several)).lower(),
+        "library": str(library).lower(),
     }
     shown = "".join(f"- chart `{key}`: `{clean(value) or 'off'}`\n" for key, value in out.items())
     warnings = list(dict.fromkeys(warnings))

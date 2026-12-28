@@ -178,6 +178,20 @@ NO_PART = {
 _NAME = r"[A-Za-z0-9_][A-Za-z0-9._-]*"
 
 
+def charts_prefix(value: str) -> str:
+    """The folder of several charts as a path prefix: "" for `.`, else with its final `/`."""
+    try:
+        return "" if value == "." else f"{folder(value, 'charts-folder')}/"
+    except ValueError as error:
+        raise ValueError("charts-folder: `.` or a folder of the project, without `..`") from error
+
+
+def direct_charts(names, prefix: str) -> list[str]:
+    """The charts of the folder, from the tracked files: each folder directly below it."""
+    pattern = re.compile(rf"{re.escape(prefix)}({_NAME})/Chart\.yaml")
+    return sorted({prefix + found[1] for name in names if (found := pattern.fullmatch(name))})
+
+
 def gate_parts() -> dict[str, tuple[str, ...]]:
     """gate -> every part that holds it in some call."""
     found: dict[str, tuple[str, ...]] = {}

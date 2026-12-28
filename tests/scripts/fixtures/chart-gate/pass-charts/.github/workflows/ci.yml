@@ -1,0 +1,14 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  ci:
+    permissions:
+      contents: read
+      security-events: write
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-ci.yml@v1.0.0
+    with:
+      charts-folder: .

@@ -31,6 +31,8 @@
 #   CHART_TEMPLATE_RENDERS  false: no render with every optional object or the Cloud SQL proxy (default true)
 #   CHART_CRDS        false: no schema is read from <chart>/ci/crds (default true)
 #   CHART_FLOOR_NOTICE  true: the floor was not set; a default render of over 10 resources says so (default false)
+#   CHART_EVERY_VALUES  true: no matrix; the default values, each values.<env>.yaml and each ci/*.yaml (after
+#                     ci/identity.yaml) render and are validated, then the manifests (default false)
 #   K8S_VERSION       the Kubernetes version, N.N.N; tools/pins.tsv must hold its spec (default: the pinned one)
 #   CHART_MONITOR_SET, CHART_GMP_SET, CHART_FEATURE_SET, CHART_PROXY_SET
 #                     the helm --set flags (k=v,k=v) for the monitors, the gmp flavour, every optional object and the
@@ -241,10 +243,20 @@ for f in "${CHART}"/ci/*-values.yaml; do
   mode="${f##*/}"
   modes+=("${mode%-values.yaml}")
 done
-# Losing every environment must not lose their renders without a word.
-((${#envs[@]})) || { [[ -z "${BOOTSTRAP}" ]] && ((! ${#modes[@]})); } ||
-  die "kubeconform: no ${CHART#"${PROJECT_ROOT}"/}/values.<env>.yaml: the render modes and the bootstrap render per environment"
-((${#modes[@]})) || check "default values" helm template "${RELEASE}" "${CHART}" ${identity[@]+"${identity[@]}"}
+# One of several charts has no matrix: each values file it has, alone.
+if [[ "${CHART_EVERY_VALUES:-false}" == true ]]; then
+  t=(helm template "${RELEASE}" "${CHART}" ${identity[@]+"${identity[@]}"})
+  for f in "${CHART}"/values.*.yaml "${CHART}"/ci/*.yaml; do
+    [[ ! -e "${f}" || "${f##*/}" == identity.yaml ]] || check "${f#"${CHART}"/}" "${t[@]}" -f "${f}"
+  done
+  check "default values" "${t[@]}"
+  envs=() modes=() BOOTSTRAP=""
+else
+  # Losing every environment must not lose their renders without a word.
+  ((${#envs[@]})) || { [[ -z "${BOOTSTRAP}" ]] && ((! ${#modes[@]})); } ||
+    die "kubeconform: no ${CHART#"${PROJECT_ROOT}"/}/values.<env>.yaml: the render modes and the bootstrap render per environment"
+  ((${#modes[@]})) || check "default values" helm template "${RELEASE}" "${CHART}" ${identity[@]+"${identity[@]}"}
+fi
 
 # columns NAME COMMAND...: the render in each named flavour; one without rules.
 columns() {

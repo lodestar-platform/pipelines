@@ -36,7 +36,13 @@ runs:
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
-      run: SHFMT="$OWN/.tools/bin/shfmt" bash "$OWN/scripts/ci/shell-lint.sh" "$OWN/.tools/bin/shellcheck"
+      # shell-lint.sh fails on a project without a shell script, which a repository of charts may be: said, not red.
+      run: |
+        if [ -z "$(git ls-files -- '*.sh' '*.bats')" ]; then
+          echo "Shellcheck and shfmt: no shell script is tracked" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        SHFMT="$OWN/.tools/bin/shfmt" bash "$OWN/scripts/ci/shell-lint.sh" "$OWN/.tools/bin/shellcheck"
     - name: Secret templates
       shell: bash
       env:

@@ -6,6 +6,9 @@ inputs:
   chart-directory:
     description: The chart's folder.
     default: ""
+  charts-folder:
+    description: The folder of several charts, instead of chart-directory.
+    default: ""
   policy-directory:
     description: The folder of the Kyverno policies.
     default: ""
@@ -43,6 +46,9 @@ outputs:
   chart-directory:
     description: Checked.
     value: ${{ steps.settings.outputs.chart-directory }}
+  charts:
+    description: The chart gate's matrix, as JSON.
+    value: ${{ steps.settings.outputs.charts }}
   policy-directory:
     description: Checked.
     value: ${{ steps.settings.outputs.policy-directory }}
@@ -88,6 +94,7 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
         CHART_DIRECTORY: ${{ inputs.chart-directory }}
+        CHARTS_FOLDER: ${{ inputs.charts-folder }}
         POLICY_DIRECTORY: ${{ inputs.policy-directory }}
         BATS_DIRECTORIES: ${{ inputs.bats-directories }}
         BATS_TOOLS: ${{ inputs.bats-tools }}

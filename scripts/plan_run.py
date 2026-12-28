@@ -11,6 +11,7 @@ Usage: plan_run.py, with
 
   FRONTEND_DIRECTORY, ASTRO_DIRECTORY, DOCS_DIRECTORY, CHART_DIRECTORY, POLICY_DIRECTORY
                    the folders of those parts (default: parts.py); another one must be there
+  CHARTS_FOLDER    the folder of several charts, instead of CHART_DIRECTORY (`.` is the root)
   BATS_DIRECTORIES the folders of bats files (default: parts.py); a .bats file elsewhere is refused
   OPENAPI_FILE     the committed OpenAPI file (default: parts.py)
 
@@ -40,6 +41,7 @@ from pathlib import Path
 import parts as project_parts
 import yaml
 from gate_planner import MODES, PROFILES, clean, load_gates, read_yaml, stricter_settings
+from sast import LANGUAGES
 
 OWN = Path(__file__).resolve().parents[1]
 PROJECT = "project.yaml"
@@ -289,7 +291,18 @@ def bats_folders() -> list[str]:
     return [project_parts.folder(one, variable) for one in value.split(" ")]
 
 
-def stray(name: str, own: dict[str, str]) -> tuple[str, str] | None:
+def charts_folder() -> str | None:
+    """The prefix of CHARTS_FOLDER; None for a project with the one chart of CHART_DIRECTORY."""
+    value = os.environ.get("CHARTS_FOLDER")
+    if not value:
+        return None
+    variable, default = project_parts.FOLDERS["chart"]
+    if (os.environ.get(variable) or default) != default:
+        raise Refused("set chart-directory or charts-folder, not both")
+    return project_parts.charts_prefix(value)
+
+
+def stray(name: str, own: dict[str, str], charts: list[str]) -> tuple[str, str] | None:
     """What a file says where no part looks, and the setting that names its folder; else None."""
     above, _, last = name.rpartition("/")
     if last in project_parts.MANIFESTS:
@@ -301,8 +314,9 @@ def stray(name: str, own: dict[str, str]) -> tuple[str, str] | None:
             "a manifest outside the project's parts",
             "frontend-directory, astro-directory or docs-directory",
         )
-    if last == "Chart.yaml" and not name.startswith(f"{own['chart']}/"):
-        return "a chart outside the chart folder", "chart-directory"
+    if last == "Chart.yaml" and not name.startswith(tuple(f"{chart}/" for chart in charts)):
+        setting = "charts-folder" if charts_folder() is not None else "chart-directory"
+        return "a chart outside the chart folder", setting
     if last.endswith(".bats") and above not in bats_folders():
         return "a bats file that no job runs", "bats-directories"
     if last == "kyverno-test.yaml" and not name.startswith(f"{own['policies']}/"):
@@ -312,13 +326,17 @@ def stray(name: str, own: dict[str, str]) -> tuple[str, str] | None:
 
 def check_manifests(own: dict[str, str], allowed: list[str]) -> None:
     """Only what a part looks at may be anywhere unlisted; a submodule hides what it holds."""
+    prefix = charts_folder()
+    charts = [own["chart"]]
+    if prefix is not None:
+        charts = project_parts.direct_charts(tracked("HEAD"), prefix)
     # Not --format: its %(path) quotes an unusual name, and a quoted manifest goes unseen.
     for record in tracked("HEAD", what=None):
         about, _, name = record.partition("\t")
         mode = about.partition(" ")[0]
         above = name.rpartition("/")[0]
         submodule = mode == "160000"
-        found = ("a submodule", "a part's setting") if submodule else stray(name, own)
+        found = ("a submodule", "a part's setting") if submodule else stray(name, own, charts)
         if not found:
             continue
         if any(name == f or name.startswith(f"{f}/") for f in allowed):
@@ -350,6 +368,9 @@ def settings_of(folder: Path, bases: list[str]) -> tuple[dict[str, str], set[str
         # A wrong name must not switch a part off.
         if own[part] != default and not any(entry(c, own[part]) for c in ["HEAD", *bases]):
             raise Refused(f"{variable}: {own[part]!r} is not in the project")
+    value = os.environ.get("CHARTS_FOLDER", "")
+    if any(passed_to_ci(base, "charts-folder", "") != {value} for base in bases):
+        changed.add("chart")
     head = read_yaml(Path(head_file(PROJECT)))
     declared = {
         name for key in ("frontends", "docs_site", "dockerfiles") for name in listed(head, key)
@@ -423,7 +444,17 @@ def part_states(
         found = data.get(f"{part}_suites", []) if isinstance(data, dict) else []
         return part in ("kind", "live") and found != []
 
+    several = charts_folder() is not None
+    # An app: what `lint`, `unit-tests` and the cluster tests are there for beside a chart.
+    app = any(any(there[part]) for part in (*project_parts.CODE_PARTS, "images"))
+
     def state(part: str) -> str:
+        if several and part == "chart":
+            return "run"  # a folder without a chart is red, and only the job says so
+        if several and part == "kind":
+            # Absent only where no pull request can use it to drop the tests of an app.
+            suites = any(listed_suites(part, one) for one in (project, *old))
+            return "run" if app or suites else "absent"
         head, base = there[part][0], any(there[part][1:])
         setting = {"site": "docs", "kind": "chart"}.get(part, part)
         if setting in changed or (part == "backend" and openapi[0] != openapi[1]):
@@ -486,6 +517,20 @@ def has_iac(commit: str) -> bool:
     return False
 
 
+def no_app(states: dict[str, str], commits: list[str]) -> dict[str, str]:
+    """What a repository of charts alone, on both sides, cannot have."""
+    parts = (*project_parts.CODE_PARTS, "images")
+    if charts_folder() is None or any(states[part] != "absent" for part in parts):
+        return {}
+    off = dict.fromkeys(("lint", "unit-tests"), "charts-only")
+    # The release of images has nothing to do either, and no workflow of the project calls it.
+    off |= dict.fromkeys(("signed-images", "sbom", "vulnerability", "licences"), "no-images")
+    ends = tuple(end for found in LANGUAGES.values() for end in found)
+    if not any(name.lower().endswith(ends) for c in commits for name in tracked(c)):
+        off["sast"] = "no-code"
+    return off
+
+
 def not_needed(states: dict[str, str]) -> dict[str, str]:
     """The gates that no part has to run, each with a reason its policy allows. Else it stays on."""
     off, rules = {}, load_gates()
@@ -496,6 +541,9 @@ def not_needed(states: dict[str, str]) -> dict[str, str]:
             off[gate] = "paths-unchanged"
             continue
         reasons = [project_parts.NO_PART.get(part) for part in holders]
+        # A chart without cluster tests: only a repository of charts alone has that.
+        if holders == ("kind",) and states["kind"] == "absent" and states["chart"] != "absent":
+            reasons = ["no-suites"]
         allowed = [r for r in reasons if r in rules[gate]["not_applicable"]]
         if allowed:
             off[gate] = allowed[0]
@@ -544,7 +592,7 @@ def plan_of(folder: Path) -> tuple[str, dict[str, bool]]:
     unchanged = changes if pull_request and filtered else {}
     openapi = openapi_of([b for b in bases if b])
     states = part_states(folder, [b for b in bases if b], unchanged, openapi)
-    off = not_needed(states)
+    off = not_needed(states) | no_app(states, ["HEAD", *(b for b in bases if b)])
     if not has_iac("HEAD"):
         off["iac-scan"] = "no-iac"
         if any(has_iac(b) for b in bases if b):

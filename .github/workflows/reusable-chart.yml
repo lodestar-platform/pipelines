@@ -13,6 +13,12 @@ on:
         description: The chart's folder.
         type: string
         default: charts/app
+      charts-folder:
+        description: >-
+          The folder of several charts (`.` is the root), instead of chart-directory: each folder directly below it
+          with a Chart.yaml gets the whole gate, in a job of its own.
+        type: string
+        default: ""
     outputs:
       report:
         description: One result for each gate, as JSON.
@@ -28,7 +34,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      chart-directory: ${{ steps.settings.outputs.chart-directory }}
+      charts: ${{ steps.settings.outputs.charts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,13 +43,19 @@ jobs:
         uses: $/.github/actions/check-part-settings
         with:
           chart-directory: ${{ inputs.chart-directory }}
+          charts-folder: ${{ inputs.charts-folder }}
 
   chart:
-    name: Helm lint and template
+    # One chart keeps the name "Helm lint and template"; of several, each job names its chart.
+    name: ${{ matrix.chart.name }}
     needs: [settings]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required }}
+    strategy:
+      fail-fast: false
+      matrix:
+        chart: ${{ fromJSON(needs.settings.outputs.charts) }}
     outputs:
       failed: ${{ steps.result.outputs.failed }}
     permissions:
@@ -55,7 +67,8 @@ jobs:
           fetch-depth: 0 # the base's `chart` block of project.yaml
       - uses: $/.github/actions/check-chart
         with:
-          chart-directory: ${{ needs.settings.outputs.chart-directory }}
+          chart-directory: ${{ matrix.chart.directory }}
+          charts-folder: ${{ inputs.charts-folder }}
           service-name: ${{ vars.SERVICE_NAME }}
       - id: result
         name: Note a failure

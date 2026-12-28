@@ -50,6 +50,7 @@ def test_the_settings_of_today(project):
     assert done.returncode == 0, done.stderr
     assert out.splitlines() == [
         "chart-directory=charts/app",
+        'charts=[{"directory": "charts/app", "name": "Helm lint and template"}]',
         "policy-directory=deploy/policies",
         "bats-directories=infra/security/local/tests tests/scripts",
         "bats-tools=bats yq helm4",

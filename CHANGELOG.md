@@ -23,6 +23,12 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- **A repository of charts.** `reusable-ci.yml` and `reusable-chart.yml` take `charts-folder`: each chart directly below
+  it gets the whole chart gate in a job that names it, and a folder without a chart is red. A library chart needs
+  `ci_tests`. In a repository without an app, `lint`, `unit-tests`, `sast`, `kind` and the gates of the image release
+  are off with a reason (`charts-only`, `no-code`, `no-suites`, `no-images`). The shell lint says so, and is not red,
+  when no shell script is tracked. A project with one chart is unchanged
+  ([docs/README.md](docs/README.md), "A repository of charts").
 - **The committed chart library is the signed one.** The chart gate, the chart release, `iac-scan`, the Kubescape scan
   and the cluster tests first check every chart: each dependency is exactly the package in `charts/` that
   `reusable-chart-release.yml` signed for the repository that `chart.libraries` of `project.yaml` names (on a pull

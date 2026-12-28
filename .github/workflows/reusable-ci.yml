@@ -50,6 +50,12 @@ on:
         description: The chart's folder.
         type: string
         default: charts/app
+      charts-folder:
+        description: >-
+          The folder of several charts (`.` is the root), instead of chart-directory: each folder directly below it
+          with a Chart.yaml.
+        type: string
+        default: ""
       healthcheck-exempt-ids:
         description: Image ids that may declare no health check, one space between.
         type: string
@@ -112,6 +118,7 @@ jobs:
           docs-directory: ${{ inputs.docs-directory }}
           openapi-file: ${{ inputs.openapi-file }}
           chart-directory: ${{ inputs.chart-directory }}
+          charts-folder: ${{ inputs.charts-folder }}
           policy-directory: ${{ inputs.policy-directory }}
           bats-directories: ${{ inputs.bats-directories }}
 
@@ -261,6 +268,7 @@ jobs:
     with:
       required: ${{ fromJSON(needs.plan.outputs.plan).gates.chart.mode == 'required' }}
       chart-directory: ${{ inputs.chart-directory }}
+      charts-folder: ${{ inputs.charts-folder }}
 
   container-hardening:
     name: Container hardening

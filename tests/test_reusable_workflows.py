@@ -35,6 +35,7 @@ PLACES = {
     "astro-lighthouse-port": 3419,
     "openapi-file": "frontend-nextjs/lib/api/openapi.json",
     "chart-directory": "charts/app",
+    "charts-folder": "",
     "healthcheck-exempt-ids": "frontend-astro waf",
     "unsigned-base-images": "",
     "policy-directory": "deploy/policies",
@@ -62,7 +63,7 @@ PASSED = {
     "docs-site": {"directory": "docs-directory", "python-version": "python-version"},
 }
 NEW_PASSED = {
-    "chart": {"chart-directory": "chart-directory"},
+    "chart": {"chart-directory": "chart-directory", "charts-folder": "charts-folder"},
     "container-hardening": {
         "healthcheck-exempt-ids": "healthcheck-exempt-ids",
         "unsigned-base-images": "unsigned-base-images",
@@ -88,7 +89,7 @@ NEW_PASSED = {
 }
 # The settings the planning job takes.
 PLANNED = [name for name in PLACES if name.endswith("-directory")]
-PLANNED += ["openapi-file", "bats-directories"]
+PLANNED += ["openapi-file", "bats-directories", "charts-folder"]
 GATES = [g["id"] for g in yaml.safe_load((ROOT / "policy/gates.yaml").read_text())["gates"]]
 
 
@@ -320,10 +321,22 @@ def grants(workflow: str) -> dict[str, str]:
 def example() -> dict:
     text = (ROOT / "docs/README.md").read_text()
     blocks = re.findall(r"```yaml\n(.*?)```", text, re.S)
-    (block,) = [b for b in blocks if "reusable-ci.yml@" in b]
+    callers = [b for b in blocks if "reusable-ci.yml@" in b]
+    # The second is that of a repository of charts: the same caller, plus the folder of its charts.
+    (block,) = [b for b in callers if "charts-folder" not in b]
     data = yaml.safe_load(block)
     data["on"] = data.pop(True)
     return data
+
+
+def test_the_caller_of_a_repository_of_charts_is_the_example_plus_its_folder():
+    text = (ROOT / "docs/README.md").read_text()
+    blocks = re.findall(r"```yaml\n(.*?)```", text, re.S)
+    (block,) = [b for b in blocks if "reusable-ci.yml@" in b and "charts-folder" in b]
+    charts = yaml.safe_load(block)
+    charts["on"] = charts.pop(True)
+    assert charts["jobs"]["ci"].pop("with") == {"charts-folder": "."}
+    assert charts == example()
 
 
 def test_the_example_caller_grants_exactly_what_the_called_jobs_ask_for():
@@ -720,7 +733,8 @@ def test_the_chart_gate_runs_today_s_checks_in_today_s_order():
     assert job["timeout-minutes"] == 10 and "if" not in job
     (check,) = [s for s in steps(job) if s.get("uses") == "$/.github/actions/check-chart"]
     assert check["with"] == {
-        "chart-directory": "${{ needs.settings.outputs.chart-directory }}",
+        "chart-directory": "${{ matrix.chart.directory }}",
+        "charts-folder": "${{ inputs.charts-folder }}",
         "service-name": "${{ vars.SERVICE_NAME }}",
     }
 

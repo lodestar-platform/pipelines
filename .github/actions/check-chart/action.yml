@@ -10,6 +10,9 @@ inputs:
   chart-directory:
     description: The chart's folder.
     required: true
+  charts-folder:
+    description: Set when the chart is one of several.
+    default: ""
   service-name:
     description: The release name; empty is the name in project.yaml.
     default: ""
@@ -44,6 +47,7 @@ runs:
       env:
         OWN: ${{ github.action_path }}/../../..
         CHART_DIRECTORY: ${{ inputs.chart-directory }}
+        CHARTS_FOLDER: ${{ inputs.charts-folder }}
         EVENT_NAME: ${{ github.event_name }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -80,11 +84,13 @@ runs:
         fi
         PATH="$OWN/.tools/bin:$RUNNER_TEMP/yamllint/bin:$RUNNER_TEMP/yamale/bin:$PATH" ct lint "$@" --charts "$CHART" --skip-helm-dependencies --validate-chart-schema=true --validate-yaml=true --exclude-deprecated=false
     - name: Lint and render every values file
+      if: steps.settings.outputs.library != 'true'
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
         CHART: ${{ inputs.chart-directory }}
         SERVICE_NAME: ${{ steps.release.outputs.name }}
+        CHART_EVERY_VALUES: ${{ steps.settings.outputs.every-values }}
       run: DEPLOY_RELEASE="$SERVICE_NAME" bash "$OWN/scripts/ci/chart-values.sh"
     - name: The vendored CRD schemas match their pinned sources
       if: steps.settings.outputs.crds == 'true'
@@ -105,6 +111,7 @@ runs:
         CHART_SWITCHES: ${{ steps.settings.outputs.switches }}
       run: bash "$OWN/scripts/ci/rules-test.sh"
     - name: kubeconform every render (strict, offline)
+      if: steps.settings.outputs.library != 'true'
       shell: bash
       env:
         OWN: ${{ github.action_path }}/../../..
@@ -117,6 +124,7 @@ runs:
         CHART_SWITCHES: ${{ steps.settings.outputs.switches }}
         CHART_TEMPLATE_RENDERS: ${{ steps.settings.outputs.optional }}
         CHART_CRDS: ${{ steps.settings.outputs.crds }}
+        CHART_EVERY_VALUES: ${{ steps.settings.outputs.every-values }}
         CHART_FLOOR_NOTICE: ${{ steps.settings.outputs.floor-notice }}
         SECRETSTORE_DIR: ${{ steps.settings.outputs.secretstores }}
         CLOUDFLARED_DIR: ${{ steps.settings.outputs.cloudflared }}

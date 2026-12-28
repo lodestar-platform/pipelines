@@ -142,6 +142,62 @@ are named in a warning with the old and the new value. A `chart` block on the ba
 production release that must not render a development `ENV`. With `ci_tests` a missing target fails the gate. It runs
 with `CHART` and `SERVICE_NAME` set and the pinned helm and helm-unittest on `PATH`.
 
+#### A repository of charts
+
+A repository may hold only charts: several application and library charts, each a folder with its own version, and
+documentation. It calls the same CI, with `charts-folder` instead of `chart-directory`; the gates that have nothing to
+check are off with their reason ([gates.md](gates.md#a-repository-of-charts)). Each chart gets the whole chart gate in a
+job of its own, `Helm lint and template (NAME)`.
+
+```
+app-lib/       Chart.yaml (type: library), templates/, tests/lib-user/ (a chart that uses it)
+tenant/        Chart.yaml, values.yaml, ci/team-a-values.yaml, templates/
+secret-store/  Chart.yaml, values.yaml, templates/, ci/crds/ (the schemas of its custom resources)
+docs/          Markdown
+```
+
+- An application chart is linted, and rendered and validated with its default values, each `values.<env>.yaml` and
+  each `ci/*.yaml` (`ci/identity.yaml` goes before each and is not a render of its own).
+- A library chart cannot be rendered: it is linted, and `make ci-chart-tests` tests it. Without `ci_tests` it is red.
+  The target builds a chart that uses the library in a temporary folder, with the library below its `charts/`; a
+  committed `file://` dependency is refused ([below](#use-a-chart-library)). The gate cannot judge the recipe: one
+  that does nothing for the library passes.
+
+`project.yaml`:
+
+```yaml
+name: platform-charts
+chart:
+  ci_tests: true
+```
+
+`.github/workflows/ci.yml`:
+
+```yaml
+name: CI
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  ci:
+    permissions:
+      contents: read
+      security-events: write # only the jobs that upload findings to code scanning get it
+    uses: lodestar-platform/pipelines/.github/workflows/reusable-ci.yml@vX.Y.Z
+    with:
+      charts-folder: .
+```
+
+The other gates ask the same of this repository as of any project: `.github/allowed-actions.txt`; pins to check;
+for `docs`, `mise.toml`, `scripts/tools.sh` with `lychee` and the make targets `docs-links` and `docs-shell-lint`.
+The release is [Several charts in one repository](#several-charts-in-one-repository).
+
 ### Use a chart library
 
 A dependency of a chart is a library chart that another repository released with `reusable-chart-release.yml`

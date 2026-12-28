@@ -36,6 +36,7 @@ SAST_LEVELS = ("none", "high")  # the weakest first
 RUNS_ON = {"main": "runs on main", "pull_request": "runs on pull requests"}
 NOT_APPLICABLE = tuple(
     "no-backend no-database no-frontend no-chart no-images no-docs no-iac tag".split()
+    + "charts-only no-code no-suites".split()
     + ["paths-unchanged"]
 )
 PROJECT_KEYS = set(
