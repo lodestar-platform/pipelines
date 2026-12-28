@@ -8,6 +8,14 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Changed
 
+- **The `production` profile is stricter: Kubescape now blocks** (new gate `kubernetes-scan`). It was one of the scanners
+  of `advisory-scanners`, which only reports. A project on `production` with an open Kubescape finding gets a red `CI OK`
+  after the update. Fix the finding, add an exception with a reason (`exceptions.kubescape` in
+  `infra/security/config.yaml`), or add a dated override. An error of the tool fails the gate too. A project with neither
+  a chart nor a manifest stays green. Each caller now sees two gates: `kubernetes-scan` (Kubescape; advisory in `lite`
+  and `standard`, required in `production`) and `advisory-scanners` (pip-audit, OSV-Scanner, GuardDog; advisory in every
+  profile). Job names and the code scanning category `kubescape` are the same. An override of `advisory-scanners` no
+  longer covers Kubescape.
 - **The frontends' jobs start together**, directly after `Settings` (`reusable-frontend.yml`,
   `reusable-frontend-astro.yml`): none used what another made, and each link of the chain queued again for a runner.
   A lint error no longer stops the tests and builds, so one run shows all faults; a red pull request can use a little

@@ -343,6 +343,7 @@ jobs:
       fromJSON(needs.plan.outputs.plan).gates.dependency-review.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.pins.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.kubernetes-scan.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.advisory-scanners.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.sast.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.scorecard.mode != 'off'
@@ -358,6 +359,8 @@ jobs:
       run-pins: ${{ fromJSON(needs.plan.outputs.plan).gates.pins.mode != 'off' }}
       required-pins: ${{ fromJSON(needs.plan.outputs.plan).gates.pins.mode == 'required' }}
       required-iac-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode == 'required' }}
+      run-kubernetes-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.kubernetes-scan.mode != 'off' }}
+      required-kubernetes-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.kubernetes-scan.mode == 'required' }}
       run-advisory-scanners: ${{ fromJSON(needs.plan.outputs.plan).gates.advisory-scanners.mode != 'off' }}
       required-advisory-scanners: ${{ fromJSON(needs.plan.outputs.plan).gates.advisory-scanners.mode == 'required' }}
       run-sast: ${{ fromJSON(needs.plan.outputs.plan).gates.sast.mode != 'off' }}
@@ -389,4 +392,4 @@ jobs:
             "container-hardening": ["container-hardening"],
             "shell-policy-tests": ["shell-policy-tests"],
             "kind": ["kind", "dast"], "live-suite": ["live-suite"],
-            "security": ["secret-scan", "workflow-hardening", "dependency-review", "pins", "iac-scan", "advisory-scanners", "sast", "scorecard"]}
+            "security": ["secret-scan", "workflow-hardening", "dependency-review", "pins", "iac-scan", "kubernetes-scan", "advisory-scanners", "sast", "scorecard"]}

@@ -33,6 +33,7 @@
           "live-suite",
           "sast",
           "iac-scan",
+          "kubernetes-scan",
           "sbom",
           "vulnerability",
           "licences",

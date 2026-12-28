@@ -27,6 +27,12 @@ on:
       required-iac-scan:
         type: boolean
         default: true
+      run-kubernetes-scan:
+        type: boolean
+        default: true
+      required-kubernetes-scan:
+        type: boolean
+        default: true
       run-advisory-scanners:
         type: boolean
         default: true
@@ -235,10 +241,10 @@ jobs:
 
   kubescape:
     name: Kubescape
-    if: inputs.run-advisory-scanners
+    if: inputs.run-kubernetes-scan
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    continue-on-error: ${{ !inputs.required-advisory-scanners }}
+    continue-on-error: ${{ !inputs.required-kubernetes-scan }}
     outputs:
       failed: ${{ steps.result.outputs.failed }}
     permissions:
@@ -251,7 +257,7 @@ jobs:
       - uses: $/.github/actions/scan-k8s
       - id: result
         name: Note a failure
-        if: always() && job.status != 'success' && !inputs.required-advisory-scanners
+        if: always() && job.status != 'success' && !inputs.required-kubernetes-scan
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   # After the scan, red or not. The upload jobs alone may write.
@@ -281,10 +287,37 @@ jobs:
         if: always() && job.status != 'success' && !inputs.required-iac-scan
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
+  # The same for Kubescape, a gate of its own.
+  kubernetes-upload:
+    name: kubescape upload
+    needs: [kubescape]
+    if: ${{ !cancelled() && inputs.run-kubernetes-scan }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.required-kubernetes-scan }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+      security-events: write # uploads the findings to code scanning
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/upload-findings
+        with:
+          artifact: sarif-kubescape
+          file: kubescape.sarif
+          category: kubescape
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success' && !inputs.required-kubernetes-scan
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
   # The same for the advisory scanners. GuardDog uploads nothing, as before.
   advisory-upload:
     name: ${{ matrix.scanner }} upload
-    needs: [pip-audit, osv-scanner, kubescape]
+    needs: [pip-audit, osv-scanner]
     if: ${{ !cancelled() && inputs.run-advisory-scanners }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -297,7 +330,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scanner: [pip-audit, osv-scanner, kubescape]
+        scanner: [pip-audit, osv-scanner]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -438,7 +471,7 @@ jobs:
   # One result for each gate: the caller's final check reads this, not the result of the call.
   report:
     name: Gate report
-    needs: [secret-scan, workflow-hardening, dependency-review, pins, iac-scan, iac-upload, pip-audit, osv-scanner, guarddog, kubescape, advisory-upload, codeql-languages, codeql, codeql-upload, scorecard]
+    needs: [secret-scan, workflow-hardening, dependency-review, pins, iac-scan, iac-upload, kubescape, kubernetes-upload, pip-audit, osv-scanner, guarddog, advisory-upload, codeql-languages, codeql, codeql-upload, scorecard]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -451,4 +484,4 @@ jobs:
         with:
           needs: ${{ toJSON(needs) }}
           gates: >-
-            {"secret-scan": ["secret-scan"], "workflow-hardening": ["workflow-hardening"], "dependency-review": ["dependency-review"], "pins": ["pins"], "iac-scan": ["iac-scan", "iac-upload"], "advisory-scanners": ["pip-audit", "osv-scanner", "guarddog", "kubescape", "advisory-upload"], "sast": ["codeql-languages", "codeql", "codeql-upload"], "scorecard": ["scorecard"]}
+            {"secret-scan": ["secret-scan"], "workflow-hardening": ["workflow-hardening"], "dependency-review": ["dependency-review"], "pins": ["pins"], "iac-scan": ["iac-scan", "iac-upload"], "kubernetes-scan": ["kubescape", "kubernetes-upload"], "advisory-scanners": ["pip-audit", "osv-scanner", "guarddog", "advisory-upload"], "sast": ["codeql-languages", "codeql", "codeql-upload"], "scorecard": ["scorecard"]}

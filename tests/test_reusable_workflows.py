@@ -1223,14 +1223,20 @@ SCANS = [
     "dependency-review",
     "pins",
     "iac-scan",
+    "kubernetes-scan",
     "advisory-scanners",
     "sast",
     "scorecard",
 ]
 READING = {name: [name] for name in SCANS[:5]}
-READING["advisory-scanners"] = ["pip-audit", "osv-scanner", "guarddog", "kubescape"]
+READING["kubernetes-scan"] = ["kubescape"]
+READING["advisory-scanners"] = ["pip-audit", "osv-scanner", "guarddog"]
 CODEQL = ["codeql-languages", "codeql", "codeql-upload"]
-UPLOADS = {"iac-scan": "iac-upload", "advisory-scanners": "advisory-upload"}
+UPLOADS = {
+    "iac-scan": "iac-upload",
+    "kubernetes-scan": "kubernetes-upload",
+    "advisory-scanners": "advisory-upload",
+}
 SCAN_JOBS = {**READING, "sast": CODEQL, "scorecard": ["scorecard"]}
 SCAN_JOBS |= {gate: [*READING[gate], job] for gate, job in UPLOADS.items()}
 
@@ -1256,6 +1262,7 @@ def test_a_scan_job_reads_only_sees_the_history_and_runs_nothing_of_the_project(
         "dependency-review": "github.event_name == 'pull_request'",
         "pins": "inputs.run-pins",
         "iac-scan": "inputs.run-iac-scan",
+        "kubernetes-scan": "inputs.run-kubernetes-scan",
         "advisory-scanners": "inputs.run-advisory-scanners",
     }.get(gate)
     assert job.get("if") == wanted and "needs" not in job
@@ -1405,7 +1412,7 @@ def test_the_scanner_s_version_is_printed(tmp_path, name, title, tool, code):
 SARIF = {
     "pip-audit": ("pip-audit", "advisory-upload", "scan-advisory", "pip-audit.sarif"),
     "osv-scanner": ("osv-scanner", "advisory-upload", "scan-advisory", "osv/osv.sarif"),
-    "kubescape": ("kubescape", "advisory-upload", "scan-k8s", "k8s/k8s.sarif"),
+    "kubescape": ("kubescape", "kubernetes-upload", "scan-k8s", "k8s/k8s.sarif"),
     "checkov": ("iac-scan", "iac-upload", "scan-iac", "iac/iac.sarif"),
 }
 
@@ -1452,9 +1459,10 @@ NOT_A_FORK = f"github.event_name != 'pull_request' || {OWN_PR}"
     ("job", "needs", "given"),
     [
         ("iac-upload", ["iac-scan"], ("sarif-checkov", "checkov.sarif", "checkov")),
+        ("kubernetes-upload", ["kubescape"], ("sarif-kubescape", "kubescape.sarif", "kubescape")),
         (
             "advisory-upload",
-            ["pip-audit", "osv-scanner", "kubescape"],
+            ["pip-audit", "osv-scanner"],
             (
                 "sarif-${{ matrix.scanner }}",
                 "${{ matrix.scanner }}.sarif",
@@ -1685,7 +1693,7 @@ def test_only_the_uploads_may_write_and_only_codeql_reads_the_alerts():
     read = {"contents": "read"}
     assert rights.pop("report") == {}
     assert rights.pop("codeql") == {**read, "security-events": "read"}
-    for job in ("codeql-upload", "iac-upload", "advisory-upload"):
+    for job in ("codeql-upload", "iac-upload", "kubernetes-upload", "advisory-upload"):
         assert rights.pop(job) == {**read, "security-events": "write"}
     assert all(found == read for found in rights.values())
     assert CI["jobs"]["security"]["permissions"] == {**read, "security-events": "write"}
@@ -2486,3 +2494,47 @@ def test_a_skipped_job_passes_ci_ok_only_when_its_gate_is_off(workflow, mode):
                 if report[g] == "skipped" and mode != "off"
             ]
             assert report[gate] == "skipped" and problems == wanted
+
+
+def judged(profile: str, context: str, failed: str) -> list[str]:
+    """The problems of the final check when this one job of the security call failed."""
+    rows = yaml.safe_load((ROOT / "policy" / "profiles" / f"{profile}.yaml").read_text())["gates"]
+    modes = {gate: cell[context]["mode"] for gate, cell in rows.items()}
+    listed = listed_gates(SECURITY)
+    needs = {job: {"result": "success", "outputs": {}} for jobs in listed.values() for job in jobs}
+    (gate,) = [g for g, jobs in listed.items() if failed in jobs]
+    # A job of an advisory gate has `continue-on-error`: GitHub calls it a success.
+    needs[failed] = (
+        {"result": "failure", "outputs": {}}
+        if modes[gate] == "required"
+        else {"result": "success", "outputs": {"failed": "true"}}
+    )
+    report = {
+        g: min((gate_report.result_of(needs[j]) for j in jobs), key=gate_report.WORST_FIRST.index)
+        for g, jobs in listed.items()
+    }
+    skippable = {g for g, mode in modes.items() if mode == "off"}
+    return final_check.check_report(modes, "security", list(listed), report, skippable)[0]
+
+
+@pytest.mark.parametrize("context", ["pull_request", "main"])
+@pytest.mark.parametrize("job", ["kubescape", "kubernetes-upload"])
+def test_only_production_turns_red_for_a_failed_kubernetes_scan(context, job):
+    (problem,) = judged("production", context, job)
+    assert "kubernetes-scan" in problem
+    assert judged("standard", context, job) == []
+    assert judged("lite", context, job) == []
+
+
+@pytest.mark.parametrize("context", ["pull_request", "main"])
+def test_a_failed_guarddog_alone_does_not_turn_production_red(context):
+    assert judged("production", context, "guarddog") == []
+
+
+@pytest.mark.parametrize("code", [0, 1, 3])
+def test_findings_of_kubescape_fail_its_verdict(tmp_path, code):
+    report = tmp_path / "report.json"
+    report.write_text('{"status": "RED"}')
+    argv = [sys.executable, str(ROOT / "scripts/scan_guard.py"), "verdict", "kubescape"]
+    env = {"PATH": "/usr/bin:/bin", "GITHUB_STEP_SUMMARY": str(tmp_path / "s")}
+    assert subprocess.run([*argv, str(report), str(code)], env=env).returncode != 0
