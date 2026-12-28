@@ -2434,10 +2434,8 @@ def jobs_that_run(workflow: str, on: set) -> set:
     return {name for name in jobs if name != "report" and start(name)}
 
 
-# Jobs that also run for another gate, which needs what they make: a build, the cluster for ZAP.
+# Jobs that also run for another gate, which needs what they make: the cluster for ZAP.
 ALSO_FOR = {
-    "reusable-frontend.yml": {"build": {"accessibility", "lighthouse"}},
-    "reusable-frontend-astro.yml": {"unit": {"accessibility", "lighthouse"}},
     "reusable-kind.yml": {"suites": {"dast"}, "kind": {"dast"}},
 }
 
