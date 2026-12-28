@@ -13,6 +13,9 @@ with a red candidate or a faulty release, and relax a gate for a while. How each
 | repair a release that is already published | [A published release has a fault](#a-published-release-has-a-fault) |
 | relax a gate for a while | [Relax a gate with an override](#relax-a-gate-with-an-override) |
 
+Release of this repository: `tests/test_caller_actions.py` fails when a new line of `policy/caller-actions.txt` is not
+named in `CHANGELOG.md`.
+
 The commands below run in the root of the project that calls the shared CI, unless a step says otherwise. They need
 `gh`, signed in.
 
