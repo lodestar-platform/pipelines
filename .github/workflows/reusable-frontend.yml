@@ -254,7 +254,7 @@ jobs:
   build:
     name: Build
     needs: [settings]
-    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && (inputs.run-unit-tests || inputs.run-accessibility || inputs.run-lighthouse) }}
+    if: ${{ !cancelled() && !failure() && inputs.frontend-changed && inputs.run-unit-tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-unit-tests }}
