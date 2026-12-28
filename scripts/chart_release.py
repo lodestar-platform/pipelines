@@ -118,6 +118,34 @@ def publish_nothing(tag: str) -> None:
     emit(release="false")
 
 
+IMAGE_LIST = ".github/container-images.yml"
+
+
+def refuse_an_image_s_package(package: str) -> None:
+    """A chart of several lies beside the images, so none of them may have its name."""
+    path = Path(IMAGE_LIST)
+    if not path.exists() and not path.is_symlink():
+        return
+    from gate_planner import PlanError, read_yaml
+
+    owner, repo = package.split("/")[1:3]
+    try:
+        listed = read_yaml(path)
+    except PlanError as error:
+        raise Refused(f"cannot read {IMAGE_LIST}") from error
+    images = listed.get("images") if isinstance(listed, dict) else None
+    need(isinstance(images, list), f"{IMAGE_LIST} has no list of images")
+    for image in images:
+        repository = image.get("repository") if isinstance(image, dict) else None
+        need(isinstance(repository, str), f"{IMAGE_LIST}: an image without a repository")
+        repository = repository.replace("${OWNER}", owner).replace("${REPO}", repo)
+        need("$" not in repository, f"{IMAGE_LIST}: an unknown placeholder")
+        need(
+            repository.lower() != package,
+            f"{package} is an image of this repository: a chart cannot have its package",
+        )
+
+
 def plan_one_of_several(folder: str, candidate: bool) -> None:
     """The chart that the tag names, when what its Chart.yaml says is what the tag says."""
     need(env("CHART_DIRECTORY") == "charts/app", "set chart-directory or charts-folder, not both")
@@ -146,10 +174,12 @@ def plan_one_of_several(folder: str, candidate: bool) -> None:
         chart.get("version") == version,
         f"the version in Chart.yaml must be {version}, as the tag says",
     )
+    registry = env("PREFIX").removesuffix("/")
+    refuse_an_image_s_package(f"{registry}/{name}")
     publish(
         full_version(version, candidate),
         name,
-        env("PREFIX").removesuffix("/"),
+        registry,
         chart_directory=directory,
         release_ref=ref,
     )

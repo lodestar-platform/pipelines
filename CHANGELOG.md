@@ -12,7 +12,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
   title; it creates no label and fails no run ([docs/README.md](docs/README.md), "Labels of a pull request").
 - **Several charts in one repository.** `reusable-chart-release.yml` takes `charts-folder`: a tag `NAME-vX.Y.Z` releases
   the chart `NAME` of it to `ghcr.io/OWNER/REPO/NAME`, `appVersion` untouched. `verify-image.sh --chart` takes
-  `--source-tag` and requires it for such a chart. A tag push whose chart was not verified now ends red, with and without
+  `--source-tag`, required for such a chart; without it, the certificate of a chart must name a version tag. A chart
+  with the package of an image is refused. A tag push whose chart was not verified now ends red, with and without
   `charts-folder` ([docs/README.md](docs/README.md), "Release the chart").
 - **Run names.** A workflow with more than one trigger carries one shared `run-name:` line. `check_workflows.py`
   only reports a missing one in another repository ([docs/README.md](docs/README.md), "Run names").

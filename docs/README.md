@@ -380,7 +380,8 @@ jobs:
 - **A candidate** (a call by commit) on a tag is `VERSION-candidate.RUN.ATTEMPT`.
 - **Verify** with the chart's own tag: `verify-image.sh ghcr.io/OWNER/REPO/NAME@sha256:DIGEST --chart --source-tag
   NAME-vX.Y.Z ...` ([evidence.md](evidence.md#verifying-an-image)).
-- Give no chart the name of an image of the repository: both would be one package.
+- A chart cannot have the package of an image of `.github/container-images.yml`: the run is refused, also when that
+  file cannot be read.
 - A workflow that releases images on `v*` also starts on a tag such as `vault-v1.0.0`: give it `v[0-9]*`.
 - GitHub starts no run when more than three tags are pushed at once.
 

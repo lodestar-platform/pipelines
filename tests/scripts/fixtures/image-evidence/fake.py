@@ -41,8 +41,20 @@ def identity_fits(found, exact, expression):
 
 
 def ref_fits(wanted):
-    """The ref that the certificate names; only a test that cares sets STUB_REF."""
-    return wanted is None or wanted == os.environ.get("STUB_REF")
+    """Whether the certificate's ref is the one asked for."""
+    return wanted is None or wanted in refs()
+
+
+def refs():
+    """What the certificates name: STUB_REF, one or several in turn; empty: no certificate field."""
+    return os.environ.get("STUB_REF", "refs/tags/v1.2.3").split(" ")
+
+
+def verified(kind, predicate, number):
+    result = {"statement": {"predicateType": kind, "predicate": predicate}}
+    if ref := refs()[number % len(refs())]:
+        result["signature"] = {"certificate": {"sourceRepositoryRef": ref}}
+    return {"attestation": {}, "verificationResult": result}
 
 
 def cosign(words):
@@ -99,13 +111,7 @@ def attestation(words):
             file=sys.stderr,
         )
         sys.exit(1)
-    result = [
-        {
-            "attestation": {},
-            "verificationResult": {"statement": {"predicateType": kind, "predicate": predicate}},
-        }
-        for predicate in statements
-    ]
+    result = [verified(kind, p, n) for n, p in enumerate(statements)]
     print(json.dumps(result))
 
 

@@ -598,11 +598,9 @@ def test_both_inputs_are_refused(tmp_path, ref):
 
 
 @pytest.mark.parametrize(
-    "charts", ["..", "../several/charts", "/etc", "charts/../charts", "charts/", "./charts", ""]
+    "charts", ["..", "../several/charts", "/etc", "charts/../charts", "charts/", "./charts"]
 )
 def test_a_charts_folder_that_is_a_path_trick_is_refused(tmp_path, charts):
-    if not charts:
-        return  # empty is today's mode
     refused(*plan_one(tmp_path, CHARTS_FOLDER=charts), "charts-folder")
 
 
@@ -707,13 +705,65 @@ def test_the_jobs_get_the_plan_s_folder_and_the_verification_the_tag():
         (found,) = [s for s in JOBS[job]["steps"] if s.get("id") == step]
         assert found["with"]["charts-folder"] == "${{ inputs.charts-folder }}"
     assert ON["workflow_call"]["inputs"]["charts-folder"]["default"] == ""
-    for name, variable in (
-        ("check-release", "CHARTS_FOLDER"),
-        ("plan-chart", "CHARTS_FOLDER"),
-        ("package-chart", "KEEP_APP_VERSION"),
-        ("verify-release-chart", "SOURCE_TAG"),
+    for name, variable, value in (
+        ("check-release", "CHARTS_FOLDER", "inputs.charts-folder"),
+        ("plan-chart", "CHARTS_FOLDER", "inputs.charts-folder"),
+        ("package-chart", "KEEP_APP_VERSION", "inputs.keep-app-version"),
+        ("verify-release-chart", "SOURCE_TAG", "inputs.source-tag"),
     ):
-        assert any(variable in s.get("env", {}) for s in action_steps(name)), name
+        found = [s["env"][variable] for s in action_steps(name) if variable in s.get("env", {})]
+        assert found == ["${{ " + value + " }}"], name
+    plan_chart = yaml.safe_load((ACTIONS / "plan-chart/action.yml").read_text())["outputs"]
+    for output in ("release-ref", "chart-directory"):
+        assert plan_chart[output]["value"] == "${{ steps.plan.outputs." + output + " }}"
+        assert JOBS["plan"]["outputs"][output] == "${{ steps.chart.outputs." + output + " }}"
+
+
+def images(tmp_path: Path, text: str) -> Path:
+    folder = several(tmp_path)
+    (folder / ".github").mkdir()
+    (folder / ".github/container-images.yml").write_text(text)
+    return folder
+
+
+@pytest.mark.parametrize(
+    "repository",
+    ["ghcr.io/acme/shop/tenant", "ghcr.io/${OWNER}/${REPO}/tenant", "ghcr.io/${OWNER}/shop/tenant"],
+)
+def test_a_chart_with_the_package_of_an_image_is_refused(tmp_path, repository):
+    text = (
+        f"images:\n  - id: a\n    repository: ghcr.io/acme/shop/api\n  - repository: {repository}\n"
+    )
+    refused(*plan_one(tmp_path, folder=images(tmp_path, text)), "is an image of this repository")
+
+
+def test_images_of_other_names_leave_the_chart_alone(tmp_path):
+    text = "images:\n  - repository: ghcr.io/${OWNER}/${REPO}/tenant-api\n"
+    done, out = plan_one(tmp_path, folder=images(tmp_path, text))
+    assert done.returncode == 0 and out["release"] == "true", done.stdout
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "images: [",
+        "",
+        "[]\n",
+        "images: {}\n",
+        "images: [a]\n",
+        "images:\n  - id: a\n",
+        "images:\n  - repository: ghcr.io/${NAME}/tenant\n",
+    ],
+)
+def test_a_list_of_images_that_cannot_be_read_is_refused(tmp_path, text):
+    refused(*plan_one(tmp_path, folder=images(tmp_path, text)), "container-images.yml")
+
+
+def test_a_dangling_list_of_images_is_refused(tmp_path):
+    folder = several(tmp_path)
+    (folder / ".github").mkdir()
+    (folder / ".github/container-images.yml").symlink_to(folder / "gone")
+    refused(*plan_one(tmp_path, folder=folder), "container-images.yml")
 
 
 @needs_helm
