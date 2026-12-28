@@ -17,6 +17,10 @@
   "minimumReleaseAgeBehaviour": "timestamp-required",
   "internalChecksFilter": "strict",
 
+  // A chart's dependency: the lock and the committed package change in one pull request (the chart checks refuse
+  // one without the other).
+  "postUpdateOptions": ["helmUpdateSubChartArchives"],
+
   // Nothing merges by itself.
   "automerge": false,
 

@@ -103,6 +103,11 @@ def test_nothing_merges_by_itself():
     ]
 
 
+def test_a_chart_s_committed_package_changes_with_its_lock():
+    assert CONFIG["postUpdateOptions"] == ["helmUpdateSubChartArchives"]
+    assert not any("postUpdateOptions" in rule for rule in CONFIG["packageRules"])
+
+
 def test_a_template_answers_file_is_left_to_the_template_updates():
     assert CONFIG["copier"] == {"enabled": False}
 

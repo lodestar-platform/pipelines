@@ -12,6 +12,9 @@
 - Every other GitHub Action is pinned by digest, with its version as a comment. Images are pinned by digest too.
 - Every title is `fix(deps): ...`.
 - `.copier-answers.yml` is left to the template updates.
+- A Helm dependency's version, `Chart.lock` and the committed package change in one pull request
+  (`helmUpdateSubChartArchives`): the chart checks refuse one without the others
+  ([README.md](README.md#use-a-chart-library)).
 - Nothing merges by itself.
 
 ## Extend it
