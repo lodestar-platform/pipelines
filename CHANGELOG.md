@@ -6,6 +6,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-12-29
+
 ### Fixed
 
 - **A project can take a signed chart library, or a new version of it, in one pull request.** `iac-scan` refused the skip
