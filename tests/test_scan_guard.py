@@ -312,6 +312,30 @@ def test_a_skip_that_the_base_does_not_have_is_refused(repo, head, base, code):
         assert "Pod.default" in done.said
 
 
+def test_a_skip_of_a_signed_library_is_accepted_and_named_once_for_each(repo, tmp_path):
+    row = ("CKV_K8S_40", "/0/c/templates/app.yaml", "Pod.default.q")
+    signed = tmp_path / "signed.json"
+
+    def code(rows, listed):
+        head, base = skips(repo, [], [], charts=(("", rows, []),))
+        (Path(head) / "charts").write_text("a/\0")
+        if listed is None:
+            signed.unlink(missing_ok=True)
+        else:
+            signed.write_text(json.dumps(listed))
+        return guard(repo, {}, "skips", head, base, str(signed))
+
+    good = ["a/", "CKV_K8S_40", "Pod.default.q", 1]
+    done = code([row], [good])
+    assert done.returncode == 0 and "accepted: CKV_K8S_40 of Pod.default.q" in done.said
+    assert code([row], None).returncode == 1
+    assert code([row, row], [good]).returncode == 1
+    for place, other in enumerate(("b/", "CKV_K8S_1", "Pod.default.z")):
+        assert code([row], [[*good[:place], other, *good[place + 1 :]]]).returncode == 1
+    head, base = skips(repo, [("CKV_K8S_40", "/a/x.yaml", "Pod.default.q")], [])
+    assert guard(repo, {}, "skips", head, base, str(signed)).returncode == 1
+
+
 def test_a_chart_is_known_by_its_folder_not_by_its_place_in_the_render(repo):
     row = ("CKV_K8S_40", "/0/c/templates/p.yaml", "Pod.default.q")
     moved = ("CKV_K8S_40", "/1/c/templates/p.yaml", "Pod.default.q")

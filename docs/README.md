@@ -276,7 +276,8 @@ After the check, nothing of this repository builds dependencies anew, and the ch
 scans and the cluster job end with a guard: `Chart.yaml`, `Chart.lock` and what lies below `charts/` are the same bytes
 as at the check, or the job is red. It catches a download by a project's target; code that means harm holds the machine
 and could change the guard too. The `iac-scan` of a pull request also renders the base: a chart there that the check
-refuses is not rendered, so its inline skips count as new. `Chart.lock` has `dependencies`, `digest` and `generated`
+refuses is not rendered, so its inline skips count as new, except those that the signed library itself brings
+([docs/gates.md](gates.md#the-skips-of-a-chart-library)). `Chart.lock` has `dependencies`, `digest` and `generated`
 and no other key.
 
 The registry is read anonymously: the library's package must be public. A private one would need `packages: read` for

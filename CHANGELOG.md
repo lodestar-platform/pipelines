@@ -6,6 +6,14 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- **A project can take a signed chart library, or a new version of it, in one pull request.** `iac-scan` refused the skip
+  annotations that the library brings as new ones, and nothing could merge them first. They are accepted now, each named
+  in the log, when the annotation is written in the signed package and only the library made the object; a skip from a
+  value, a template or a file of the project is still refused
+  ([docs/gates.md](docs/gates.md#the-skips-of-a-chart-library)).
+
 ## [1.4.2] - 2026-12-28
 
 ### Fixed
