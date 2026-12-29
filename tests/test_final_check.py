@@ -19,8 +19,8 @@ import gate_planner  # noqa: E402
 RESULTS = ("success", "failure", "cancelled", "skipped")
 # The floor gates that run in each context.
 FLOOR = {
-    "main": ["secret-scan", "workflow-hardening", "signed-images"],
-    "pull_request": ["secret-scan", "workflow-hardening", "dependency-review"],
+    "main": ["secret-scan", "workflow-hardening", "signed-images", "chart-libraries"],
+    "pull_request": ["secret-scan", "workflow-hardening", "dependency-review", "chart-libraries"],
 }
 
 
@@ -175,12 +175,27 @@ def test_an_advisory_gate_needs_a_job_too(run):
     assert code == 1 and "lint" in out
 
 
+@pytest.mark.parametrize("context", ["pull_request", "main"])
+def test_in_lite_a_failed_check_of_the_chart_libraries_fails(run, context):
+    plan = json.loads(planned(context, "lite"))
+    if context == "main":
+        plan["release-caller"] = True
+    assert plan["gates"]["chart-libraries"]["mode"] == "required"
+    names = [gate for gate, cell in plan["gates"].items() if cell["mode"] != "off"]
+    for result, status in (("success", 0), ("failure", 1)):
+        report = dict.fromkeys(names, "success") | {"chart-libraries": result}
+        needs = {"a": {"result": "success", "outputs": {"report": json.dumps(report)}}}
+        code, out, err = run(plan, needs, {"a": names}, floor=False)
+        assert code == status, out + err
+    assert "chart-libraries" in out
+
+
 RELEASED = ("signed-images", "sbom", "vulnerability", "licences")
 
 
 def test_the_gates_of_the_release_workflow_are_named_and_not_judged(run):
     modes = dict.fromkeys(("signed_images", "sbom", "vulnerability", "licences"), "required")
-    jobs = {"a": ["secret-scan", "workflow-hardening"]}
+    jobs = {"a": ["secret-scan", "workflow-hardening", "chart-libraries"]}
     code, out, err = run(make_plan(**modes), results(a="success"), jobs, floor=False)
     assert code == 0, out + err
     for gate in RELEASED:
@@ -188,7 +203,7 @@ def test_the_gates_of_the_release_workflow_are_named_and_not_judged(run):
 
 
 def test_a_gate_of_the_release_workflow_that_runs_here_is_judged(run):
-    jobs = {"a": ["secret-scan", "workflow-hardening"], "b": ["signed-images"]}
+    jobs = {"a": ["secret-scan", "workflow-hardening", "chart-libraries"], "b": ["signed-images"]}
     needs = results(a="success", b="failure")
     code, out, _ = run(make_plan(signed_images="required"), needs, jobs, floor=False)
     assert code == 1 and "signed-images" in out
@@ -204,7 +219,7 @@ def test_a_gate_of_no_job_still_fails_beside_the_released_ones(run):
 
 
 def test_the_projects_own_ai_review_is_named_and_does_not_fail(run):
-    jobs = {"a": ["secret-scan", "workflow-hardening", "dependency-review"]}
+    jobs = {"a": ["secret-scan", "workflow-hardening", "dependency-review", "chart-libraries"]}
     plan = make_plan("pull_request", ai_review="advisory")
     code, out, err = run(plan, results(a="success"), jobs, floor=False)
     assert code == 0, out + err
@@ -552,7 +567,7 @@ def test_without_a_caller_of_the_release_its_gates_have_no_job(run, mode, status
     plan = make_plan(sbom=mode)
     plan["gates"]["signed-images"] = {"mode": "off", "reason": "no-images"}
     plan["release-caller"] = False
-    jobs = {"a": ["secret-scan", "workflow-hardening"]}
+    jobs = {"a": ["secret-scan", "workflow-hardening", "chart-libraries"]}
     code, out, err = run(plan, results(a="success"), jobs, floor=False)
     assert code == status, out + err
     line = f"gate sbom ({mode}): no workflow of the project calls reusable-build-sign-attest.yml"
@@ -570,6 +585,6 @@ def test_whether_the_project_releases_is_read_strictly(run, value):
 def test_a_plan_that_does_not_say_has_no_caller(run):
     plan = make_plan(sbom="required")
     del plan["release-caller"]
-    jobs = {"a": ["secret-scan", "workflow-hardening"]}
+    jobs = {"a": ["secret-scan", "workflow-hardening", "chart-libraries"]}
     code, out, _ = run(plan, results(a="success"), jobs, floor=False)
     assert code == 1 and "no workflow of the project calls" in out

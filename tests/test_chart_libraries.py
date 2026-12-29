@@ -635,6 +635,7 @@ def test_the_chart_gate_and_the_release_check_first(name):
 @pytest.mark.parametrize(
     ("workflow", "job"),
     [
+        ("reusable-security.yml", "chart-libraries"),
         ("reusable-security.yml", "iac-scan"),
         ("reusable-security.yml", "kubescape"),
         ("reusable-kind.yml", "kind"),
@@ -645,6 +646,27 @@ def test_every_other_job_that_renders_the_chart_checks_after_its_checkout(workfl
     assert steps[0]["uses"].startswith("actions/checkout@")
     assert steps[0]["with"]["fetch-depth"] == 0
     assert steps[1] == {"uses": USE}
+
+
+def test_the_gate_of_its_own_runs_the_check_alone_on_the_whole_history():
+    """Nothing can skip it or make it advisory, and no step of the project runs before the check."""
+    workflow = yaml.safe_load((WORKFLOWS / "reusable-security.yml").read_text())
+    job = workflow["jobs"]["chart-libraries"]
+    assert job["name"] == "Chart libraries (signatures)"
+    assert "if" not in job and "needs" not in job
+    assert "continue-on-error" not in job and "outputs" not in job
+    checkout, check = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {"persist-credentials": False, "fetch-depth": 0}
+    assert check == {"uses": USE}
+    for path in WORKFLOWS.glob("*.yml"):
+        workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        for event in ("workflow_call", "workflow_dispatch"):
+            called = workflow["on"].get(event) if isinstance(workflow["on"], dict) else None
+            inputs = (called or {}).get("inputs", {})
+            assert not [n for n in inputs if "chart-libraries" in n], path.name
+    ci = yaml.safe_load((WORKFLOWS / "reusable-ci.yml").read_text())["jobs"]["security"]
+    assert not [n for n in ci["with"] if "chart-libraries" in n]
 
 
 def test_the_action_takes_the_base_from_github_and_no_token():

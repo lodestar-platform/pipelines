@@ -6,6 +6,23 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- **The signed chart libraries are a floor gate of their own.** `chart-libraries`, the job "Chart libraries
+  (signatures)" of `reusable-security.yml`, is required in every profile, on pull requests and on main, and runs in
+  every project; a project without a chart passes. It has no input, override or `--not-applicable` reason
+  ([docs/gates.md](docs/gates.md#the-chart-libraries-gate)).
+
+### Changed
+
+- **The chart library check can turn a caller red that was green**, above all in the profile `lite`, where the gates
+  that ran it are advisory or off, and for a workflow that calls `reusable-security.yml` itself. It walks every folder
+  but `.git`, so a `Chart.yaml` in a folder of `manifest_folders`, such as a test fixture, is checked too. What to do:
+  follow the line of the red job ([docs/README.md](docs/README.md), "Use a chart library"). A third-party chart, such as
+  one from an `https://` repository, cannot be a dependency: release it with `reusable-chart-release.yml` in a
+  repository of yours, or leave it out of the chart. A fixture or scaffold that is not plain YAML gets another file
+  name, such as `Chart.yaml.jinja`.
+
 ## [1.4.3] - 2026-12-29
 
 ### Fixed

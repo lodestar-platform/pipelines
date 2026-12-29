@@ -128,6 +128,20 @@ jobs:
         if: always() && job.status != 'success' && !inputs.required-dependency-review
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
+  # A floor gate with no switch: no input makes it advisory or skips it, also for a direct caller.
+  chart-libraries:
+    name: Chart libraries (signatures)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/check-chart-libraries
+
   pins:
     name: Pins against the vendors
     if: inputs.run-pins
@@ -479,7 +493,7 @@ jobs:
   # One result for each gate: the caller's final check reads this, not the result of the call.
   report:
     name: Gate report
-    needs: [secret-scan, workflow-hardening, dependency-review, pins, iac-scan, iac-upload, kubescape, kubernetes-upload, pip-audit, osv-scanner, guarddog, advisory-upload, codeql-languages, codeql, codeql-upload, scorecard]
+    needs: [secret-scan, workflow-hardening, dependency-review, chart-libraries, pins, iac-scan, iac-upload, kubescape, kubernetes-upload, pip-audit, osv-scanner, guarddog, advisory-upload, codeql-languages, codeql, codeql-upload, scorecard]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -492,4 +506,4 @@ jobs:
         with:
           needs: ${{ toJSON(needs) }}
           gates: >-
-            {"secret-scan": ["secret-scan"], "workflow-hardening": ["workflow-hardening"], "dependency-review": ["dependency-review"], "pins": ["pins"], "iac-scan": ["iac-scan", "iac-upload"], "kubernetes-scan": ["kubescape", "kubernetes-upload"], "advisory-scanners": ["pip-audit", "osv-scanner", "guarddog", "advisory-upload"], "sast": ["codeql-languages", "codeql", "codeql-upload"], "scorecard": ["scorecard"]}
+            {"secret-scan": ["secret-scan"], "workflow-hardening": ["workflow-hardening"], "dependency-review": ["dependency-review"], "chart-libraries": ["chart-libraries"], "pins": ["pins"], "iac-scan": ["iac-scan", "iac-upload"], "kubernetes-scan": ["kubescape", "kubernetes-upload"], "advisory-scanners": ["pip-audit", "osv-scanner", "guarddog", "advisory-upload"], "sast": ["codeql-languages", "codeql", "codeql-upload"], "scorecard": ["scorecard"]}

@@ -26,6 +26,7 @@ secret-scan          RR RR RR
 workflow-hardening   RR RR RR
 dependency-review    R- R- R-
 signed-images        -R -R -R
+chart-libraries      RR RR RR
 lint                 RR RR RR
 unit-tests           RR RR RR
 pins                 RR RR RR
@@ -59,7 +60,13 @@ EXPECTED = {
     }
     for row in (line.split() for line in TABLE.strip().splitlines())
 }
-FLOOR = ["secret-scan", "workflow-hardening", "dependency-review", "signed-images"]
+FLOOR = [
+    "secret-scan",
+    "workflow-hardening",
+    "dependency-review",
+    "signed-images",
+    "chart-libraries",
+]
 ON_MAIN = ["signed-images", "sbom", "vulnerability", "licences", "scorecard"]
 ON_PULL_REQUEST = ["dependency-review", "pr-title", "ai-review"]
 ADR = "docs/decisions/0001-gate.md"
@@ -276,6 +283,8 @@ def test_a_gate_listed_twice_is_refused(run, tmp_path, monkeypatch):
         (entry("signed-images"), "floor"),
         (entry("dependency-review", "pull_request"), "floor"),
         (entry("workflow-hardening"), "floor"),
+        (entry("chart-libraries"), "floor"),
+        (entry("chart-libraries", "pull_request", "off"), "floor"),
         (entry(days=0), "expired"),
         (entry(days=-1), "expired"),
         (entry(days=91), "90 days"),

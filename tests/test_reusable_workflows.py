@@ -126,6 +126,11 @@ def gates_of_inputs(workflow: str) -> list[str]:
     return [{"docs-site": "docs"}.get(single, single)] if named == ["required"] else named
 
 
+# The one gate without a `required` input, on purpose: it fails its call whatever a caller passes
+# (tests/test_chart_libraries.py). Every other gate has one.
+NO_SWITCH = ("security", "chart-libraries")
+
+
 def report_step(workflow: str) -> dict:
     (step,) = steps(load(workflow)["jobs"]["report"])
     return step
@@ -153,6 +158,9 @@ def test_ci_ok_is_the_last_job_and_always_runs():
 @pytest.mark.parametrize("call", list(CALLED))
 def test_the_job_map_the_inputs_and_the_report_name_the_same_gates(call):
     gates = gates_of_inputs(CALLED[call])
+    if call == NO_SWITCH[0]:
+        assert NO_SWITCH[1] not in gates
+        gates.append(NO_SWITCH[1])
     assert sorted(job_map()[call]) == sorted(gates) and set(gates) <= set(GATES)
     assert sorted(listed_gates(CALLED[call])) == sorted(gates)
 
@@ -164,11 +172,12 @@ def test_a_call_takes_each_mode_from_the_plan_and_runs_unless_all_are_off(call):
     plan = "fromJSON(needs.plan.outputs.plan).gates"
     gates = job_map()[call]
     prefixed = len(gates) > 1
-    for gate in gates:
+    switched = [gate for gate in gates if (call, gate) != NO_SWITCH]
+    for gate in switched:
         name = f"required-{gate}" if prefixed else "required"
         assert job["with"][name] == "${{ " + f"{plan}.{gate}.mode == 'required'" + " }}"
     modes = {name for name in job["with"] if name.startswith("required")}
-    assert len(modes) == len(gates)
+    assert len(modes) == len(switched)
 
 
 @pytest.mark.parametrize("call", list(CALLED))
@@ -192,6 +201,8 @@ def test_every_gate_job_says_when_it_failed_and_follows_its_gate_s_mode(call):
     listed = listed_gates(CALLED[call])
     inputs = workflow["on"]["workflow_call"]["inputs"]
     for gate, names in listed.items():
+        if (call, gate) == NO_SWITCH:
+            continue
         name = f"required-{gate}" if "required" not in inputs else "required"
         for job in (workflow["jobs"][n] for n in names if n != "settings"):
             assert job["continue-on-error"] == "${{ !inputs." + name + " }}"
@@ -397,7 +408,7 @@ def test_the_final_check_step_ends_with_the_check_s_status(tmp_path, code, expec
     (venv / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
     (venv / "python").chmod(0o755)
     gates = {g: {"mode": "off", "reason": "x"} for g in GATES}
-    for gate in ("secret-scan", "workflow-hardening", "signed-images"):
+    for gate in ("secret-scan", "workflow-hardening", "signed-images", "chart-libraries"):
         gates[gate]["mode"] = "off" if gate == "signed-images" else "required"
     gates["signed-images"]["reason"] = "no-images"
     plan = {
@@ -407,8 +418,8 @@ def test_the_final_check_step_ends_with_the_check_s_status(tmp_path, code, expec
         "settings": {},
         "overrides": [],
     }
-    jobs = {"a": ["secret-scan", "workflow-hardening"]}
-    report = {"secret-scan": code, "workflow-hardening": "success"}
+    jobs = {"a": ["secret-scan", "workflow-hardening", "chart-libraries"]}
+    report = {"secret-scan": code, "workflow-hardening": "success", "chart-libraries": "success"}
     env = {
         "PATH": "/usr/bin:/bin",
         "OWN": str(ROOT),
@@ -1240,6 +1251,7 @@ SCANS = [
     "secret-scan",
     "workflow-hardening",
     "dependency-review",
+    "chart-libraries",
     "pins",
     "iac-scan",
     "kubernetes-scan",
@@ -1247,7 +1259,7 @@ SCANS = [
     "sast",
     "scorecard",
 ]
-READING = {name: [name] for name in SCANS[:5]}
+READING = {name: [name] for name in SCANS[:6]}
 READING["kubernetes-scan"] = ["kubescape"]
 READING["advisory-scanners"] = ["pip-audit", "osv-scanner", "guarddog"]
 CODEQL = ["codeql-languages", "codeql", "codeql-upload"]

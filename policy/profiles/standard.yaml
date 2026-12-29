@@ -12,6 +12,9 @@ gates:
   signed-images:
     pull_request: {mode: "off", reason: runs on main}
     main: {mode: required}
+  chart-libraries:
+    pull_request: {mode: required}
+    main: {mode: required}
   lint:
     pull_request: {mode: required}
     main: {mode: required}

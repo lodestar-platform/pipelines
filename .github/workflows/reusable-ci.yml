@@ -350,6 +350,7 @@ jobs:
       fromJSON(needs.plan.outputs.plan).gates.secret-scan.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.workflow-hardening.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.dependency-review.mode != 'off' ||
+      fromJSON(needs.plan.outputs.plan).gates.chart-libraries.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.pins.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode != 'off' ||
       fromJSON(needs.plan.outputs.plan).gates.kubernetes-scan.mode != 'off' ||
@@ -401,4 +402,4 @@ jobs:
             "container-hardening": ["container-hardening"],
             "shell-policy-tests": ["shell-policy-tests"],
             "kind": ["kind", "dast"], "live-suite": ["live-suite"],
-            "security": ["secret-scan", "workflow-hardening", "dependency-review", "pins", "iac-scan", "kubernetes-scan", "advisory-scanners", "sast", "scorecard"]}
+            "security": ["secret-scan", "workflow-hardening", "dependency-review", "chart-libraries", "pins", "iac-scan", "kubernetes-scan", "advisory-scanners", "sast", "scorecard"]}

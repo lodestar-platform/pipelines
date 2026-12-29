@@ -68,6 +68,7 @@ ABSENT = {
 RUN = {
     "secret-scan",
     "workflow-hardening",
+    "chart-libraries",
     "pins",
     "shell-policy-tests",
     "chart",

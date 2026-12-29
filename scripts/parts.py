@@ -152,6 +152,7 @@ CALLS = {
             "secret-scan",
             "workflow-hardening",
             "dependency-review",
+            "chart-libraries",
             "pins",
             "iac-scan",
             "kubernetes-scan",

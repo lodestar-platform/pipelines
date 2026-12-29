@@ -7,6 +7,7 @@ policy; a test compares the table below with them.
 ## The gates
 
 The floor gates are required wherever they run, in every profile. No profile, override or input relaxes them.
+`chart-libraries` also runs in every project: no `--not-applicable` reason switches it off.
 
 | Gate | Floor | What it checks |
 |---|---|---|
@@ -14,6 +15,7 @@ The floor gates are required wherever they run, in every profile. No profile, ov
 | `workflow-hardening` | yes | Pinned actions, workflow lint and least-privilege tokens. |
 | `dependency-review` | yes | New dependencies with known vulnerabilities. |
 | `signed-images` | yes | Images signed, with provenance. |
+| `chart-libraries` | yes | The committed chart libraries are the packages their release signed. |
 | `lint` |  | Lint, format and types. |
 | `unit-tests` |  | Unit tests. |
 | `pins` |  | Tool checksums, hashed locks and the nested-actions allow-list. |
@@ -43,6 +45,22 @@ The floor gates are required wherever they run, in every profile. No profile, ov
 The `lighthouse` gate collects its runs again, at most twice more, when `lhci collect` fails with Lighthouse's own
 `NO_NAVSTART` error (the trace of the page load was lost). Any other failure ends at once.
 
+## The chart libraries gate
+
+`chart-libraries` is the job "Chart libraries (signatures)" of `reusable-security.yml`. It checks out the whole history
+and runs the check of the committed chart libraries ([README.md](README.md#use-a-chart-library)), with no step of the
+project before it. It runs in every project, on pull requests and on main. A project without a chart passes: the log
+says `the project has no chart`. A project cannot switch the gate off by hiding a chart from the plan.
+
+This gate has no input at all: no caller can make it advisory or skip it. The other floor gates of
+`reusable-security.yml` (`secret-scan`, `workflow-hardening`, `dependency-review`) have a `required-` input. It matters
+only to a workflow that calls `reusable-security.yml` itself: `reusable-ci.yml` passes the plan's mode, which for a
+floor gate is `required` wherever the gate runs.
+
+When it is red, open the job's log. The error line names the chart, the library and the reason; the
+[table of reasons](README.md#use-a-chart-library) says what to do. The other jobs that read a chart keep their own run
+of the check, since each must check what it is about to use. They can be red with the same line.
+
 ## The profiles
 
 | Gate | lite PR | lite main | standard PR | standard main | production PR | production main |
@@ -51,6 +69,7 @@ The `lighthouse` gate collects its runs again, at most twice more, when `lhci co
 | `workflow-hardening` | required | required | required | required | required | required |
 | `dependency-review` | required | off | required | off | required | off |
 | `signed-images` | off | required | off | required | off | required |
+| `chart-libraries` | required | required | required | required | required | required |
 | `lint` | required | required | required | required | required | required |
 | `unit-tests` | required | required | required | required | required | required |
 | `pins` | required | required | required | required | required | required |
@@ -359,16 +378,16 @@ first entry) runs it after its own targets; no setting of the project chooses th
 ## Shared checks and the project's code
 
 A job's steps share the machine: the project's code (its make targets, scripts, tests, package installs) could replace
-this repository's scripts and tools, or set `BASH_ENV` for the steps after it. So the shared checks run first. The
-chart job starts with the check of the committed chart libraries
-([README.md](README.md#use-a-chart-library)): every dependency is the signed package in `charts/`, before anything
-reads a chart. `iac-scan`, the Kubescape scan and the cluster job run the same check after their checkout, since a gate
-runs beside the chart gate, which can be advisory; Checkov and Helm would otherwise render a changed package, or
-Checkov download a missing one. The shell and unit-test jobs do not: they run the project's own targets with a
-read-only token and publish nothing. Each of the four ends with a guard: the checked files are unchanged. In the chart
-gate and the cluster job it runs after the project's code, so it catches a mistake, not code that means harm. Then
-`ct lint` runs, building no dependency, and the job ends with
-`kubeconform` and, when declared, `make ci-chart-tests` ([what a chart declares](README.md#the-chart-gate)); the shell job runs the Kyverno tests before it
+this repository's scripts and tools, or set `BASH_ENV` for the steps after it. So the shared checks run first. The chart
+job starts with the check of the committed chart libraries ([README.md](README.md#use-a-chart-library)): every
+dependency is the signed package in `charts/`, before anything reads a chart. `iac-scan`, the Kubescape scan and the
+cluster job run the same check after their checkout, since each runs beside the chart gate and must check what it is
+about to use; Checkov and Helm would otherwise render a changed package, or Checkov download a missing one. The shell
+and unit-test jobs do not: they run the project's own targets with a read-only token and publish nothing. The
+`chart-libraries` gate runs the check alone. Each of the other four ends with a guard: the checked files are unchanged.
+In the chart gate and the cluster job it runs after the project's code, so it catches a mistake, not code that means
+harm. Then `ct lint` runs, building no dependency, and the job ends with `kubeconform` and, when declared,
+`make ci-chart-tests` ([what a chart declares](README.md#the-chart-gate)); the shell job runs the Kyverno tests before it
 installs the project's tools and runs its bats files.
 
 `kubeconform` checks against the schemas of the chart's `kubeVersion` floor (`tools/pins.tsv`, or `K8S_VERSION`); a floor
@@ -599,7 +618,8 @@ no right to write. On a tag the plan has the gate off, with the reason
 
 ## Modes inside a called workflow
 
-A called workflow has one boolean input for each gate, `required-<gate id>` (`required` when it has one gate). Its
+A called workflow has one boolean input for each gate, `required-<gate id>` (`required` when it has one gate). The one
+exception is `chart-libraries`, which [has no input](#the-chart-libraries-gate). Its
 jobs set `continue-on-error: ${{ !inputs.required... }}`, and GitHub then calls the call a success although a job
 failed. So each job of an advisory gate notes its own failure and the workflow's last job reports it. A required gate has no
 note: GitHub keeps it when only the failed jobs are run again, and the gate could never turn green. An advisory job whose runner dies
