@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """The Checkov skips that a project's signed chart libraries bring, for `scan_guard.py skips`.
 
-Usage: library_skips.py SCAN OUT, in the project's checkout, after check-chart-libraries has passed
-and scan-iac.sh has left its records in SCAN. OUT gets a JSON list of
-[chart, check, resource, count].
+Usage: library_skips.py SCAN RENDER OUT, in the project's checkout, after check-chart-libraries has
+passed and scan-iac.sh has left its records in SCAN and the charts that Checkov read in RENDER
+(SCAN_RENDER_DIR). OUT gets a JSON list of [chart, check, resource, count].
 
 A pull request may not add a skip. The one exception is a skip that the platform signed: it is
 written in the files of a library's package, and only the library made the object that has it. Each
-chart with libraries is rendered three times, as the scan renders it:
-  the project's chart as it is;
+chart with libraries is compared in three renders:
+  the project's chart, as Checkov read it;
   the libraries alone: the same chart without its templates, one `include "NAME.all"` for each
   package of `type: library` (another one renders itself);
   the marked libraries: the same, and in the packages' files a random word stands in the key of
   each skip annotation and in each check's name.
 A skip counts when its object is there once in each render, is equal in the first two, and in the
-third has the skip with the word in both places and no skip without it. A project cannot know the
+third has the same skips, each with the word in both places. scan_guard.py takes it only when
+Checkov counted no more skips of that name than there are here. A project cannot know the
 word, so no value, template or file of it can make such a skip. A library whose templates use `tpl`
 gives none: a value could then run the library's own templates.
 
@@ -47,8 +48,7 @@ CHECK = re.compile(r"\bCKV2?_[A-Z0-9]+_[0-9]+\b")
 COMMENT = re.compile(r"\{\{-?\s*/\*.*?\*/\s*-?\}\}", re.DOTALL)
 
 
-def render(root: Path, chart: str, work: Path) -> dict[str, list]:
-    """The rendered objects by the name that Checkov gives them."""
+def render(root: Path, chart: str, work: Path) -> Path:
     out, home = work / "out", work / "home"
     shutil.rmtree(work, ignore_errors=True)
     out.mkdir(parents=True)
@@ -64,15 +64,29 @@ def render(root: Path, chart: str, work: Path) -> dict[str, list]:
     )
     if done.returncode != 0:
         raise ValueError(f"it does not render: {(done.stderr or 'no message').strip()[-200:]}")
+    return out
+
+
+def objects(folder: Path) -> dict[str, list]:
+    """The rendered objects by the name that Checkov gives them, those in a list too. One without a
+    name is left out: Checkov names it by its labels."""
     found: dict[str, list] = {}
-    for path in sorted(out.rglob("*")):
-        if not path.is_file():
+    waiting: list = []
+    if not folder.is_dir():
+        raise ValueError("the scan left no render")
+    for path in sorted(folder.rglob("*")):
+        if path.is_file():
+            waiting += yaml.load_all(path.read_text(encoding="utf-8"), Loader=StrictLoader)
+    while waiting:
+        one = waiting.pop()
+        if not isinstance(one, dict):
             continue
-        for one in yaml.load_all(path.read_text(encoding="utf-8"), Loader=StrictLoader):
-            if isinstance(one, dict):
-                meta = one.get("metadata") or {}
-                name = f"{one.get('kind')}.{meta.get('namespace') or 'default'}.{meta.get('name')}"
-                found.setdefault(name, []).append(one)
+        if isinstance(one.get("items"), list):
+            waiting += one["items"]
+        meta = one.get("metadata")
+        if isinstance(meta, dict) and meta.get("name"):
+            name = f"{one.get('kind')}.{meta.get('namespace', 'default')}.{meta['name']}"
+            found.setdefault(name, []).append(one)
     return found
 
 
@@ -96,8 +110,8 @@ def unpack(chart: Path, listed: list[dict], word: str) -> None:
             path.write_text(marked(text, word), encoding="utf-8")
 
 
-def signed(value: object, word: str) -> set[str] | None:
-    """The checks that an object of the marked render skips; None with a skip without the word."""
+def skipped(value: object, word: str) -> set[str] | None:
+    """The checks that an object skips; None when a skip is without the word."""
     found: set[str] = set()
     items = value.items() if isinstance(value, dict) else enumerate(value)
     for key, inner in items:
@@ -107,14 +121,14 @@ def signed(value: object, word: str) -> set[str] | None:
                 return None
             found.add(check[1])
         elif isinstance(inner, (dict, list)):
-            below = signed(inner, word)
+            below = skipped(inner, word)
             if below is None:
                 return None
             found |= below
     return found
 
 
-def of_chart(chart: str, work: Path) -> list[list]:
+def of_chart(chart: str, read: Path, work: Path) -> list[list]:
     listed = dependencies(Path(chart or "."))
     if not listed:
         return []
@@ -132,29 +146,32 @@ def of_chart(chart: str, work: Path) -> list[list]:
             meta = yaml.load(packed.extractfile(f"{name}/Chart.yaml").read(), Loader=StrictLoader)
         if meta.get("type") == "library":
             (templates / f"{name}.yaml").write_text(f'{{{{ include "{name}.all" . }}}}\n')
-    renders = [render(Path.cwd(), chart or ".", work / "1"), render(alone, "chart", work / "2")]
+    renders = [objects(read), objects(render(alone, "chart", work / "2"))]
     unpack(alone / "chart", listed, word)
-    renders.append(render(alone, "chart", work / "3"))
+    renders.append(objects(render(alone, "chart", work / "3")))
     found: Counter = Counter()
     for name in renders[0]:
         same = [one.get(name, []) for one in renders]
         if [len(one) for one in same] == [1, 1, 1] and same[0] == same[1]:
-            found.update((check, name) for check in signed(same[2][0], word) or ())
+            checks = skipped(same[2][0], word)
+            if checks and checks == skipped(same[0][0], ""):
+                found.update((check, name) for check in checks)
     return [[chart, check, name, count] for (check, name), count in sorted(found.items())]
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: library_skips.py SCAN OUT", file=sys.stderr)
+    if len(argv) != 3:
+        print("usage: library_skips.py SCAN RENDER OUT", file=sys.stderr)
         return 2
-    scan, out = Path(argv[0]), Path(argv[1])
+    scan, rendered, out = (Path(one) for one in argv)
     out.unlink(missing_ok=True)
     rows: list[list] = []
     try:
-        for chart in (scan / "charts").read_text(encoding="utf-8").split("\0")[:-1]:
+        charts = (scan / "charts").read_text(encoding="utf-8").split("\0")[:-1]
+        for number, chart in enumerate(charts):
             with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as work:
                 try:
-                    rows += of_chart(chart, Path(work))
+                    rows += of_chart(chart, rendered / str(number), Path(work))
                 except Exception as error:
                     said = clean(f"{chart or '.'}: {error}")[:400]
                     print(f"::notice title=Skips of the chart libraries::none counted: {said}")

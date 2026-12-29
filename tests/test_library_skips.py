@@ -4,6 +4,7 @@ With the real helm. That the package is the signed one is test_chart_libraries.p
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -78,12 +79,23 @@ class Project(Signed):
         path.write_text(text)
 
     def rows(self, charts=(CHARTS,)) -> tuple[list, str]:
-        scan = self.tmp / "scan"
+        """The list, from the files that the scan leaves: the charts and their render."""
+        scan, rendered = self.tmp / "scan", self.tmp / "render"
         scan.mkdir(exist_ok=True)
         (scan / "charts").write_text("".join(f"{one}\0" for one in charts))
         path = f"{ROOT / '.tools/bin'}:{os.environ['PATH']}"
+        for number, chart in enumerate(charts):
+            values = self.root / chart / "ci/identity.yaml"
+            given = ["-f", values] if values.exists() else []
+            shutil.rmtree(rendered / str(number), ignore_errors=True)
+            out = ["--output-dir", rendered / str(number)]
+            argv = ["helm", "template", self.root / chart, *out, *given]
+            subprocess.run(argv, env={"PATH": path, "HOME": str(self.tmp)}, capture_output=True)
+        return self.judge(scan, rendered, path)
+
+    def judge(self, scan: Path, rendered: Path, path: str) -> tuple[list, str]:
         done = subprocess.run(
-            [sys.executable, SCRIPT, scan, self.tmp / "out.json"],
+            [sys.executable, SCRIPT, scan, rendered, self.tmp / "out.json"],
             cwd=self.root,
             env={"PATH": path, "HOME": str(self.tmp), "RUNNER_TEMP": str(self.tmp)},
             capture_output=True,
@@ -147,15 +159,14 @@ metadata:
 """
 
 
+SAME = MINE.replace("Pod", "Deployment").replace(": mine", ": release-name\n  namespace: web")
+
+
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
         pytest.param(MINE, [WORKLOAD, CONFIGMAP], id="an-object-of-its-own"),
-        pytest.param(
-            MINE.replace("Pod", "Deployment").replace(": mine", ": release-name\n  namespace: web"),
-            [CONFIGMAP],
-            id="an-object-of-the-library-s-name",
-        ),
+        pytest.param(SAME, [CONFIGMAP], id="an-object-of-the-library-s-name"),
         pytest.param(
             '{{ define "app-lib.deployment" }}' + MINE + "{{ end }}", [CONFIGMAP], id="override"
         ),
@@ -164,6 +175,13 @@ metadata:
             + CONFIG.split("\n", 1)[1].replace("data:", "immutable: true\ndata:"),
             [],
             id="override-with-the-library-s-skip",
+        ),
+        pytest.param(
+            "apiVersion: v1\nkind: List\nitems:\n  - "
+            + SAME.replace("\n", "\n    ").rstrip()
+            + "\n",
+            [CONFIGMAP],
+            id="in-a-list",
         ),
     ],
 )
@@ -231,10 +249,22 @@ def test_a_chart_without_a_library_and_one_that_is_broken(tmp_path):
     assert rows == [WORKLOAD, CONFIGMAP]
 
 
+def test_the_render_that_the_scan_read_is_judged(tmp_path):
+    """A template can use randInt: a second render is not what Checkov read."""
+    project = Project(tmp_path)
+    assert len(project.rows()[0]) == 2
+    (read,) = (tmp_path / "render/0").rglob("app.yaml")
+    read.write_text(read.read_text().replace("no CPU limit", "mine"))
+    path = f"{ROOT / '.tools/bin'}:{os.environ['PATH']}"
+    assert project.judge(tmp_path / "scan", tmp_path / "render", path)[0] == [CONFIGMAP]
+    shutil.rmtree(tmp_path / "render")
+    assert project.judge(tmp_path / "scan", tmp_path / "render", path)[0] == []
+
+
 def test_without_the_scan_s_list_nothing_is_written(tmp_path):
     out = tmp_path / "out.json"
     out.write_text("[]")
-    done = subprocess.run([sys.executable, SCRIPT, tmp_path, out], check=False)
+    done = subprocess.run([sys.executable, SCRIPT, tmp_path, tmp_path, out], check=False)
     assert done.returncode == 1 and not out.exists()
     assert subprocess.run([sys.executable, SCRIPT], check=False).returncode == 2
 

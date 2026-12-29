@@ -1720,7 +1720,7 @@ def test_checkov_s_own_skips_are_compared_with_the_base_s(tmp_path, head, base, 
         assert (tmp_path / "seen").read_text() == (
             f"{tmp_path}/temp/scan-config/base push {own}/scripts/chart_libraries.py base\n"
             f"{project} pull_request {own}/scripts/library_skips.py {tmp_path}/temp/scan/iac "
-            f"{tmp_path}/temp/scan-config/signed-skips.json\n"
+            f"{tmp_path}/temp/scan-render {tmp_path}/temp/scan-config/signed-skips.json\n"
         )
         assert (tmp_path / "temp/scan-base").exists() is not bool(libraries)
 

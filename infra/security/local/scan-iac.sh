@@ -41,6 +41,7 @@ Exit codes: 0 GREEN; 1 RED (with SCAN_ADVISORY=1: 0, or 3 when a file was not sc
 in the project, a chart with a link out of it, or a comma in the output dir path; 3 INCOMPLETE or SKIPPED; 127 no checkov, jq or python3.
 
   SEC_OUTPUT_DIR  security output dir  (default: config.yaml output.base)
+  SCAN_RENDER_DIR a new folder for the rendered charts that Checkov read  (default: they are not kept)
 USAGE
   exit 0
 }
@@ -591,6 +592,11 @@ if [ "${helm_state}" = "scanned" ]; then
   # repository paths.
   _ck_args -charts kubernetes
   _scan -charts "${tmp}/render"
+  # What Checkov read, one folder for each entry of `charts`: a second render need not be the same.
+  if [ -n "${SCAN_RENDER_DIR:-}" ]; then
+    mkdir -p -- "${SCAN_RENDER_DIR}"
+    cp -R -- "${tmp}/render/." "${SCAN_RENDER_DIR}/"
+  fi
   # Checkov drops a manifest it cannot parse without a parsing error.
   if [ "${rendered_kind}" = kind=1 ] && [ "${scan_r}" -eq 0 ]; then
     tool_error=1

@@ -469,12 +469,13 @@ A signed chart library ([docs/README.md](README.md)) holds skip annotations of i
 own release reviewed. A pull request that takes the library, or a new version of it, does not have them on the base.
 `iac-scan` accepts such a skip and names it in the log when all of this holds (`scripts/library_skips.py`):
 
-- the object is there once, and is equal to what the signed packages alone render with the same values;
+- in the render that Checkov read, the object is there once and is equal to what the signed packages alone render with
+  the same values, and Checkov counted no other skip of that check for an object of that name in the chart;
 - the key and the check are written in a file of the package. For this the packages are rendered once more with a random
   word in each: a skip that shows it cannot come from a value, a template or a file of the project;
 - the object has no other skip, and no template of the library uses `tpl`, with which a value could run its templates.
 
-A package of `type: library` renders all its objects with `include "NAME.all"`; one without it gives none. A chart for
+Not for a check that Checkov reports on the pod of a workload (`CKV2_…`): it is a new skip. A package of `type: library` renders all its objects with `include "NAME.all"`; one without it gives none. A chart for
 which this cannot be told gives none, with a notice that says why, and its skips are new ones.
 
 To accept a finding of the pull request itself (for CodeQL see [below](#codeql)), merge the fingerprint, comment or exception to the default branch

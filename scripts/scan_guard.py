@@ -113,7 +113,7 @@ class Refused(Exception):
 
 def shown(value: object) -> str:
     """Text of the project, safe for a log line and the summary."""
-    text = " ".join(str(value).split()).replace("`", "'")
+    text = " ".join(str(value).replace("\0", ": ").split()).replace("`", "'")
     return text.replace("::", ": :").replace("##[", "# [")[:300]
 
 
@@ -573,9 +573,10 @@ def records(folder: Path) -> tuple[Counter, set[tuple[str, str]] | None]:
                 for one in results.get(kind, []):
                     file = re.sub(r"^(\./|/)+", "", one["file_path"])
                     if name == "checkov-charts.json":
-                        # The render's folders are numbers, which a new chart moves.
+                        # The render's folders are numbers, which a new chart moves. No path of
+                        # the project holds a NUL, so none reads like a file of a chart.
                         number, _, rest = file.partition("/")
-                        file = f"{charts[int(number)]}: {rest}"
+                        file = f"{charts[int(number)]}\0{rest}"
                     objects.add((file, one["resource"]))
                     if kind == "skipped_checks":
                         found[one["check_id"], file, one["resource"]] += 1
@@ -606,15 +607,18 @@ def new_skips(head: Path, base: Path) -> Counter:
     return +new
 
 
-def less_signed(new: Counter, signed: list[list]) -> Counter:
-    """The new skips, less those that a signed chart library made in the same chart."""
-    left = Counter({(chart, check, name): count for chart, check, name, count in signed})
+def less_signed(new: Counter, every: Counter, signed: list[list]) -> Counter:
+    """The new skips, less those that a signed chart library made in the same chart. `every` skip
+    of the head counts, one of the base too: with one more than the library made, another object
+    has the name of the library's, and none is accepted."""
+    made = Counter({(chart, check, name): count for chart, check, name, count in signed})
+    there: Counter = Counter()
+    for (check, file, resource), count in every.items():
+        there[file.partition("\0")[0], check, resource] += count
     for check, file, resource in sorted(new):
-        chart, there, _ = file.partition(": ")
-        kept = min(new[check, file, resource], left[chart, check, resource]) if there else 0
-        if kept:
-            new[check, file, resource] -= kept
-            left[chart, check, resource] -= kept
+        chart, of_chart, _ = file.partition("\0")
+        if of_chart and there[chart, check, resource] <= made[chart, check, resource]:
+            new[check, file, resource] = 0
             print(f"accepted: {check} of {shown(resource)}: written in a signed chart library")
     return +new
 
@@ -625,7 +629,8 @@ def skips(args: list[str]) -> None:
         raise Refused("Checkov left no records: what it skipped cannot be judged")
     found = new_skips(head, base)
     if len(args) > 2 and Path(args[2]).is_file():
-        found = less_signed(found, json.loads(Path(args[2]).read_text(encoding="utf-8")))
+        signed = json.loads(Path(args[2]).read_text(encoding="utf-8"))
+        found = less_signed(found, records(head)[0], signed)
     new = sorted(found)
     for check, file, resource in new:
         summary(f"new skip: `{shown(check)}` of `{shown(resource)}` in `{shown(file)}`")
