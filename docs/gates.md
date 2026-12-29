@@ -475,8 +475,10 @@ own release reviewed. A pull request that takes the library, or a new version of
   word in each: a skip that shows it cannot come from a value, a template or a file of the project;
 - the object has no other skip, and no template of the library uses `tpl`, with which a value could run its templates.
 
-Not for a check that Checkov reports on the pod of a workload (`CKV2_…`): it is a new skip. A package of `type: library` renders all its objects with `include "NAME.all"`; one without it gives none. A chart for
-which this cannot be told gives none, with a notice that says why, and its skips are new ones.
+Not for a check that Checkov reports on the pod of a workload (`CKV2_…`): it is a new skip. A package of
+`type: library` renders all its objects with `include "NAME.all"`; one without it gives none. A chart for which this
+cannot be told, or that renders an object without a `metadata.name`, gives none, with a notice that says why, and its
+skips are new ones.
 
 To accept a finding of the pull request itself (for CodeQL see [below](#codeql)), merge the fingerprint, comment or exception to the default branch
 first.

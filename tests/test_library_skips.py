@@ -191,6 +191,30 @@ def test_what_a_template_of_the_project_makes_or_changes_gives_none(tmp_path, te
     assert project.rows()[0] == expected
 
 
+LABELS = SAME.replace("name: release-name", "labels: {release: name}")
+NESTED = "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: List\n  items:\n  - "
+
+
+@pytest.mark.parametrize("name", ["", "generateName: release-", "name: ''", "name: null"])
+def test_an_object_without_a_name_ends_it(tmp_path, name):
+    """Checkov names it by its labels, so it can have the name of the library's object."""
+    project = Project(tmp_path)
+    project.write("templates/zz.yaml", LABELS.replace("labels:", f"{name}\n  labels:"))
+    rows, said = project.rows()
+    assert rows == [] and "without a name" in said
+
+
+def test_a_library_object_that_checkov_does_not_read_gives_no_row_to_another(tmp_path):
+    """Checkov opens one list, not a list in a list."""
+    project = Project(tmp_path)
+    include = '{{ include "app-lib.deployment" . | nindent 4 | trim }}\n'
+    project.write("templates/app.yaml", '{{ include "app-lib.config" . }}\n')
+    project.write("templates/a.yaml", NESTED + include)
+    assert project.rows()[0] == [WORKLOAD, CONFIGMAP]
+    project.write("templates/b.yaml", LABELS)
+    assert project.rows()[0] == []
+
+
 def test_a_project_that_does_not_render_the_library_gives_none(tmp_path):
     project = Project(tmp_path)
     project.write("templates/app.yaml", '{{ include "app-lib.config" . }}\n')

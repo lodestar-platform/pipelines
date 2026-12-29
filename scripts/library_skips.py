@@ -69,7 +69,7 @@ def render(root: Path, chart: str, work: Path) -> Path:
 
 def objects(folder: Path) -> dict[str, list]:
     """The rendered objects by the name that Checkov gives them, those in a list too. One without a
-    name is left out: Checkov names it by its labels."""
+    name ends it: Checkov names it by its labels, so it could pass for another one."""
     found: dict[str, list] = {}
     waiting: list = []
     if not folder.is_dir():
@@ -81,12 +81,14 @@ def objects(folder: Path) -> dict[str, list]:
         one = waiting.pop()
         if not isinstance(one, dict):
             continue
-        if isinstance(one.get("items"), list):
+        if isinstance(one.get("items"), list) and str(one.get("kind")).endswith("List"):
             waiting += one["items"]
+            continue
         meta = one.get("metadata")
-        if isinstance(meta, dict) and meta.get("name"):
-            name = f"{one.get('kind')}.{meta.get('namespace', 'default')}.{meta['name']}"
-            found.setdefault(name, []).append(one)
+        if not isinstance(meta, dict) or not meta.get("name"):
+            raise ValueError(f"an object without a name: {one.get('kind')}")
+        name = f"{one.get('kind')}.{meta.get('namespace', 'default')}.{meta['name']}"
+        found.setdefault(name, []).append(one)
     return found
 
 
