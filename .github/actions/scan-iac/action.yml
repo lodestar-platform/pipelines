@@ -31,7 +31,7 @@ runs:
         OWN: ${{ github.action_path }}/../../..
       run: |
         code=0
-        PROJECT_ROOT=. CONFIG_FILE="$RUNNER_TEMP/scan-config/config.yaml" \
+        PROJECT_ROOT=. CONFIG_FILE="$RUNNER_TEMP/scan-config/config.yaml" SCAN_RENDER_DIR="$RUNNER_TEMP/scan-render" \
           bash "$OWN/infra/security/run.sh" scan-iac.sh "$RUNNER_TEMP/scan" || code=$?
         python3 "$OWN/scripts/scan_guard.py" verdict iac-scan "$RUNNER_TEMP/scan/iac/report.json" "$code"
         # On a pull request the base is scanned too: what Checkov skips now and did not there is refused,
@@ -45,7 +45,11 @@ runs:
             PROJECT_ROOT="$base" CONFIG_FILE="$RUNNER_TEMP/scan-config/config.yaml" \
               bash "$OWN/infra/security/run.sh" scan-iac.sh "$RUNNER_TEMP/scan-base" || true
           fi
-          python3 "$OWN/scripts/scan_guard.py" skips "$RUNNER_TEMP/scan/iac" "$RUNNER_TEMP/scan-base/iac"
+          # A skip that is written in a signed chart library is not the pull request's.
+          PATH="$OWN/.tools/bin:$PATH" "$RUNNER_TEMP/libraries-venv/bin/python" "$OWN/scripts/library_skips.py" \
+            "$RUNNER_TEMP/scan/iac" "$RUNNER_TEMP/scan-render" "$RUNNER_TEMP/scan-config/signed-skips.json" || true
+          python3 "$OWN/scripts/scan_guard.py" skips "$RUNNER_TEMP/scan/iac" "$RUNNER_TEMP/scan-base/iac" \
+            "$RUNNER_TEMP/scan-config/signed-skips.json"
         fi
     - id: sarif
       name: Keep the findings of a complete scan

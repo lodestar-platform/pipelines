@@ -643,6 +643,21 @@ _results() { jq '[.runs[].results[]] | length' "${SEC_OUTPUT_DIR}/iac/iac.sarif"
   grep -qE -- " --output-dir [^ ]+ -f $(cd "${root}" && pwd -P)/charts/my-app/ci/scan-iac.yaml\$" "${HELM_ARGV}"
 }
 
+@test "Helm: SCAN_RENDER_DIR gets the charts as Checkov read them, numbered like the list; without it nothing is kept" {
+  SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
+  _stub_checkov 0
+  root="$(_repo)"
+  _stub_helm "${BATS_TEST_TMPDIR}/bin"
+  cd "${root}"
+  kept="${BATS_TEST_TMPDIR}/kept"
+  PROJECT_ROOT="${root}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 0 ]
+  [ ! -e "${kept}" ]
+  PROJECT_ROOT="${root}" SCAN_RENDER_DIR="${kept}" run bash "${SCRIPT}" "${SEC_OUTPUT_DIR}"
+  [ "${status}" -eq 0 ]
+  [ -n "$(find "${kept}/0" -type f -name '*.yaml')" ]
+}
+
 @test "Helm: a symlinked ci/scan-iac.yaml (or ci folder) inside the chart is ignored with a warning, never passed to helm" {
   SEC_OUTPUT_DIR="${BATS_TEST_TMPDIR}/out"
   _stub_checkov 0

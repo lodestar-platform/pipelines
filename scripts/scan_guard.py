@@ -19,7 +19,9 @@ Usage: scan_guard.py KIND [ARG...], in the project's checkout with its whole his
                     second scan
   k8s OUT           the configuration, and on a pull request the base's render values and
                     .kubescapeignore
-  skips HEAD BASE   refuse a check that Checkov skipped in HEAD's records and not in BASE's
+  skips HEAD BASE [SIGNED]
+                    refuse a check that Checkov skipped in HEAD's records and not in BASE's; a skip
+                    in SIGNED, the list of library_skips.py, is accepted and named
   sarif FILE OUT OUTCOME
                     copy a scanner's SARIF file to OUT, for code scanning, only when its scan was
                     complete; else (a file without a run) write the note `incomplete` beside OUT
@@ -111,7 +113,7 @@ class Refused(Exception):
 
 def shown(value: object) -> str:
     """Text of the project, safe for a log line and the summary."""
-    text = " ".join(str(value).split()).replace("`", "'")
+    text = " ".join(str(value).replace("\0", ": ").split()).replace("`", "'")
     return text.replace("::", ": :").replace("##[", "# [")[:300]
 
 
@@ -571,9 +573,10 @@ def records(folder: Path) -> tuple[Counter, set[tuple[str, str]] | None]:
                 for one in results.get(kind, []):
                     file = re.sub(r"^(\./|/)+", "", one["file_path"])
                     if name == "checkov-charts.json":
-                        # The render's folders are numbers, which a new chart moves.
+                        # The render's folders are numbers, which a new chart moves. No path of
+                        # the project holds a NUL, so none reads like a file of a chart.
                         number, _, rest = file.partition("/")
-                        file = f"{charts[int(number)]}: {rest}"
+                        file = f"{charts[int(number)]}\0{rest}"
                     objects.add((file, one["resource"]))
                     if kind == "skipped_checks":
                         found[one["check_id"], file, one["resource"]] += 1
@@ -604,11 +607,31 @@ def new_skips(head: Path, base: Path) -> Counter:
     return +new
 
 
+def less_signed(new: Counter, every: Counter, signed: list[list]) -> Counter:
+    """The new skips, less those that a signed chart library made in the same chart. `every` skip
+    of the head counts, one of the base too: with one more than the library made, another object
+    has the name of the library's, and none is accepted."""
+    made = Counter({(chart, check, name): count for chart, check, name, count in signed})
+    there: Counter = Counter()
+    for (check, file, resource), count in every.items():
+        there[file.partition("\0")[0], check, resource] += count
+    for check, file, resource in sorted(new):
+        chart, of_chart, _ = file.partition("\0")
+        if of_chart and there[chart, check, resource] <= made[chart, check, resource]:
+            new[check, file, resource] = 0
+            print(f"accepted: {check} of {shown(resource)}: written in a signed chart library")
+    return +new
+
+
 def skips(args: list[str]) -> None:
     head, base = Path(args[0]), Path(args[1])
     if not (head / "checkov.json").is_file():
         raise Refused("Checkov left no records: what it skipped cannot be judged")
-    new = sorted(new_skips(head, base))
+    found = new_skips(head, base)
+    if len(args) > 2 and Path(args[2]).is_file():
+        signed = json.loads(Path(args[2]).read_text(encoding="utf-8"))
+        found = less_signed(found, records(head)[0], signed)
+    new = sorted(found)
     for check, file, resource in new:
         summary(f"new skip: `{shown(check)}` of `{shown(resource)}` in `{shown(file)}`")
     if new:
@@ -734,7 +757,7 @@ def verdict(args: list[str]) -> int:
     return code
 
 
-# kind -> the function and the number of its arguments.
+# kind -> the function and how many arguments it takes.
 KINDS = {
     "licences": (licences, 0),
     "workflows": (workflows, 1),
@@ -744,7 +767,7 @@ KINDS = {
     "config": (config, 1),
     "iac": (iac, 1),
     "k8s": (k8s, 1),
-    "skips": (skips, 2),
+    "skips": (skips, 2, 3),
     "sarif": (sarif, 3),
     "upload": (upload, 1),
     "verdict": (verdict, 3),
@@ -752,8 +775,8 @@ KINDS = {
 
 
 def main(argv: list[str]) -> int:
-    kind, count = KINDS.get(argv[0] if argv else "", (None, 0))
-    if kind is None or len(argv) - 1 != count:
+    kind, *counts = KINDS.get(argv[0] if argv else "", (None,))
+    if kind is None or len(argv) - 1 not in counts:
         print(__doc__.partition("\n\nOn a")[0], file=sys.stderr)
         return 2
     try:

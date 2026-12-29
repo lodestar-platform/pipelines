@@ -449,7 +449,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `.github/actionlint.yaml` | not read, and named (self-hosted labels are therefore unknown) |
 | `# shellcheck disable` in a `run:` block | allowed: a reader of the change sees it (actionlint runs shellcheck with `--norc`) |
 | `.checkov.yaml`, `.checkov.yml` at the top | refused |
-| `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused, unless the object only moved: it is gone from its old file, the base did not have it in the new one, each object of that name that left its file had the skip, and the base was scanned whole (a pod check names the pod by its labels: another label is a new skip); a plain new comment is refused before the scan |
+| `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused, unless the object only moved: it is gone from its old file, the base did not have it in the new one, each object of that name that left its file had the skip, and the base was scanned whole (a pod check names the pod by its labels: another label is a new skip). A skip annotation that a signed chart library brings is accepted and named ([below](#the-skips-of-a-chart-library)); a plain new comment is refused before the scan |
 | `<chart>/ci/identity.yaml`, then `<chart>/ci/scan-iac.yaml` (the render's values) | the base's. A chart that the change adds brings its own `ci/identity.yaml`, which is named, unless the change also removes or moves a chart: move it in one pull request, and add the file in the next. A new chart above a chart of the base (`charts/` in it) is refused. In a chart that is there already, add that file in one pull request and the value it is needed for in the next |
 | `.kubescapeignore` | the base's; a change is named. `.github/changes.yml` needs no entry: it is left out while it holds no `apiVersion` |
 | `infra/security/config.yaml` (exceptions of Checkov, Kubescape and OSV) | the base's, printed. A Kubescape exception can be [for named resources only](README.md#a-kubescape-exception-for-named-resources) |
@@ -462,6 +462,23 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | a `python` row in `tools/pins.tsv` that is a path | refused: `3.N` or `3.N.N` only |
 | a local action outside `.github/actions` | found through its `uses:`, and checked by every rule |
 | `mise.toml` settings that send downloads elsewhere | refused by `pins_refresh.py` |
+
+#### The skips of a chart library
+
+A signed chart library ([docs/README.md](README.md)) holds skip annotations of its own, with their reasons, which its
+own release reviewed. A pull request that takes the library, or a new version of it, does not have them on the base.
+`iac-scan` accepts such a skip and names it in the log when all of this holds (`scripts/library_skips.py`):
+
+- in the render that Checkov read, the object is there once and is equal to what the signed packages alone render with
+  the same values, and Checkov counted no other skip of that check for an object of that name in the chart;
+- the key and the check are written in a file of the package. For this the packages are rendered once more with a random
+  word in each: a skip that shows it cannot come from a value, a template or a file of the project;
+- the object has no other skip, and no template of the library uses `tpl`, with which a value could run its templates.
+
+Not for a check that Checkov reports on the pod of a workload (`CKV2_…`): it is a new skip. A package of
+`type: library` renders all its objects with `include "NAME.all"`; one without it gives none. A chart for which this
+cannot be told, or that renders an object without a `metadata.name`, gives none, with a notice that says why, and its
+skips are new ones.
 
 To accept a finding of the pull request itself (for CodeQL see [below](#codeql)), merge the fingerprint, comment or exception to the default branch
 first.
