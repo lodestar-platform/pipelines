@@ -22,6 +22,10 @@ gates:
     floor: true
     only: main
     workflow: reusable-build-sign-attest
+  - id: chart-libraries
+    description: "The committed chart libraries are the packages their release signed."
+    not_applicable: []
+    floor: true
   - id: lint
     description: "Lint, format and types."
     not_applicable: [charts-only, paths-unchanged]

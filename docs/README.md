@@ -76,7 +76,7 @@ starts. GitHub gives a pull request from a fork a read-only token all the same. 
 | `reusable-shell-policy-tests.yml` | `shell-policy-tests` | what its tests need: `scripts/tools.sh` for the names of `bats-tools`; with policies, a `kyverno-test.yaml` below them |
 | `reusable-kind.yml` | `kind`, `dast` | `kind_suites` in `project.yaml`, the make targets `ci-kind-deploy` and `ci-kind-dast` and the listed ones; `dast.health_path` in `infra/security/config.yaml`; `mise.toml`, `scripts/tools.sh`; a chart |
 | `reusable-live-suite.yml` | `live-suite` | `live_suites` in `project.yaml` and the listed make targets; `mise.toml`, `scripts/tools.sh` |
-| `reusable-security.yml` | `secret-scan`, `workflow-hardening`, `dependency-review`, `pins`, `iac-scan`, `kubernetes-scan`, `advisory-scanners`, `sast`, `scorecard` ([gates.md](gates.md#the-security-scans)) | `.github/allowed-actions.txt` (one `OWNER/REPO[/PATH]@*` a line, also for the shared workflows and actions); pins to check; the dependency graph; code scanning |
+| `reusable-security.yml` | `secret-scan`, `workflow-hardening`, `dependency-review`, `chart-libraries`, `pins`, `iac-scan`, `kubernetes-scan`, `advisory-scanners`, `sast`, `scorecard` ([gates.md](gates.md#the-security-scans)) | `.github/allowed-actions.txt` (one `OWNER/REPO[/PATH]@*` a line, also for the shared workflows and actions); pins to check; the dependency graph; code scanning |
 | `reusable-override-report.yml` | none: [the weekly override report](#the-weekly-override-report) | `project.yaml` |
 | `reusable-labels.yml` | none: [the labels of a pull request](#labels-of-a-pull-request) | nothing; the labels exist in the repository |
 
@@ -250,7 +250,8 @@ Exit codes: 0 the same; 1 different; 2 misuse, or a side that cannot be read (no
 A dependency of a chart is a library chart that another repository released with `reusable-chart-release.yml`
 (`charts-folder`), committed as its package. `scripts/chart_libraries.py` refuses everything else, before anything
 renders, scans or packages a chart: in the chart gate, the chart release, `iac-scan`, the Kubescape scan and the
-cluster tests. It checks every folder with a `Chart.yaml`, and it needs no network for a chart without dependencies.
+cluster tests. It is also a floor gate of its own, `chart-libraries` ([gates.md](gates.md#the-chart-libraries-gate)),
+required in every profile, so a refused library blocks even where those gates are advisory or off. It checks every folder with a `Chart.yaml`, and it needs no network for a chart without dependencies.
 
 It takes two pull requests:
 

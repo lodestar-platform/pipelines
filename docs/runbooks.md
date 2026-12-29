@@ -101,7 +101,7 @@ and a test now checks the plan of every profile against the jobs of `reusable-ci
 
 ## Relax a gate with an override
 
-For a gate that is red for a known reason and for a limited time. The four floor gates can't be relaxed.
+For a gate that is red for a known reason and for a limited time. The five floor gates can't be relaxed.
 
 1. Write down the reason, as an ADR in the project or behind an https link.
 2. Add an entry to `.github/gate-overrides.yaml` ([the format](gates.md#write-an-override)). `expires` is at most

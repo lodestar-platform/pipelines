@@ -18,6 +18,9 @@ on:
       required-dependency-review:
         type: boolean
         default: true
+      required-chart-libraries:
+        type: boolean
+        default: true
       run-pins:
         type: boolean
         default: true
@@ -126,6 +129,26 @@ jobs:
       - id: result
         name: Note a failure
         if: always() && job.status != 'success' && !inputs.required-dependency-review
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+
+  chart-libraries:
+    name: Chart libraries (signatures)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: ${{ !inputs.required-chart-libraries }}
+    outputs:
+      failed: ${{ steps.result.outputs.failed }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/check-chart-libraries
+      - id: result
+        name: Note a failure
+        if: always() && job.status != 'success' && !inputs.required-chart-libraries
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   pins:
@@ -479,7 +502,7 @@ jobs:
   # One result for each gate: the caller's final check reads this, not the result of the call.
   report:
     name: Gate report
-    needs: [secret-scan, workflow-hardening, dependency-review, pins, iac-scan, iac-upload, kubescape, kubernetes-upload, pip-audit, osv-scanner, guarddog, advisory-upload, codeql-languages, codeql, codeql-upload, scorecard]
+    needs: [secret-scan, workflow-hardening, dependency-review, chart-libraries, pins, iac-scan, iac-upload, kubescape, kubernetes-upload, pip-audit, osv-scanner, guarddog, advisory-upload, codeql-languages, codeql, codeql-upload, scorecard]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -492,4 +515,4 @@ jobs:
         with:
           needs: ${{ toJSON(needs) }}
           gates: >-
-            {"secret-scan": ["secret-scan"], "workflow-hardening": ["workflow-hardening"], "dependency-review": ["dependency-review"], "pins": ["pins"], "iac-scan": ["iac-scan", "iac-upload"], "kubernetes-scan": ["kubescape", "kubernetes-upload"], "advisory-scanners": ["pip-audit", "osv-scanner", "guarddog", "advisory-upload"], "sast": ["codeql-languages", "codeql", "codeql-upload"], "scorecard": ["scorecard"]}
+            {"secret-scan": ["secret-scan"], "workflow-hardening": ["workflow-hardening"], "dependency-review": ["dependency-review"], "chart-libraries": ["chart-libraries"], "pins": ["pins"], "iac-scan": ["iac-scan", "iac-upload"], "kubernetes-scan": ["kubescape", "kubernetes-upload"], "advisory-scanners": ["pip-audit", "osv-scanner", "guarddog", "advisory-upload"], "sast": ["codeql-languages", "codeql", "codeql-upload"], "scorecard": ["scorecard"]}

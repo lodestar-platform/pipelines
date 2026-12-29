@@ -397,7 +397,7 @@ def test_the_final_check_step_ends_with_the_check_s_status(tmp_path, code, expec
     (venv / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
     (venv / "python").chmod(0o755)
     gates = {g: {"mode": "off", "reason": "x"} for g in GATES}
-    for gate in ("secret-scan", "workflow-hardening", "signed-images"):
+    for gate in ("secret-scan", "workflow-hardening", "signed-images", "chart-libraries"):
         gates[gate]["mode"] = "off" if gate == "signed-images" else "required"
     gates["signed-images"]["reason"] = "no-images"
     plan = {
@@ -407,8 +407,8 @@ def test_the_final_check_step_ends_with_the_check_s_status(tmp_path, code, expec
         "settings": {},
         "overrides": [],
     }
-    jobs = {"a": ["secret-scan", "workflow-hardening"]}
-    report = {"secret-scan": code, "workflow-hardening": "success"}
+    jobs = {"a": ["secret-scan", "workflow-hardening", "chart-libraries"]}
+    report = {"secret-scan": code, "workflow-hardening": "success", "chart-libraries": "success"}
     env = {
         "PATH": "/usr/bin:/bin",
         "OWN": str(ROOT),
@@ -1240,6 +1240,7 @@ SCANS = [
     "secret-scan",
     "workflow-hardening",
     "dependency-review",
+    "chart-libraries",
     "pins",
     "iac-scan",
     "kubernetes-scan",
@@ -1247,7 +1248,7 @@ SCANS = [
     "sast",
     "scorecard",
 ]
-READING = {name: [name] for name in SCANS[:5]}
+READING = {name: [name] for name in SCANS[:6]}
 READING["kubernetes-scan"] = ["kubescape"]
 READING["advisory-scanners"] = ["pip-audit", "osv-scanner", "guarddog"]
 CODEQL = ["codeql-languages", "codeql", "codeql-upload"]

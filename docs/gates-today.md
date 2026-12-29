@@ -17,6 +17,7 @@ reason. "Verdict" compares `production` with today.
 | `workflow-hardening` | required | required | `ci.yml`: `workflows` (`check-ci-hardening.sh`, actionlint, zizmor) | required / required | same |
 | `dependency-review` | required, off when `CODE_SECURITY` is `off` | off | `security.yml`: `dependency-review` | required / off | stronger: no variable turns it off |
 | `signed-images` | off | required | `release.yml`: `images`; `reusable-build.yml`: `sign-attest` | off / required | same |
+| `chart-libraries` | off | off | not found | required / required | new: a floor gate, in every profile |
 | `lint` | required | required | `reusable-backend.yml`: `lint`; `reusable-frontend.yml`: `eslint`, `prettier`, `type-check`; `reusable-frontend-astro.yml`: `checks` | required / required | same |
 | `unit-tests` | required (Python 3.14 advisory) | required (3.14 advisory) | `reusable-backend.yml`: `unit`; `reusable-frontend.yml`: `unit`, `integration`; `reusable-frontend-astro.yml`: `checks` | required / required | same |
 | `pins` | required | required | `reusable-pins.yml`: `pins`, called by `ci.yml`: `pins` | required / required | same |
