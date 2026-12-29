@@ -52,6 +52,11 @@ and runs the check of the committed chart libraries ([README.md](README.md#use-a
 project before it. It runs in every project, on pull requests and on main. A project without a chart passes: the log
 says `the project has no chart`. A project cannot switch the gate off by hiding a chart from the plan.
 
+This gate has no input at all: no caller can make it advisory or skip it. The other floor gates of
+`reusable-security.yml` (`secret-scan`, `workflow-hardening`, `dependency-review`) have a `required-` input. It matters
+only to a workflow that calls `reusable-security.yml` itself: `reusable-ci.yml` passes the plan's mode, which for a
+floor gate is `required` wherever the gate runs.
+
 When it is red, open the job's log. The error line names the chart, the library and the reason; the
 [table of reasons](README.md#use-a-chart-library) says what to do. The other jobs that read a chart keep their own run
 of the check, since each must check what it is about to use. They can be red with the same line.
@@ -613,7 +618,8 @@ no right to write. On a tag the plan has the gate off, with the reason
 
 ## Modes inside a called workflow
 
-A called workflow has one boolean input for each gate, `required-<gate id>` (`required` when it has one gate). Its
+A called workflow has one boolean input for each gate, `required-<gate id>` (`required` when it has one gate). The one
+exception is `chart-libraries`, which [has no input](#the-chart-libraries-gate). Its
 jobs set `continue-on-error: ${{ !inputs.required... }}`, and GitHub then calls the call a success although a job
 failed. So each job of an advisory gate notes its own failure and the workflow's last job reports it. A required gate has no
 note: GitHub keeps it when only the failed jobs are run again, and the gate could never turn green. An advisory job whose runner dies

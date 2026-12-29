@@ -18,9 +18,6 @@ on:
       required-dependency-review:
         type: boolean
         default: true
-      required-chart-libraries:
-        type: boolean
-        default: true
       run-pins:
         type: boolean
         default: true
@@ -131,13 +128,11 @@ jobs:
         if: always() && job.status != 'success' && !inputs.required-dependency-review
         run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
+  # A floor gate with no switch: no input makes it advisory or skips it, also for a direct caller.
   chart-libraries:
     name: Chart libraries (signatures)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    continue-on-error: ${{ !inputs.required-chart-libraries }}
-    outputs:
-      failed: ${{ steps.result.outputs.failed }}
     permissions:
       contents: read
     steps:
@@ -146,10 +141,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: $/.github/actions/check-chart-libraries
-      - id: result
-        name: Note a failure
-        if: always() && job.status != 'success' && !inputs.required-chart-libraries
-        run: echo "failed=true" >> "$GITHUB_OUTPUT"
 
   pins:
     name: Pins against the vendors

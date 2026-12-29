@@ -126,6 +126,11 @@ def gates_of_inputs(workflow: str) -> list[str]:
     return [{"docs-site": "docs"}.get(single, single)] if named == ["required"] else named
 
 
+# The one gate without a `required` input, on purpose: it fails its call whatever a caller passes
+# (tests/test_chart_libraries.py). Every other gate has one.
+NO_SWITCH = ("security", "chart-libraries")
+
+
 def report_step(workflow: str) -> dict:
     (step,) = steps(load(workflow)["jobs"]["report"])
     return step
@@ -153,6 +158,9 @@ def test_ci_ok_is_the_last_job_and_always_runs():
 @pytest.mark.parametrize("call", list(CALLED))
 def test_the_job_map_the_inputs_and_the_report_name_the_same_gates(call):
     gates = gates_of_inputs(CALLED[call])
+    if call == NO_SWITCH[0]:
+        assert NO_SWITCH[1] not in gates
+        gates.append(NO_SWITCH[1])
     assert sorted(job_map()[call]) == sorted(gates) and set(gates) <= set(GATES)
     assert sorted(listed_gates(CALLED[call])) == sorted(gates)
 
@@ -164,11 +172,12 @@ def test_a_call_takes_each_mode_from_the_plan_and_runs_unless_all_are_off(call):
     plan = "fromJSON(needs.plan.outputs.plan).gates"
     gates = job_map()[call]
     prefixed = len(gates) > 1
-    for gate in gates:
+    switched = [gate for gate in gates if (call, gate) != NO_SWITCH]
+    for gate in switched:
         name = f"required-{gate}" if prefixed else "required"
         assert job["with"][name] == "${{ " + f"{plan}.{gate}.mode == 'required'" + " }}"
     modes = {name for name in job["with"] if name.startswith("required")}
-    assert len(modes) == len(gates)
+    assert len(modes) == len(switched)
 
 
 @pytest.mark.parametrize("call", list(CALLED))
@@ -192,6 +201,8 @@ def test_every_gate_job_says_when_it_failed_and_follows_its_gate_s_mode(call):
     listed = listed_gates(CALLED[call])
     inputs = workflow["on"]["workflow_call"]["inputs"]
     for gate, names in listed.items():
+        if (call, gate) == NO_SWITCH:
+            continue
         name = f"required-{gate}" if "required" not in inputs else "required"
         for job in (workflow["jobs"][n] for n in names if n != "settings"):
             assert job["continue-on-error"] == "${{ !inputs." + name + " }}"

@@ -251,7 +251,8 @@ A dependency of a chart is a library chart that another repository released with
 (`charts-folder`), committed as its package. `scripts/chart_libraries.py` refuses everything else, before anything
 renders, scans or packages a chart: in the chart gate, the chart release, `iac-scan`, the Kubescape scan and the
 cluster tests. It is also a floor gate of its own, `chart-libraries` ([gates.md](gates.md#the-chart-libraries-gate)),
-required in every profile, so a refused library blocks even where those gates are advisory or off. It checks every folder with a `Chart.yaml`, and it needs no network for a chart without dependencies.
+required in every profile, so a refused library blocks even where those gates are advisory or off. It checks every
+folder with a `Chart.yaml`, and it needs no network for a chart without dependencies.
 
 It takes two pull requests:
 
@@ -270,8 +271,10 @@ The rules: each dependency is exactly the file `charts/NAME-VERSION.tgz`, and no
 unpacked folder, no second or hidden file, no link). `Chart.lock` names the same dependencies, versions and
 repositories. The repository is an `oci://` address (not `file://` or `https://`), the version exact. `alias`,
 `condition`, `tags`, `import-values` and `enabled` are refused, and so are `requirements.yaml` and unknown keys of
-`Chart.yaml`. The file is byte for byte the chart of the registry's manifest, signed by this repository's
-`reusable-chart-release.yml` at a final tag, for the `source` repository and the tag `NAME-vVERSION`.
+`Chart.yaml`. So an ordinary third-party chart, such as one from an `https://` repository, cannot be a dependency:
+release it with `reusable-chart-release.yml` in a repository of yours, or leave it out of the chart. The file is byte
+for byte the chart of the registry's manifest, signed by this repository's `reusable-chart-release.yml` at a final tag,
+for the `source` repository and the tag `NAME-vVERSION`.
 
 After the check, nothing of this repository builds dependencies anew, and the chart gate, the chart release, both
 scans and the cluster job end with a guard: `Chart.yaml`, `Chart.lock` and what lies below `charts/` are the same bytes
@@ -295,6 +298,11 @@ request. When the check is red, its line names the chart, the library and the re
 | `cosign`: no matching signatures | do not merge; check `source` and that the version was released on its tag `NAME-vVERSION` |
 | `curl`: 404 | the version is not published, or the address is wrong |
 | `curl`: 401 or 403, or no answer | the package is private, or the registry is late: run the failed jobs again |
+| the repository must be an `oci://` address | only signed libraries are taken: release the chart with `reusable-chart-release.yml` in a repository of yours, or leave it out of the chart |
+| `alias`, `condition`, `tags`, `import-values` or `enabled` is refused | remove the key; a dependency has `name`, `version` and `repository` alone |
+| no dependency of `Chart.yaml` is this file; not a regular file; `charts`: not a folder (an unpacked subchart or another file below `charts/`) | move it out or remove it |
+| `requirements.yaml` or `requirements.lock`: declare dependencies in `Chart.yaml` | move it out or remove it |
+| `Chart.yaml`: cannot read it (not plain YAML, as in a scaffold) | give the template another file name, such as `Chart.yaml.jinja` |
 
 ### Targets and files a project writes
 
@@ -328,7 +336,9 @@ in the project's own workflow.
 own are the `pyproject.toml` at the top and the `package.json` directly in each of the three folders. A project that has
 another one on purpose, also below `src`, `alembic`, `tests` or a part's folder, lists its folder in `project.yaml`
 (`.` is the files at the top alone), a submodule by its path or a folder above it. It merges that before the file is
-added, because the list is read from the base. A listed folder is not looked at: a part moved below it goes unseen.
+added, because the list is read from the base. The planner does not look at a listed folder: a part moved below it goes
+unseen. The [check of the chart libraries](#use-a-chart-library) does: it walks every folder but `.git`, listed ones
+included, so a `Chart.yaml` there, such as a test fixture, must pass it too.
 
 The same holds for a `Chart.yaml` outside the chart's folder, a `.bats` file that is not directly in one of
 `bats-directories` and a `kyverno-test.yaml` outside `policy-directory`: each stops the plan, so that nothing is left

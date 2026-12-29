@@ -366,7 +366,6 @@ jobs:
       required-secret-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.secret-scan.mode == 'required' }}
       required-workflow-hardening: ${{ fromJSON(needs.plan.outputs.plan).gates.workflow-hardening.mode == 'required' }}
       required-dependency-review: ${{ fromJSON(needs.plan.outputs.plan).gates.dependency-review.mode == 'required' }}
-      required-chart-libraries: ${{ fromJSON(needs.plan.outputs.plan).gates.chart-libraries.mode == 'required' }}
       run-pins: ${{ fromJSON(needs.plan.outputs.plan).gates.pins.mode != 'off' }}
       required-pins: ${{ fromJSON(needs.plan.outputs.plan).gates.pins.mode == 'required' }}
       required-iac-scan: ${{ fromJSON(needs.plan.outputs.plan).gates.iac-scan.mode == 'required' }}
