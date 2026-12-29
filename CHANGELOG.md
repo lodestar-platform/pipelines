@@ -6,6 +6,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-29
+
 ### Added
 
 - **The signed chart libraries are a floor gate of their own.** `chart-libraries`, the job "Chart libraries
