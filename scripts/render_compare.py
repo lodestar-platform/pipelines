@@ -57,6 +57,18 @@ def without_label(value):
     return out
 
 
+def documents(file: Path, name: str) -> list:
+    """The documents of one file; `name` is how an error names it."""
+    try:
+        return list(yaml.load_all(file.read_text(encoding="utf-8"), Loader=Loader))
+    # Only the place: the text of a parser's error quotes the input, which may hold a secret.
+    except yaml.MarkedYAMLError as error:
+        line = error.problem_mark.line + 1 if error.problem_mark else "?"
+        raise Unreadable(f"{name}: line {line}: not YAML, or a key twice") from None
+    except (OSError, yaml.YAMLError, ValueError, TypeError, RecursionError) as error:
+        raise Unreadable(f"{name}: cannot be read ({type(error).__name__})") from None
+
+
 def read(path: Path) -> dict[tuple[str, str, str, str], list]:
     """The documents of one render by (kind, namespace, name, API group)."""
     if path.is_dir():
@@ -65,15 +77,7 @@ def read(path: Path) -> dict[tuple[str, str, str, str], list]:
         files = [path]
     found: dict[tuple[str, str, str, str], list] = {}
     for file in files:
-        try:
-            documents = list(yaml.load_all(file.read_text(encoding="utf-8"), Loader=Loader))
-        # Only the place: the text of a parser's error quotes the input, which may hold a secret.
-        except yaml.MarkedYAMLError as error:
-            line = error.problem_mark.line + 1 if error.problem_mark else "?"
-            raise Unreadable(f"{file}: line {line}: not YAML, or a key twice") from None
-        except (OSError, yaml.YAMLError, ValueError, TypeError, RecursionError) as error:
-            raise Unreadable(f"{file}: cannot be read ({type(error).__name__})") from None
-        for number, document in enumerate(documents, 1):
+        for number, document in enumerate(documents(file, str(file)), 1):
             if document is None:
                 continue
             metadata = document.get("metadata") if isinstance(document, dict) else None
