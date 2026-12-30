@@ -467,6 +467,22 @@ def render(
         environment is not None or not (only or below or images),
         "--only-namespaces, --allow-below and --allow-image need --environment and --namespace",
     )
+    loosening = [
+        option
+        for option, given in (
+            ("--mode audit", mode == "audit"),
+            ("--unreachable allow", unreachable == "allow"),
+            ("--namespace-label", label),
+            ("--webhook-timeout", timeout),
+        )
+        if given
+    ]
+    gate_planner.need(
+        environment is None or only or not loosening,
+        f"{', '.join(loosening)} needs --only-namespaces: without it the policies of every"
+        " environment have the same names and hold in every namespace, so this run would change"
+        " them for prod too",
+    )
     seconds = int(timeout) if timeout else (AUDIT_TIMEOUT if mode == "audit" else None)
     reached = unreachable or ("allow" if mode == "audit" else "refuse")
     verify, alias = names(repository)

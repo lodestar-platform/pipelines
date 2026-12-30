@@ -595,7 +595,7 @@ def test_only_namespaces_fences_every_policy_and_names_it_for_the_environment(tm
 
 def test_the_label_is_a_second_fence_of_every_policy():
     label = ("--namespace-label", "example.com/image-rules=on")
-    for extra in ((), options("prod"), ("--only-namespaces", *options("prod"))):
+    for extra in ((), ("--only-namespaces", *options("prod"))):
         for doc in documents(*label, *extra, profile="lite"):
             selector = doc["spec"]["matchConstraints"]["namespaceSelector"]
             assert selector["matchLabels"] == {"example.com/image-rules": "on"}
@@ -629,11 +629,12 @@ def test_the_second_rule_is_kubernetes_own_and_fails_closed():
 
 
 def test_the_second_rule_follows_the_mode_and_the_label_but_not_unreachable():
-    policy, binding = rule("--mode", "audit", "--namespace-label", "a=b")
+    policy, binding = rule("--only-namespaces", "--mode", "audit", "--namespace-label", "a=b")
     assert policy["spec"]["failurePolicy"] == "Fail"
     assert binding["spec"]["validationActions"] == ["Warn", "Audit"]
     assert binding["spec"]["matchResources"]["namespaceSelector"]["matchLabels"] == {"a": "b"}
-    assert rule("--unreachable", "allow")[0]["spec"]["failurePolicy"] == "Fail"
+    found = rule("--only-namespaces", "--unreachable", "allow")
+    assert found[0]["spec"]["failurePolicy"] == "Fail"
 
 
 def test_the_second_rule_is_written_only_when_asked_for(tmp_path):
@@ -707,3 +708,38 @@ def test_the_kind_proof_reads_a_webhook_s_namespaces_as_the_api_server_does():
     assert kind_modes.matches(selector, {"name": "shop", "a": "b"})
     assert not kind_modes.matches(selector, {"name": "kyverno", "a": "b"})
     assert not kind_modes.matches(selector, {"name": "shop"})
+
+
+# Without --only-namespaces every run writes the same cluster-wide policies.
+LOOSENING = [
+    ("--mode", "audit"),
+    ("--unreachable", "allow"),
+    ("--namespace-label", "a=b"),
+    ("--webhook-timeout", "5"),
+]
+
+
+@pytest.mark.parametrize("extra", LOOSENING)
+def test_an_environment_s_run_cannot_change_the_shared_policies(tmp_path, extra):
+    out = str(tmp_path / "o")
+    args = ("--profile", "lite", "--repository", "Acme/Shop", "--out", out, *options("dev"))
+    done = run(*args, *extra)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert len(done.stderr.splitlines()) == 1
+    option = " ".join(extra) if extra[0] in ("--mode", "--unreachable") else extra[0]
+    assert f"{option} needs --only-namespaces" in done.stderr
+    assert "every namespace" in done.stderr
+    assert not (tmp_path / "o").exists()
+    assert run(*args, *extra, "--only-namespaces").returncode == 0
+
+
+@pytest.mark.parametrize("fence", [["--only-namespaces"], []])
+def test_a_dev_audit_run_leaves_prod_s_files_as_they_were(tmp_path, fence):
+    before = generate("lite", tmp_path, *fence, *options("prod"))
+    after = generate("lite", tmp_path, "--only-namespaces", "--mode", "audit", *options("dev"))
+    assert {name: after[name] for name in before} == before
+    assert len(after) == len(before) + 2
+    for text in before.values():
+        assert yaml.safe_load(text)["spec"]["validationActions"] == ["Deny"]
+    names = {yaml.safe_load(text)["metadata"]["name"] for text in after.values()}
+    assert len(names) == len(after)

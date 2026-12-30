@@ -289,7 +289,7 @@ def kyverno_cases(modes: Modes) -> None:
 def rule_file(environment: str, namespace: str, helper: str, mode: str) -> list[dict]:
     files = admission_policy.render(
         "lite", "Proof/rule", False, environment, [namespace],
-        mode=mode, below=[BELOW], images=[helper],
+        only=True, mode=mode, below=[BELOW], images=[helper],
     )  # fmt: skip
     return list(yaml.safe_load_all(files[f"allow-images-{environment}.yaml"]))
 
