@@ -2,11 +2,16 @@
 """Write the Kyverno policies that admit one project's images.
 
 Usage: admission_policy.py --profile P --repository OWNER/REPO [--accept-own-signer] [--out DIR]
-       [--environment ENV --namespace NS [--namespace NS ...]]
+       [--environment ENV --namespace NS [--namespace NS ...] [--only-namespaces]
+       [--allow-below ADDRESS/ ...] [--allow-image REFERENCE@sha256:HEX ...]]
+       [--mode audit|enforce] [--unreachable refuse|allow] [--webhook-timeout SECONDS]
+       [--namespace-label KEY=VALUE]
 
 Without --out the policies go to stdout; with it, to verify-images.yaml and deny-image-aliases.yaml
 in DIR. When the environment's level (policy/environments.yaml) is stricter than the profile, there
-is a third one, verify-images-ENV.yaml, for the namespaces alone. docs/admission.md says what is
+is a third one, verify-images-ENV.yaml, for the namespaces alone. With --only-namespaces the two
+Kyverno files are verify-images-ENV.yaml and deny-image-aliases-ENV.yaml. --allow-below or
+--allow-image add allow-images-ENV.yaml, Kubernetes' own rule. docs/admission.md says what is
 admitted. No network.
 
 Exit codes: 0 written, 2 refused: one line on stderr and nothing written.
@@ -41,6 +46,17 @@ SBOM = "https://cyclonedx.org/bom"
 # The one image whose dast statement is asked for: only the backend is scanned.
 DAST_IMAGE = "backend"
 API = "policies.kyverno.io/v1"
+NATIVE_API = "admissionregistration.k8s.io/v1"
+MODES = ("enforce", "audit")
+UNREACHABLE = {"refuse": "Fail", "allow": "Ignore"}
+# Seconds: an Ignore webhook is waited for too.
+AUDIT_TIMEOUT = 5
+LABEL_NAME = "[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?"
+LABEL = rf"([a-z0-9.-]{{1,253}}/)?{LABEL_NAME}=({LABEL_NAME})?"
+# A registry's name has a dot or a port, or is localhost: anything else is Docker Hub's.
+HOST = r"(localhost(:[0-9]+)?|[a-z0-9-]+(\.[a-z0-9-]+)+(:[0-9]+)?|[a-z0-9-]+:[0-9]+)"
+ADDRESS = rf"{HOST}/([a-z0-9]+([._-]+[a-z0-9]+)*/)*"
+BY_DIGEST = "[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}"
 
 
 def final_tag_identity() -> str:
@@ -112,17 +128,19 @@ def camel(kind: str) -> str:
     return first + "".join(word.capitalize() for word in rest)
 
 
+def pod_rules() -> list[dict]:
+    return [
+        {
+            "apiGroups": [""],
+            "apiVersions": ["v1"],
+            "operations": ["CREATE", "UPDATE"],
+            "resources": ["pods", "pods/ephemeralcontainers"],
+        }
+    ]
+
+
 def policy(kind: str, name: str, spec: dict) -> dict:
-    constraints = {
-        "resourceRules": [
-            {
-                "apiGroups": [""],
-                "apiVersions": ["v1"],
-                "operations": ["CREATE", "UPDATE"],
-                "resources": ["pods", "pods/ephemeralcontainers"],
-            }
-        ]
-    }
+    constraints = {"resourceRules": pod_rules()}
     base = {"validationActions": ["Deny"], "failurePolicy": "Fail"}
     return {
         "apiVersion": API,
@@ -273,6 +291,92 @@ def alias_policy(name: str, canonical: str, hosts: list[str], path: str) -> dict
     )
 
 
+def pod_images(of: str) -> str:
+    """CEL: every image a Pod runs or mounts."""
+    return (
+        f"{of}.spec.containers.map(c, c.image) + "
+        f"{of}.spec.?initContainers.orValue([]).map(c, c.image) + "
+        f"{of}.spec.?ephemeralContainers.orValue([]).map(c, c.image) + "
+        f"{of}.spec.?volumes.orValue([]).filter(v, v.?image.?reference.orValue('') != '')"
+        ".map(v, v.image.reference)"
+    )
+
+
+def allow_rule(
+    name: str, below: list[str], images: list[str], actions: list[str], selector: dict
+) -> list[dict]:
+    """Kubernetes' own rule, which holds without Kyverno: where an image may come from."""
+    variables = [
+        ("images", pod_images("object")),
+        # An image that the Pod already has is not judged again: a label or a finalizer of a Pod
+        # from before the rule can still change.
+        ("before", f"request.operation == 'UPDATE' ? {pod_images('oldObject')} : []"),
+        ("below", json.dumps(below) if below else "[''].filter(a, a != '')"),
+        ("listed", json.dumps(images) if images else "[''].filter(a, a != '')"),
+        (
+            "refused",
+            "variables.images.filter(i, !(i in variables.before) && !(i in variables.listed)"
+            " && !(variables.below.exists(a, i.startsWith(a))"
+            " && i.matches('@sha256:[0-9a-f]{64}$')))",
+        ),
+    ]
+    policy = {
+        "apiVersion": NATIVE_API,
+        "kind": "ValidatingAdmissionPolicy",
+        "metadata": {"name": name},
+        "spec": {
+            "failurePolicy": "Fail",
+            "matchConstraints": {"resourceRules": pod_rules()},
+            "variables": [{"name": n, "expression": e} for n, e in variables],
+            "validations": [
+                {
+                    "expression": "variables.refused.size() == 0",
+                    "messageExpression": "'not an allowed address with a digest, and not listed: '"
+                    " + variables.refused.join(', ') + ' (docs/admission.md)'",
+                }
+            ],
+        },
+    }
+    binding = {
+        "apiVersion": NATIVE_API,
+        "kind": "ValidatingAdmissionPolicyBinding",
+        "metadata": {"name": name},
+        "spec": {
+            "policyName": name,
+            "validationActions": actions,
+            "matchResources": {"namespaceSelector": selector},
+        },
+    }
+    return [policy, binding]
+
+
+def namespace_selector(namespaces, label: str | None) -> dict:
+    found = {}
+    if namespaces:
+        # The API server sets this label on every namespace, and nobody can change it.
+        found["matchExpressions"] = [
+            {"key": "kubernetes.io/metadata.name", "operator": "In", "values": list(namespaces)}
+        ]
+    if label:
+        key, value = label.split("=", 1)
+        found["matchLabels"] = {key: value}
+    return found
+
+
+def adjust(document: dict, mode: str, unreachable: str, timeout: int | None) -> None:
+    """What --mode, --unreachable and --webhook-timeout change in a Kyverno policy."""
+    spec = document["spec"]
+    spec["failurePolicy"] = UNREACHABLE[unreachable]
+    if timeout is not None:
+        spec["webhookConfiguration"] = {"timeoutSeconds": timeout}
+    if mode == "audit":
+        spec["validationActions"] = ["Audit"]
+        if document["kind"] == "ImageValidatingPolicy":
+            # Kyverno rewrites a tag under Audit too; and without that, asking for a digest
+            # would report every tag.
+            spec["validationConfigurations"].update(mutateDigest=False, verifyDigest=False)
+
+
 def tail(repository: str, length: int = 30) -> str:
     lower = repository.lower()
     slug = re.sub(r"[^a-z0-9]+", "-", lower).strip("-")[:length].rstrip("-")
@@ -300,6 +404,14 @@ def render(
     own: bool,
     environment: str | None = None,
     namespaces: list[str] | tuple[str, ...] = (),
+    *,
+    mode: str = "enforce",
+    unreachable: str | None = None,
+    timeout: str | None = None,
+    only: bool = False,
+    label: str | None = None,
+    below: list[str] | tuple[str, ...] = (),
+    images: list[str] | tuple[str, ...] = (),
 ) -> dict[str, str]:
     """File name to text."""
     gate_planner.need(
@@ -327,47 +439,112 @@ def render(
             not (own and environment == "prod"),
             "--accept-own-signer is for dev and qa only, not for prod",
         )
+    gate_planner.need(mode in MODES, f"the mode is one of {', '.join(MODES)}")
+    gate_planner.need(
+        unreachable is None or unreachable in UNREACHABLE,
+        f"--unreachable is one of {', '.join(UNREACHABLE)}",
+    )
+    gate_planner.need(
+        not (mode == "audit" and unreachable == "refuse"),
+        "audit refuses nothing, so --unreachable is allow: leave --unreachable refuse out",
+    )
+    gate_planner.need(
+        timeout is None or re.fullmatch("[1-9]|[12][0-9]|30", timeout),
+        "--webhook-timeout is 1 to 30 seconds",
+    )
+    gate_planner.need(
+        label is None or re.fullmatch(LABEL, label), "--namespace-label is KEY=VALUE, a label"
+    )
+    gate_planner.need(
+        all(re.fullmatch(ADDRESS, one) for one in below),
+        "--allow-below is REGISTRY/ or REGISTRY/PATH/, lowercase and ending in /",
+    )
+    gate_planner.need(
+        all(re.fullmatch(BY_DIGEST, one) for one in images),
+        "--allow-image is an image reference with @sha256: and the digest",
+    )
+    gate_planner.need(
+        environment is not None or not (only or below or images),
+        "--only-namespaces, --allow-below and --allow-image need --environment and --namespace",
+    )
+    seconds = int(timeout) if timeout else (AUDIT_TIMEOUT if mode == "audit" else None)
+    reached = unreachable or ("allow" if mode == "audit" else "refuse")
     verify, alias = names(repository)
+    said = "".join(
+        f", {option}"
+        for option, given in (
+            ("mode audit", mode == "audit"),
+            (f"unreachable {reached}", unreachable == "allow"),
+            (f"webhook timeout {timeout}", timeout),
+            (f"namespace label {label}", label),
+        )
+        if given
+    )
 
     def head(more: str = "") -> str:
         return (
             f"# Generated by policy/generate/admission_policy.py for {repository}, profile "
-            f"{profile}{', --accept-own-signer' if own else ''}{more}. Do not edit.\n"
+            f"{profile}{', --accept-own-signer' if own else ''}{said}{more}. Do not edit.\n"
         )
 
-    documents = {
-        "verify-images.yaml": verify_policy(profile, repository, own, verify),
-        "deny-image-aliases.yaml": alias_policy(
-            alias,
-            f"ghcr.io/{repository.lower()}/",
-            ["ghcr.io", "docker.pkg.github.com"],
-            repository.lower(),
-        ),
-    }
-    heads = dict.fromkeys(documents, head())
+    asked = profile
     if environment is not None:
         asked = level(profile, environment, load_environments())
-        if asked != profile:
-            name = environment_name(repository, environment)
-            third = verify_policy(asked, repository, own, name, environment)
-            # The API server sets this label on every namespace, and nobody can change it.
-            third["spec"]["matchConstraints"]["namespaceSelector"] = {
-                "matchExpressions": [
-                    {
-                        "key": "kubernetes.io/metadata.name",
-                        "operator": "In",
-                        "values": list(namespaces),
-                    }
-                ]
-            }
-            file = f"verify-images-{environment}.yaml"
-            documents[file] = third
-            heads[file] = head(
-                f", environment {environment} at {asked}, namespaces {', '.join(namespaces)}"
-            )
+    where = f", environment {environment} at {asked}, namespaces {', '.join(namespaces)}"
+    aliases = alias_policy(
+        alias,
+        f"ghcr.io/{repository.lower()}/",
+        ["ghcr.io", "docker.pkg.github.com"],
+        repository.lower(),
+    )
+    documents, heads = {}, {}
+
+    def add(file: str, more: str, *docs: dict) -> None:
+        documents[file], heads[file] = docs, head(more)
+
+    def level_policy(name: str) -> dict:
+        hinted = environment if asked != profile else None
+        return verify_policy(asked, repository, own, name, hinted)
+
+    fence = namespace_selector(namespaces if only else (), label)
+    if only:
+        # One policy at the level, named for the environment: one run does not replace another's.
+        one = level_policy(environment_name(repository, environment))
+        aliases["metadata"]["name"] = (
+            f"deny-image-aliases-{environment}-{tail(repository, 29 - len(environment))}"
+        )
+        add(f"verify-images-{environment}.yaml", where, one)
+        add(f"deny-image-aliases-{environment}.yaml", where, aliases)
+    else:
+        add("verify-images.yaml", "", verify_policy(profile, repository, own, verify))
+        add("deny-image-aliases.yaml", "", aliases)
+    for docs in documents.values():
+        if fence:
+            docs[0]["spec"]["matchConstraints"]["namespaceSelector"] = fence
+    if not only and asked != profile:
+        third = level_policy(environment_name(repository, environment))
+        third["spec"]["matchConstraints"]["namespaceSelector"] = namespace_selector(
+            namespaces, label
+        )
+        add(f"verify-images-{environment}.yaml", where, third)
+    for docs in documents.values():
+        adjust(docs[0], mode, reached, seconds)
+    if below or images:
+        rule = allow_rule(
+            f"allow-images-{environment}-{tail(repository, 29 - len(environment))}",
+            list(below),
+            list(images),
+            ["Warn", "Audit"] if mode == "audit" else ["Deny"],
+            namespace_selector(namespaces, label),
+        )
+        add(
+            f"allow-images-{environment}.yaml",
+            f", environment {environment}, namespaces {', '.join(namespaces)}",
+            *rule,
+        )
     return {
-        file: heads[file] + yaml.dump(doc, Dumper=Dumper, sort_keys=False, width=10**6)
-        for file, doc in documents.items()
+        file: heads[file] + yaml.dump_all(docs, Dumper=Dumper, sort_keys=False, width=10**6)
+        for file, docs in documents.items()
     }
 
 
@@ -378,13 +555,32 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--accept-own-signer", action="store_true")
     parser.add_argument("--environment", action="append", default=[])
     parser.add_argument("--namespace", action="append", default=[])
+    parser.add_argument("--mode", default="enforce")
+    parser.add_argument("--unreachable")
+    parser.add_argument("--webhook-timeout")
+    parser.add_argument("--only-namespaces", action="store_true")
+    parser.add_argument("--namespace-label", action="append", default=[])
+    parser.add_argument("--allow-below", action="append", default=[])
+    parser.add_argument("--allow-image", action="append", default=[])
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
     try:
         gate_planner.need(len(args.environment) <= 1, "one --environment in a run")
         environment = args.environment[0] if args.environment else None
+        gate_planner.need(len(args.namespace_label) <= 1, "one --namespace-label in a run")
         files = render(
-            args.profile, args.repository, args.accept_own_signer, environment, args.namespace
+            args.profile,
+            args.repository,
+            args.accept_own_signer,
+            environment,
+            args.namespace,
+            mode=args.mode,
+            unreachable=args.unreachable,
+            timeout=args.webhook_timeout,
+            only=args.only_namespaces,
+            label=args.namespace_label[0] if args.namespace_label else None,
+            below=args.allow_below,
+            images=args.allow_image,
         )
         if args.out is None:
             sys.stdout.write("---\n".join(files.values()))

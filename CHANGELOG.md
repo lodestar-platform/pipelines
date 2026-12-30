@@ -6,6 +6,13 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- **Admission: audit mode, fences and a rule without Kyverno** ([docs/admission.md](docs/admission.md)). New options of
+  `admission_policy.py`: `--mode audit`, `--unreachable allow`, `--webhook-timeout`, `--only-namespaces`,
+  `--namespace-label`, and `--allow-below` / `--allow-image` for a `ValidatingAdmissionPolicy` of the allowed image
+  addresses. Without them the output is unchanged; a caller has nothing to do.
+
 ## [1.6.0] - 2026-12-30
 
 ### Added
