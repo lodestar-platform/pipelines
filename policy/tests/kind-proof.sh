@@ -7,6 +7,7 @@
 # kind, kubectl, helm, cosign, openssl, `make tools` and the network (images, the Kyverno chart).
 #
 # Usage: policy/tests/kind-proof.sh
+# KIND_NODE_IMAGE=NAME@sha256:... tries another Kubernetes below 1.36 (the form of the audit log's settings).
 # Exit codes: 0 every case as expected; 1 not; 2 it cannot start.
 set -Eeuo pipefail
 
@@ -26,7 +27,7 @@ for tool in docker kind kubectl helm cosign openssl timeout; do
 done
 python="${root}/.tools/venv/bin/python"
 [[ -x "${python}" ]] || stop "run make tools first"
-node="$(awk -F'\t' '$1 == "floor" {print $2}' "${root}/tools/kind-nodes.tsv")"
+node="${KIND_NODE_IMAGE:-$(awk -F'\t' '$1 == "floor" {print $2}' "${root}/tools/kind-nodes.tsv")}"
 chart_version="$(awk -F'\t' '$1 == "kyverno-chart" {print $2}' "${root}/tools/pins.tsv")"
 [[ -n "${node}" && -n "${chart_version}" ]] || stop "no pin of the node image or the chart"
 clusters="$(timeout --foreground 60 kind get clusters)" || stop "kind does not answer"
@@ -67,10 +68,36 @@ openssl x509 -req -days 1 -in "${work}/tls.csr" -CA "${work}/tls/ca.crt" -CAkey 
   -CAcreateserial -extfile "${work}/ext.cnf" -out "${work}/tls/tls.crt" 2>/dev/null
 chmod 0755 "${work}/tls"
 chmod 0644 "${work}/tls/"* # read by the registry container's user
+# Kyverno takes this file in place of its image's own certificates: the public ones too, so that it
+# can look for the signature of a public image.
+cp "${work}/tls/ca.crt" "${work}/ca-bundle.crt"
+cat /etc/ssl/certs/ca-certificates.crt >>"${work}/ca-bundle.crt" || stop "no certificates of the system"
 
 # Image volumes are off before Kubernetes 1.35.
-printf '%s\n' 'kind: Cluster' 'apiVersion: kind.x-k8s.io/v1alpha4' 'featureGates:' '  ImageVolume: true' \
-  >"${work}/kind.yaml"
+# The API server's audit log of Pods: where Kubernetes' own rule writes under audit.
+printf '%s\n' 'apiVersion: audit.k8s.io/v1' 'kind: Policy' 'omitStages: [RequestReceived]' 'rules:' \
+  '  - level: Metadata' '    resources: [{group: "", resources: [pods]}]' '  - level: None' \
+  >"${work}/audit-policy.yaml"
+cat >"${work}/kind.yaml" <<EOF
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+featureGates:
+  ImageVolume: true
+nodes:
+  - role: control-plane
+    extraMounts:
+      - {hostPath: ${work}/audit-policy.yaml, containerPath: /etc/kubernetes/audit-policy.yaml, readOnly: true}
+    kubeadmConfigPatches:
+      - |
+        kind: ClusterConfiguration
+        apiServer:
+          extraArgs:
+            audit-policy-file: /etc/kubernetes/audit-policy.yaml
+            audit-log-path: /var/log/kubernetes/audit.log
+          extraVolumes:
+            - {name: audit-policy, hostPath: /etc/kubernetes/audit-policy.yaml, mountPath: /etc/kubernetes/audit-policy.yaml, readOnly: true, pathType: File}
+            - {name: audit-log, hostPath: /var/log/kubernetes, mountPath: /var/log/kubernetes, pathType: DirectoryOrCreate}
+EOF
 
 made_cluster=1
 timeout --foreground 360 kind create cluster --name "${cluster}" --image "${node}" \
@@ -83,9 +110,16 @@ timeout --foreground 180 docker run -d --name "${registry}" --network kind --mem
 address="$(timeout --foreground 30 docker port "${registry}" 5000/tcp)"
 address="${address%%$'\n'*}"
 
-timeout --foreground 360 helm install kyverno "${chart}" -n kyverno --create-namespace \
+timeout --foreground 360 helm install kyverno "${chart}" --kube-context "kind-${cluster}" -n kyverno --create-namespace \
   -f "${tests}/kyverno-values.yaml" --set-file "admissionController.caCertificates.data=${work}/tls/ca.crt" \
   --wait --timeout 5m >/dev/null
+# The public certificates too are too large for a Helm release: they go into the ConfigMap afterwards.
+kyverno=(timeout --foreground 180 kubectl --context "kind-${cluster}" -n kyverno)
+map="$("${kyverno[@]}" get configmap -o name | grep ca-certificates)"
+"${kyverno[@]}" create configmap "${map#configmap/}" --from-file=ca-certificates="${work}/ca-bundle.crt" \
+  --dry-run=client -o json | "${kyverno[@]}" replace -f - >/dev/null
+"${kyverno[@]}" rollout restart deployment/kyverno-admission-controller >/dev/null
+"${kyverno[@]}" rollout status deployment/kyverno-admission-controller --timeout=150s >/dev/null
 
-timeout --foreground 600 "${python}" "${tests}/kind_proof.py" \
-  --registry "${address}" --name "${registry}:5000" --ca "${work}/tls/ca.crt" --work "${work}"
+timeout --foreground 900 "${python}" "${tests}/kind_proof.py" \
+  --cluster "${cluster}" --registry "${address}" --name "${registry}:5000" --ca "${work}/tls/ca.crt" --work "${work}"
