@@ -2,7 +2,8 @@
 
 `policy/generate/admission_policy.py` writes two Kyverno policies (Kyverno 1.20, `policies.kyverno.io/v1`) for one
 project, and a third one for an [environment](#environments) that asks for more than the project's profile. Images
-outside `ghcr.io/owner/repo/` are not judged.
+outside `ghcr.io/owner/repo/` are not judged by them; [Kubernetes' own rule](#kubernetes-own-rule-where-an-image-may-come-from),
+written only when asked for, refuses them.
 
 **For public repositories only, for now.** GitHub signs the statements of a private repository with its own Sigstore
 instance, which writes nothing to the public transparency log. The policy asks for that log, so it refuses every
@@ -10,7 +11,9 @@ image of such a repository.
 
 ```text
 .tools/venv/bin/python policy/generate/admission_policy.py --profile P --repository OWNER/REPO [--accept-own-signer] [--out DIR]
-    [--environment ENV --namespace NS [--namespace NS ...]]
+    [--environment ENV --namespace NS [--namespace NS ...] [--only-namespaces]
+    [--allow-below ADDRESS/ ...] [--allow-image REFERENCE@sha256:HEX ...]]
+    [--mode audit|enforce] [--unreachable refuse|allow] [--webhook-timeout SECONDS] [--namespace-label KEY=VALUE]
 ```
 
 | Option | Meaning |
@@ -20,6 +23,13 @@ image of such a repository.
 | `--out` | write `verify-images.yaml` and `deny-image-aliases.yaml` there; without it the policies go to stdout |
 | `--environment` | `preview`, `dev`, `qa` or `prod`: what the namespaces are ([Environments](#environments)) |
 | `--namespace` | a namespace of that environment, once for each; needs `--environment`, and it needs this |
+| `--only-namespaces` | the Kyverno policies hold in the named namespaces alone ([Where the rules hold](#where-the-rules-hold)) |
+| `--namespace-label` | `KEY=VALUE`: every rule holds only where the namespace also has this label |
+| `--mode` | `enforce` (default) refuses; `audit` only reports ([Audit and enforce](#audit-and-enforce)) |
+| `--unreachable` | what happens to a Pod when Kyverno can't be reached: `refuse` (default under enforce) or `allow` (audit is always this) |
+| `--webhook-timeout` | 1 to 30 seconds that the API server waits for Kyverno; 5 under audit, otherwise 30 for the image policy and Kubernetes' 10 for the second |
+| `--allow-below` | an address, ending in `/`; once for each ([Kubernetes' own rule](#kubernetes-own-rule-where-an-image-may-come-from)) |
+| `--allow-image` | an exact reference by digest; once for each |
 | `--accept-own-signer` | temporary, see below |
 
 Apply the output as it is:
@@ -36,6 +46,99 @@ again after a change of the profile, and after an update of this repository that
 the repository, so projects do not overwrite each other. A private package of a public repository also needs
 registry credentials in the policy's `spec.credentials`. Run at least two admission replicas: with `failurePolicy: Fail` no pod starts while
 Kyverno is down.
+
+## Audit and enforce
+
+| | `enforce` | `audit` |
+|---|---|---|
+| Kyverno's policies | `Deny` | `Audit`: nothing is refused |
+| `failurePolicy` | `Fail`, or `Ignore` with `--unreachable allow` | `Ignore` |
+| the image reference | replaced by the digest | stays as written (`mutateDigest: false`, else Kyverno rewrites it under audit too) |
+| webhook time limit | 30 s and 10 s | 5 s: an `Ignore` webhook is waited for too |
+| Kubernetes' own rule | `Deny` | `Warn` and `Audit` |
+
+Audit with `--unreachable refuse` is an error. Enforce with `--unreachable allow` refuses only what Kyverno answers in
+time. A Pod starts unchecked when Kyverno can't be reached, and also when the check takes more than the webhook's time
+limit while Kyverno is up (the first check on a new cluster [took more than 30 s](#what-is-admitted)). Use it only with
+an alert that covers webhook timeouts, not only "no ready Pod": the API server counts each Pod that it lets through so
+in its metric `apiserver_admission_webhook_fail_open_count`.
+
+With `--environment`, `--mode audit`, `--unreachable allow`, `--namespace-label` and `--webhook-timeout` need
+`--only-namespaces` ([Where the rules hold](#where-the-rules-hold)).
+
+Read the results of audit:
+
+- Kyverno's: an event `PolicyViolation` on the Pod and on the policy
+  (`kubectl get events -n NS --field-selector reason=PolicyViolation`), and, with Kyverno's reports controller,
+  a PolicyReport in the Pod's namespace (`kubectl get policyreports -n NS`). A check that takes more than the 5 seconds
+  is not reported: the Pod starts without it, and the first check after a start of Kyverno can take longer.
+- Kubernetes' own: whoever creates the Pod sees a `Warning:` (for a Deployment that is its controller, not you). The
+  API server writes the annotation `validation.policy.admission.k8s.io/validation_failure` into the audit log's entry
+  of the request, when the cluster keeps an audit log of Pods.
+
+## While Kyverno is gone
+
+| | `--unreachable refuse` | `--unreachable allow` or audit |
+|---|---|---|
+| webhooks registered, no Pod answers | a Pod of the policies' namespaces is refused | the Pod starts, unchecked |
+| Kyverno is up, but the check takes more than the time limit | the Pod is refused | the Pod starts, unchecked |
+| Kyverno scaled to 0 | **the Pod starts**: at 0 replicas Kyverno removes its webhooks | the Pod starts |
+
+Kubernetes' own rule needs no Kyverno: in every row it keeps refusing under enforce, and only warns under audit. What
+still starts unchecked under enforce: an image below one of the allowed addresses with a digest, signed or not, so also
+an unsigned image below the project's own address. Do not scale Kyverno to 0, watch for a ready Pod behind its Service,
+and with `--unreachable allow` watch for webhook timeouts too.
+
+## Where the rules hold
+
+Without `--only-namespaces` the two Kyverno policies hold in **every namespace** of the cluster, also with
+`--environment`, and the runs of all environments write them under the same names. So a run with `--environment` takes
+no `--mode audit`, `--unreachable allow`, `--namespace-label` or `--webhook-timeout` without `--only-namespaces`: a run
+for dev would change the rule of prod. A run without `--environment` takes them, for its one cluster-wide rule.
+
+With `--only-namespaces`, each Kyverno policy of the run names the namespaces:
+
+- the files are `verify-images-ENV.yaml` and `deny-image-aliases-ENV.yaml`, and the policy names hold the environment,
+  so the runs of two environments do not replace each other;
+- there is one image policy, at the [environment's level](#environments);
+- a namespace that no run names is not judged. Delete the policies of an earlier run without the option
+  (`kubectl get imagevalidatingpolicies,validatingpolicies`): they still hold everywhere. The same goes for a run of
+  another environment without the option: its policies hold, and refuse, in these namespaces too.
+
+`--namespace-label KEY=VALUE` is a second fence on every rule, with or without the first: whoever runs the platform sets
+the label, not the tenant, so who may change namespaces' labels decides where the rules hold. A namespace without it is
+not judged.
+
+## Kubernetes' own rule: where an image may come from
+
+With `--allow-below` or `--allow-image` (and `--environment`, `--namespace`) there is one more file,
+`allow-images-ENV.yaml`: a `ValidatingAdmissionPolicy` and its binding. In the named namespaces an image is admitted
+only when its reference
+
+- starts with one of the `--allow-below` addresses **and** ends with `@sha256:` and a digest, or
+- is, character for character, one of the `--allow-image` references (databases, helpers).
+
+```bash
+.tools/venv/bin/python policy/generate/admission_policy.py --profile standard --repository Owner/Repo \
+  --environment prod --namespace shop --allow-below ghcr.io/owner/repo/ \
+  --allow-image docker.io/library/postgres@sha256:DIGEST --out admission
+```
+
+It asks for no signature. It looks at containers, init containers, ephemeral containers (`kubectl debug`) and images
+mounted as volumes. It compares the text, so write an image as it is listed: `nginx` and `a/b` are Docker Hub's and are
+refused unless listed exactly so. An address needs its registry and ends in `/`: `ghcr.io/a/b` would also match
+`ghcr.io/a/bad`. A tag alone is refused: write the digest in the manifest, because without Kyverno nothing adds it.
+
+- It is `failurePolicy: Fail` in every mode; `--mode` sets what the binding does, `--unreachable` nothing.
+- It judges Pods, not Deployments: every Pod passes there, whatever made it, and a list of the kinds that make Pods
+  would never be complete. So a Deployment with a refused image is accepted, and its ReplicaSet says `FailedCreate`.
+- An update is judged for the images that are new. So a label or a finalizer of a Pod from before the rule can still
+  change.
+- List the helpers that the cluster itself puts into these namespaces (a service mesh, a backup tool), or their Pods
+  are refused.
+- Its name holds the environment and the project: two runs of one environment for one project replace each other, so
+  name all the namespaces in one run. A run without the two options leaves an earlier file in `--out`: delete it, and
+  in the cluster `kubectl delete validatingadmissionpolicy,validatingadmissionpolicybinding NAME`.
 
 ## What is admitted
 
@@ -58,8 +161,8 @@ refused. Containers, init containers and ephemeral containers are judged.
 
 **The first check after a start is slow.** On a new cluster the first Pod was refused after 30 seconds, the limit of
 the webhook (`context deadline exceeded`), in two runs of two. The next check took 8 seconds, then 2. The likely cause
-is that Kyverno first fetches the signature service's keys and the image's statements. Nothing unsigned gets in: no
-answer is a refusal. A Deployment tries again by itself; for a Pod of your own, run the command again. Expect the same after
+is that Kyverno first fetches the signature service's keys and the image's statements. Under `--unreachable refuse`
+nothing unsigned gets in: no answer is a refusal. With `allow` the Pod starts, unchecked. A Deployment tries again by itself; for a Pod of your own, run the command again. Expect the same after
 Kyverno's Pods restart, and look at the network to `ghcr.io` and the signature service only if the third try fails too.
 
 The second policy refuses what the first one does not see:
@@ -100,7 +203,7 @@ DAST, so a `production` policy refuses such a `backend`.
 - How old the vulnerability scan is. A new finding does not stop an admitted image.
 - The image `backend` is known by its path, `ghcr.io/owner/repo/backend`. A project that publishes it under another
   name is not asked for DAST.
-- Images of other places. Add a registry allow-list if every image must come from known registries.
+- Images of other places, unless [Kubernetes' own rule](#kubernetes-own-rule-where-an-image-may-come-from) is applied.
 - Every namespace. Kyverno's chart leaves `kube-system` and Kyverno's own namespace out by default, so an unsigned
   image starts there. Close it by limiting who may create pods in them, or with the chart's setting
   `config.webhooks.namespaceSelector`.
@@ -110,8 +213,9 @@ DAST, so a `production` policy refuses such a `backend`.
 
 The signature rules cannot be tested offline. `policy/tests/kind-proof.sh` proves them on a kind cluster of its own,
 with a throwaway key in place of the keyless identity and without the log, both policies' refusals, and the
-environments in a namespace each; `policy/tests/kyverno/` holds the offline test of the second policy. The keyless
-identity, the log and GitHub's own bundles are proven by neither.
+environments in a namespace each, the modes (also with Kyverno's Service without a Pod), the namespace label and
+Kubernetes' own rule (also with Kyverno at 0 replicas); `policy/tests/kyverno/` holds the offline test of the second
+Kyverno policy. The keyless identity, the log and GitHub's own bundles are proven by neither.
 
 ## Environments
 
@@ -131,14 +235,16 @@ dev asks for the project's own profile, qa for the stricter of that and `standar
 kubectl apply -f admission/
 ```
 
-The first two policies are the same as without the options: the whole cluster, at the project's profile. A namespace
+Without `--only-namespaces` the first two policies are the same as without the options: the whole cluster, at the project's profile. A namespace
 that no option names therefore keeps the project's own level. When the environment's level is stricter than the
 profile, there is also `verify-images-ENV.yaml`: the image policy at that level for the named namespaces alone, told
 apart by the label `kubernetes.io/metadata.name`, which the API server sets. Both image policies must pass there.
 
-- Run the command once for each environment of the cluster, into the same directory. Each run replaces the third
-  file of its own environment, or removes it when the level is no longer stricter. Delete that policy in the cluster
-  too: `kubectl delete imagevalidatingpolicy NAME` (`kubectl get imagevalidatingpolicies` lists the names).
+- Run the command once for each environment of the cluster, into the same directory. Without `--only-namespaces` the
+  first two files are shared: every run writes them again, at its `--profile`. With it, each environment has files of
+  its own. Without it, each run replaces the third file of its own environment, or removes it when the level is no
+  longer stricter. Delete that policy in the cluster too: `kubectl delete imagevalidatingpolicy NAME`
+  (`kubectl get imagevalidatingpolicies` lists the names).
 - A statement must name exactly the asked profile. So an environment that is stricter than the profile refuses every
   image of the project, with "qa asks for the profile standard: set it in project.yaml and release again".
 - To move up: set `profile` in `project.yaml`, merge, let main build and release again, then make the policies again

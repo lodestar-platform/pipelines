@@ -25,6 +25,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "generate")]
 import admission_policy  # noqa: E402
+import kind_modes  # noqa: E402
 import kind_variant  # noqa: E402
 
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
@@ -192,7 +193,7 @@ def pod_cases(registry: str, digest: str) -> list[tuple[str, dict, str | None, b
 class Proof:
     def __init__(self, args: argparse.Namespace):
         self.host, self.name, self.work = args.registry, args.name, args.work
-        self.ca = args.ca
+        self.ca, self.cluster = args.ca, args.cluster
         self.tls = ssl.create_default_context(cafile=str(args.ca))
         # cosign reaches the registry on the loopback and nothing else (a closed proxy port).
         self.env = {
@@ -206,12 +207,15 @@ class Proof:
         (self.work / "home").mkdir()
 
     def run(self, *args: str, stdin: str | None = None, check: bool = True):
+        # Every kubectl call names the throwaway cluster.
+        if args[0] == "kubectl":
+            args = ("kubectl", "--context", f"kind-{self.cluster}", *args[1:])
         done = subprocess.run(
             args, input=stdin, capture_output=True, text=True, timeout=90, check=False,
             cwd=self.work, env=self.env,
         )  # fmt: skip
         if check and done.returncode:
-            raise RuntimeError(f"{' '.join(args[:3])}: {done.stderr.strip()}")
+            raise RuntimeError(f"{' '.join(args[:5])}: {done.stderr.strip()}")
         return done
 
     def keys(self) -> dict[str, str]:
@@ -402,9 +406,11 @@ class Tally:
             said = "admitted" if done.returncode == 0 else f"refused: {done.stderr.strip()}"
             print(f"NOTE {profile} {case}: {said} (reported, not judged)", flush=True)
             return
+        self.count(profile, case, f"refused ({refusal})" if refusal else "admitted", wrong)
+
+    def count(self, profile: str, case: str, expected: str, wrong: str | None):
         self.total += 1
         self.bad += wrong is not None
-        expected = f"refused ({refusal})" if refusal else "admitted"
         state, said = ("FAIL", wrong) if wrong else ("ok", expected)
         print(f"{state} {profile} {case}: {said}", flush=True)
 
@@ -466,7 +472,7 @@ def prove_environments(proof: Proof, tally: Tally, keys: dict[str, str]) -> None
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    for flag in ("--registry", "--name"):
+    for flag in ("--registry", "--name", "--cluster"):
         parser.add_argument(flag, required=True)
     for flag in ("--ca", "--work"):
         parser.add_argument(flag, required=True, type=Path)
@@ -474,6 +480,8 @@ def main() -> int:
     proof.wait_for_registry()
     keys = proof.keys()
     tally = Tally()
+    # First: it needs a cluster without other policies.
+    kind_modes.prove(proof, tally, keys, proof.cluster)
     rounds = [(name, name, cases(name)) for name in admission_policy.gate_planner.PROFILES]
     for path, profile, wanted in [*rounds, (OWN, "production", own_signer_cases())]:
         rows = [(*row, proof.image(path, profile, *row[:3])) for row in wanted]

@@ -20,6 +20,7 @@ GOLDEN = ROOT / "policy" / "tests" / "golden"
 sys.path[:0] = [str(SCRIPT.parent), str(ROOT / "policy" / "tests")]
 import admission_policy  # noqa: E402
 import image_release  # noqa: E402
+import kind_modes  # noqa: E402
 import kind_proof  # noqa: E402
 import kind_variant  # noqa: E402
 
@@ -506,3 +507,239 @@ def test_the_kind_proof_tries_each_level_in_each_environment():
             assert answers[profile, place, "unsigned"] == kind_proof.NO_SIGNATURE
     assert "qa asks for the profile standard" in answers["lite", "qa", "good"]
     assert "prod asks for the profile production" in answers["standard", "prod", "good"]
+
+
+# The modes, the fences and the second rule.
+DIGEST = "sha256:" + "a" * 64
+HELPER = f"docker.io/library/postgres@{DIGEST}"
+QA = options("qa", "shop-qa")
+FENCE = ["--only-namespaces", *QA]
+IMAGES = [*QA, "--allow-below", "ghcr.io/acme/", "--allow-image", HELPER]
+VARIANTS = {
+    "audit": ["--mode", "audit", "--namespace-label", "example.com/image-rules=on", *FENCE],
+    "unreachable-allow": ["--unreachable", "allow"],
+    "allow-images": IMAGES,
+}
+
+
+def documents(*extra, profile="standard"):
+    done = run("--profile", profile, "--repository", "Acme/Shop", *extra)
+    assert done.returncode == 0, done.stderr
+    return list(yaml.safe_load_all(done.stdout))
+
+
+@pytest.mark.parametrize("case", VARIANTS)
+def test_the_golden_files_of_the_options(tmp_path, case):
+    found = generate("standard", tmp_path, *VARIANTS[case])
+    golden = {path.name: path.read_text() for path in (GOLDEN / case).iterdir()}
+    assert found == golden
+
+
+def test_the_defaults_named_give_today_s_output():
+    plain = run("--profile", "standard", "--repository", "Acme/Shop").stdout
+    named = run(
+        *("--profile", "standard", "--repository", "Acme/Shop"),
+        *("--mode", "enforce", "--unreachable", "refuse"),
+    )
+    assert named.stdout == plain
+
+
+def test_audit_reports_lets_pods_start_and_changes_no_image():
+    images, aliases = (doc["spec"] for doc in documents("--mode", "audit"))
+    for found in (images, aliases):
+        assert found["validationActions"] == ["Audit"]
+        assert found["failurePolicy"] == "Ignore"
+        assert found["webhookConfiguration"] == {"timeoutSeconds": 5}
+    assert images["validationConfigurations"] == {
+        "mutateDigest": False,
+        "verifyDigest": False,
+        "required": True,
+    }
+
+
+@pytest.mark.parametrize(("value", "policy"), [("refuse", "Fail"), ("allow", "Ignore")])
+def test_unreachable_sets_the_failure_policy_and_nothing_else(value, policy):
+    plain = documents()
+    found = documents("--unreachable", value)
+    for one, other in zip(found, plain, strict=True):
+        assert one["spec"].pop("failurePolicy") == policy
+        other["spec"].pop("failurePolicy")
+        assert one == other
+
+
+def test_the_webhook_timeout_is_an_option_of_both_modes():
+    for extra in ((), ("--mode", "audit")):
+        for doc in documents(*extra, "--webhook-timeout", "12"):
+            assert doc["spec"]["webhookConfiguration"] == {"timeoutSeconds": 12}
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_only_namespaces_fences_every_policy_and_names_it_for_the_environment(tmp_path, profile):
+    found = generate(profile, tmp_path, "--only-namespaces", *options("qa", "a", "b"))
+    assert sorted(found) == ["deny-image-aliases-qa.yaml", "verify-images-qa.yaml"]
+    plain = generate(profile, tmp_path / "plain")
+    for text in found.values():
+        doc = yaml.safe_load(text)
+        assert doc["spec"]["matchConstraints"]["namespaceSelector"] == {
+            "matchExpressions": [
+                {"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["a", "b"]}
+            ]
+        }
+        name = doc["metadata"]["name"]
+        assert "-qa-" in name and len(name) <= 63
+        assert all(name not in other for other in plain.values())
+    level = admission_policy.level(profile, "qa", admission_policy.load_environments())
+    assert f"orValue('') == '{level}'" in found["verify-images-qa.yaml"]
+    assert ("qa asks for the profile" in found["verify-images-qa.yaml"]) == (level != profile)
+
+
+def test_the_label_is_a_second_fence_of_every_policy():
+    label = ("--namespace-label", "example.com/image-rules=on")
+    for extra in ((), ("--only-namespaces", *options("prod"))):
+        for doc in documents(*label, *extra, profile="lite"):
+            selector = doc["spec"]["matchConstraints"]["namespaceSelector"]
+            assert selector["matchLabels"] == {"example.com/image-rules": "on"}
+
+
+def rule(*extra):
+    found = documents(*IMAGES, *extra)
+    assert [doc["kind"] for doc in found[-2:]] == [
+        "ValidatingAdmissionPolicy",
+        "ValidatingAdmissionPolicyBinding",
+    ]
+    return found[-2], found[-1]
+
+
+def test_the_second_rule_is_kubernetes_own_and_fails_closed():
+    policy, binding = rule()
+    assert policy["apiVersion"] == binding["apiVersion"] == "admissionregistration.k8s.io/v1"
+    assert policy["spec"]["failurePolicy"] == "Fail"
+    (match,) = policy["spec"]["matchConstraints"]["resourceRules"]
+    assert match["resources"] == ["pods", "pods/ephemeralcontainers"]
+    assert match["operations"] == ["CREATE", "UPDATE"]
+    text = json.dumps(policy["spec"]["variables"])
+    for field in ("containers", "initContainers", "ephemeralContainers", "volumes"):
+        assert field in text
+    assert "ghcr.io/acme/" in text and HELPER in text
+    assert binding["spec"]["policyName"] == policy["metadata"]["name"]
+    assert binding["spec"]["validationActions"] == ["Deny"]
+    assert binding["spec"]["matchResources"]["namespaceSelector"]["matchExpressions"] == [
+        {"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["shop-qa"]}
+    ]
+
+
+def test_the_second_rule_follows_the_mode_and_the_label_but_not_unreachable():
+    policy, binding = rule("--only-namespaces", "--mode", "audit", "--namespace-label", "a=b")
+    assert policy["spec"]["failurePolicy"] == "Fail"
+    assert binding["spec"]["validationActions"] == ["Warn", "Audit"]
+    assert binding["spec"]["matchResources"]["namespaceSelector"]["matchLabels"] == {"a": "b"}
+    found = rule("--only-namespaces", "--unreachable", "allow")
+    assert found[0]["spec"]["failurePolicy"] == "Fail"
+
+
+def test_the_second_rule_is_written_only_when_asked_for(tmp_path):
+    assert "allow-images-qa.yaml" not in generate("standard", tmp_path / "a", *QA)
+    found = generate("standard", tmp_path / "b", *QA, "--allow-image", HELPER)
+    assert "allow-images-qa.yaml" in found
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--mode", "warn"),
+        ("--unreachable", "ignore"),
+        ("--mode", "audit", "--unreachable", "refuse"),
+        ("--webhook-timeout", "0"),
+        ("--webhook-timeout", "31"),
+        ("--webhook-timeout", "5s"),
+        ("--only-namespaces",),
+        ("--namespace-label", "noequals"),
+        ("--namespace-label", "a=b c"),
+        ("--namespace-label", "a b=c"),
+        ("--namespace-label", "=c"),
+        ("--namespace-label", "a=b\n"),
+        ("--allow-below", "ghcr.io/acme/"),
+        ("--allow-image", HELPER),
+        (*QA, "--allow-below", "ghcr.io/acme"),
+        (*QA, "--allow-below", "acme/"),
+        (*QA, "--allow-below", "ghcr.io/ac'me/"),
+        (*QA, "--allow-below", "ghcr.io//"),
+        (*QA, "--allow-below", "ghcr.io/acme/\n"),
+        (*QA, "--allow-image", "docker.io/library/postgres:17"),
+        (*QA, "--allow-image", f"docker.io/library/postgres@{DIGEST}\n"),
+        (*QA, "--allow-image", "x@sha256:abc"),
+    ],
+)
+def test_bad_options_of_the_modes_and_the_fences_are_refused(tmp_path, args):
+    out = str(tmp_path / "o")
+    done = run("--profile", "lite", "--repository", "Acme/Shop", "--out", out, *args)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert len(done.stderr.splitlines()) == 1
+    assert done.stderr.startswith("admission_policy: ")
+    assert not (tmp_path / "o").exists()
+
+
+def test_audit_and_refuse_says_why():
+    done = run(
+        *("--profile", "lite", "--repository", "Acme/Shop"),
+        *("--mode", "audit", "--unreachable", "refuse"),
+    )
+    assert "audit" in done.stderr and "allow" in done.stderr
+
+
+def test_the_kind_proof_tries_every_way_round_the_second_rule():
+    found = {case: admitted for case, _, admitted in kind_modes.rule_cases("x@sha256:0")}
+    assert [case for case, admitted in found.items() if admitted] == [
+        "below-with-digest",
+        "below-tag-and-digest",
+        "listed-helper",
+        "image-volume-below",
+    ]
+    for case in ("init-container", "image-volume", "no-registry", "longer-name"):
+        assert found[case] is False
+
+
+def test_the_kind_proof_reads_a_webhook_s_namespaces_as_the_api_server_does():
+    selector = {
+        "matchExpressions": [{"key": "name", "operator": "NotIn", "values": ["kyverno"]}],
+        "matchLabels": {"a": "b"},
+    }
+    assert kind_modes.matches(None, {})
+    assert kind_modes.matches(selector, {"name": "shop", "a": "b"})
+    assert not kind_modes.matches(selector, {"name": "kyverno", "a": "b"})
+    assert not kind_modes.matches(selector, {"name": "shop"})
+
+
+# Without --only-namespaces every run writes the same cluster-wide policies.
+LOOSENING = [
+    ("--mode", "audit"),
+    ("--unreachable", "allow"),
+    ("--namespace-label", "a=b"),
+    ("--webhook-timeout", "5"),
+]
+
+
+@pytest.mark.parametrize("extra", LOOSENING)
+def test_an_environment_s_run_cannot_change_the_shared_policies(tmp_path, extra):
+    out = str(tmp_path / "o")
+    args = ("--profile", "lite", "--repository", "Acme/Shop", "--out", out, *options("dev"))
+    done = run(*args, *extra)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert len(done.stderr.splitlines()) == 1
+    option = " ".join(extra) if extra[0] in ("--mode", "--unreachable") else extra[0]
+    assert f"{option} needs --only-namespaces" in done.stderr
+    assert "every namespace" in done.stderr
+    assert not (tmp_path / "o").exists()
+    assert run(*args, *extra, "--only-namespaces").returncode == 0
+
+
+@pytest.mark.parametrize("fence", [["--only-namespaces"], []])
+def test_a_dev_audit_run_leaves_prod_s_files_as_they_were(tmp_path, fence):
+    before = generate("lite", tmp_path, *fence, *options("prod"))
+    after = generate("lite", tmp_path, "--only-namespaces", "--mode", "audit", *options("dev"))
+    assert {name: after[name] for name in before} == before
+    assert len(after) == len(before) + 2
+    for text in before.values():
+        assert yaml.safe_load(text)["spec"]["validationActions"] == ["Deny"]
+    names = {yaml.safe_load(text)["metadata"]["name"] for text in after.values()}
+    assert len(names) == len(after)
