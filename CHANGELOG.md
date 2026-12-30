@@ -6,6 +6,10 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- **`AGENTS.md`**: what a coding agent needs in this repository, linked from the README. No change for a caller.
+
 ## [1.5.0] - 2026-12-29
 
 ### Added
