@@ -18,7 +18,7 @@ inputs:
     default: ""
   protected-label:
     description: The label that protects an object, whatever its value.
-    default: lodestar.platform/protected
+    default: lodestar-platform.github.io/protected
   allow-deletions:
     description: The reason of an approval, 10 to 200 printable characters on one line. Empty approves nothing.
     default: ""

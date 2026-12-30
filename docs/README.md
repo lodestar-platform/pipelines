@@ -457,7 +457,7 @@ sync prunes it.
 
 - a protected object is removed: a Namespace, PersistentVolumeClaim, StatefulSet, CustomResourceDefinition,
   Application or AppProject (by the kind's name, in any group), or an object that had the label `protected-label`
-  (`lodestar.platform/protected`, with any value) in the old set;
+  (`lodestar-platform.github.io/protected`, with any value) in the old set;
 - an object stays but loses protection: the label or its value, `Prune=false`, `Delete=false`, `Prune=confirm` or
   `Delete=confirm` in `argocd.argoproj.io/sync-options`, or `helm.sh/resource-policy: keep`;
 - more than 10 objects are removed;

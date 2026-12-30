@@ -5,7 +5,7 @@ Usage: deletion_guard.py, with its settings in the environment (.github/actions/
   OLD_SET, NEW_SET    what runs now and what comes: each a folder of rendered manifests, or a file
   APPS                lines `folder=app`; without it the whole set is one app
   DEFAULT_NAMESPACE   for an object that states none
-  PROTECTED_LABEL     default lodestar.platform/protected
+  PROTECTED_LABEL     default lodestar-platform.github.io/protected
   ALLOW_DELETIONS     the reason of an approval
   DECOMMISSION        the one app that may be left without objects
   FIRST               true for a first render, which has no old set
@@ -31,7 +31,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from render_compare import Unreadable, documents  # noqa: E402
 
-LABEL = "lodestar.platform/protected"
+LABEL = "lodestar-platform.github.io/protected"
 OPTIONS = "argocd.argoproj.io/sync-options"
 KEEP = "helm.sh/resource-policy"
 KINDS = frozenset(

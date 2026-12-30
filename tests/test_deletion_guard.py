@@ -11,7 +11,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "deletion_guard.py"
 ACTION = ROOT / ".github" / "actions" / "check-deletions" / "action.yml"
-LABEL = "lodestar.platform/protected"
+LABEL = "lodestar-platform.github.io/protected"
 REASON = "retire the old worker"
 OPTIONS = "argocd.argoproj.io/sync-options"
 KEEP = "helm.sh/resource-policy"
