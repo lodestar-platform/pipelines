@@ -2,7 +2,7 @@
 
 `scripts/evidence.py` turns the results of an image's checks into the documents that the workflow signs. A document
 says `passed` only for a check that finished and passed. Provenance and SBOM keep their standard types.
-`reusable-build-sign-attest.yml` writes and signs them ([README.md](README.md#release-the-images)).
+`reusable-build-sign-attest.yml` writes and signs them ([release-images.md](release-images.md#release-the-images)).
 
 | Type | Schema in `policy/predicates/` | `summary` | Failed when |
 |---|---|---|---|
@@ -87,7 +87,7 @@ verify-image.sh IMAGE@sha256:DIGEST --repository OWNER/REPO --commit SHA --profi
   not pass as a chart, nor a chart as an image.
 - `--source-tag NAME-vX.Y.Z` (or `-rc.N`), with `--chart`: the signature and the statements must also name that tag of
   `--repository`, and `NAME` must be the last part of the chart's name. It is required for one of
-  [several charts](README.md#several-charts-in-one-repository), wherever it lies.
+  [several charts](release-chart.md#several-charts-in-one-repository), wherever it lies.
 - Without `--source-tag`, the certificates of a chart's statements must all name the same tag `vX.Y.Z` (or `-PRE`), with
   `--candidate` also a branch. Anything else is refused, a `NAME-vX.Y.Z` tag included. The `ok` lines name the ref.
 - `--candidate` takes exactly the given identity instead of a final tag: the same workflow at a full commit id. The

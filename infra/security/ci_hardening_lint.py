@@ -100,7 +100,7 @@ SHARED_WORKFLOWS = (
     "reusable-baseline.yml",
     "reusable-labels.yml",
 )
-# What docs/README.md gives a call of a release, no more and no less.
+# What docs/workflow-rules.md gives a call of a release, no more and no less.
 SHARED_GRANTS = {
     "actions": "read",
     "contents": "read",

@@ -14,7 +14,7 @@
 - `.copier-answers.yml` is left to the template updates.
 - A Helm dependency's version, `Chart.lock` and the committed package change in one pull request
   (`helmUpdateSubChartArchives`): the chart checks refuse one without the others
-  ([README.md](README.md#use-a-chart-library)).
+  ([chart-libraries.md](chart-libraries.md#use-a-chart-library)).
 - A second Helm pinned as `helm3` in `mise.toml` stays on 3.x.
 - Nothing merges by itself.
 

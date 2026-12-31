@@ -766,7 +766,7 @@ def test_in_another_repository_the_run_name_is_only_reported(tmp_path, flag):
 
 
 def test_the_docs_print_the_line():
-    assert RUN_NAME in (ROOT / "docs/README.md").read_text(encoding="utf-8")
+    assert RUN_NAME in (ROOT / "docs/labels-and-run-names.md").read_text(encoding="utf-8")
 
 
 def test_the_run_name_reads_as_one_expression():

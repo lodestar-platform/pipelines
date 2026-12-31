@@ -48,7 +48,7 @@ The `lighthouse` gate collects its runs again, at most twice more, when `lhci co
 ## The chart libraries gate
 
 `chart-libraries` is the job "Chart libraries (signatures)" of `reusable-security.yml`. It checks out the whole history
-and runs the check of the committed chart libraries ([README.md](README.md#use-a-chart-library)), with no step of the
+and runs the check of the committed chart libraries ([chart-libraries.md](chart-libraries.md#use-a-chart-library)), with no step of the
 project before it. It runs in every project, on pull requests and on main. A project without a chart passes: the log
 says `the project has no chart`. A project cannot switch the gate off by hiding a chart from the plan.
 
@@ -58,7 +58,7 @@ only to a workflow that calls `reusable-security.yml` itself: `reusable-ci.yml` 
 floor gate is `required` wherever the gate runs.
 
 When it is red, open the job's log. The error line names the chart, the library and the reason; the
-[table of reasons](README.md#use-a-chart-library) says what to do. The other jobs that read a chart keep their own run
+[table of reasons](chart-libraries.md#use-a-chart-library) says what to do. The other jobs that read a chart keep their own run
 of the check, since each must check what it is about to use. They can be red with the same line.
 
 ## The profiles
@@ -220,7 +220,7 @@ reasons for each gate (`not_applicable`); any other pair is refused. `paths-unch
 shown as code. `gate_planner.py expiring --overrides FILE --today DATE [--days 14]` lists the overrides that
 end within the days or have ended. `gate_planner.py report --project FILE --overrides FILE --today DATE` lists every
 override with its reason and end date, in three groups: active, no longer valid, refused. The weekly report
-([README.md](README.md#the-weekly-override-report)) shows it.
+([override-report.md](override-report.md#the-weekly-override-report)) shows it.
 
 ## Parts
 
@@ -258,7 +258,7 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
   part with code stays. Else the part runs, and fails on what is missing. In such a pull request no part is `unchanged`.
   Ending the `kind_suites` or `live_suites` of a project that has no chart or no image is a removal too.
 - Another `pyproject.toml` or `package.json` than the parts' own, or a submodule, stops the plan
-  ([README.md](README.md)), and so does a folder that `frontends` or `docs_site` of `project.yaml` declares and that is
+  ([project-files.md](project-files.md)), and so does a folder that `frontends` or `docs_site` of `project.yaml` declares and that is
   nowhere. A part moved to another place is therefore found, not taken for removed, unless a listed folder holds it.
 - A gate is switched off only when every part that holds it is unchanged, absent or removed: `paths-unchanged` if one
   is unchanged, else `no-frontend`, `no-backend`, `no-docs`, `no-chart` or `no-images` where the policy allows it. `shell-policy-tests`
@@ -342,7 +342,7 @@ problem, 2 on a file that cannot be read.
 
 ## The cluster tests and the live suite
 
-`kind` and `live-suite` run what the project lists ([README.md](README.md#the-cluster-tests-and-the-live-suite)). Their
+`kind` and `live-suite` run what the project lists ([cluster-tests.md](cluster-tests.md#the-cluster-tests-and-the-live-suite)). Their
 verdict is the exit status of the project's make targets, after the project's own code ran in the same job. So:
 
 - **A target is only as good as its recipe.** A recipe that does nothing, or a test run that skips every test, passes.
@@ -361,7 +361,7 @@ The cluster job restores no cache and gets no token.
 `dast` scans the app that the `kind` job deployed. The first `kind_suites` entry of the newest node (without one, the
 first entry) runs it after its own targets; no setting of the project chooses the entry or leaves ZAP out. The job calls
 `make ci-kind-dast`, which makes the app reachable and runs this repository's scan
-([README.md](README.md#the-cluster-tests-and-the-live-suite)). ZAP and its image are this repository's.
+([cluster-tests.md](cluster-tests.md#the-cluster-tests-and-the-live-suite)). ZAP and its image are this repository's.
 
 - **Findings are only reported, in every profile and whatever their risk**, as in the template today, which has no alert
   that blocks and no list of accepted ones. `required` means that the scan must finish.
@@ -379,7 +379,7 @@ first entry) runs it after its own targets; no setting of the project chooses th
 
 A job's steps share the machine: the project's code (its make targets, scripts, tests, package installs) could replace
 this repository's scripts and tools, or set `BASH_ENV` for the steps after it. So the shared checks run first. The chart
-job starts with the check of the committed chart libraries ([README.md](README.md#use-a-chart-library)): every
+job starts with the check of the committed chart libraries ([chart-libraries.md](chart-libraries.md#use-a-chart-library)): every
 dependency is the signed package in `charts/`, before anything reads a chart. `iac-scan`, the Kubescape scan and the
 cluster job run the same check after their checkout, since each runs beside the chart gate and must check what it is
 about to use; Checkov and Helm would otherwise render a changed package, or Checkov download a missing one. The shell
@@ -387,7 +387,7 @@ and unit-test jobs do not: they run the project's own targets with a read-only t
 `chart-libraries` gate runs the check alone. Each of the other four ends with a guard: the checked files are unchanged.
 In the chart gate and the cluster job it runs after the project's code, so it catches a mistake, not code that means
 harm. Then `ct lint` runs, building no dependency, and the job ends with `kubeconform` and, when declared,
-`make ci-chart-tests` ([what a chart declares](README.md#the-chart-gate)); the shell job runs the Kyverno tests before it
+`make ci-chart-tests` ([what a chart declares](chart-gate.md#the-chart-gate)); the shell job runs the Kyverno tests before it
 installs the project's tools and runs its bats files.
 
 `kubeconform` checks against the schemas of the chart's `kubeVersion` floor (`tools/pins.tsv`, or `K8S_VERSION`); a floor
@@ -428,7 +428,7 @@ reader of the change sees them.
 
 ## The baseline is no profile
 
-`reusable-baseline.yml` is for a repository that is not a service ([README.md](README.md#the-baseline)). It has no
+`reusable-baseline.yml` is for a repository that is not a service ([baseline.md](baseline.md#the-baseline)). It has no
 `project.yaml`, no planner, no gate modes and no override. Every part is on and a failed part makes the run red.
 
 ## The security scans
@@ -463,7 +463,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `.gitleaksignore` | the base's, and only fingerprints of one commit (`commit:file:rule:line`); others are dropped and named |
 | `gitleaks:allow` comments | not honoured |
 | `.gitattributes` (`-diff`, `binary`) | not read; binary files are scanned as text |
-| `.github/zizmor.yml`, `zizmor.yml` | the base's; a change is named. For a shared workflow [called by tag](README.md#the-shared-workflows-by-tag) a `ref-pin` policy of that path is added |
+| `.github/zizmor.yml`, `zizmor.yml` | the base's; a change is named. For a shared workflow [called by tag](workflow-rules.md#the-shared-workflows-by-tag) a `ref-pin` policy of that path is added |
 | `# zizmor: ignore` comments | a new one is refused; those of the base stay and hold |
 | `.github/actionlint.yaml` | not read, and named (self-hosted labels are therefore unknown) |
 | `# shellcheck disable` in a `run:` block | allowed: a reader of the change sees it (actionlint runs shellcheck with `--norc`) |
@@ -471,7 +471,7 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | `checkov:skip`, `bridgecrew:skip`, `cortex:skip` comments and skip annotations, however written (escaped keys, built by a chart template, moved) | each (check, file, resource) that Checkov skips and did not skip on the base is refused, unless the object only moved: it is gone from its old file, the base did not have it in the new one, each object of that name that left its file had the skip, and the base was scanned whole (a pod check names the pod by its labels: another label is a new skip). A skip annotation that a signed chart library brings is accepted and named ([below](#the-skips-of-a-chart-library)); a plain new comment is refused before the scan |
 | `<chart>/ci/identity.yaml`, then `<chart>/ci/scan-iac.yaml` (the render's values) | the base's. A chart that the change adds brings its own `ci/identity.yaml`, which is named, unless the change also removes or moves a chart: move it in one pull request, and add the file in the next. A new chart above a chart of the base (`charts/` in it) is refused. In a chart that is there already, add that file in one pull request and the value it is needed for in the next |
 | `.kubescapeignore` | the base's; a change is named. `.github/changes.yml` needs no entry: it is left out while it holds no `apiVersion` |
-| `infra/security/config.yaml` (exceptions of Checkov, Kubescape and OSV) | the base's, printed. A Kubescape exception can be [for named resources only](README.md#a-kubescape-exception-for-named-resources) |
+| `infra/security/config.yaml` (exceptions of Checkov, Kubescape and OSV) | the base's, printed. A Kubescape exception can be [for named resources only](scanner-scripts.md#a-kubescape-exception-for-named-resources) |
 | `infra/security/grant.yaml`, `.github/dependency-review-exceptions.txt` | the base's, printed |
 | `osv-scanner.toml` | refused |
 | `.github/codeql/` and every `codeql-database.yml` | removed from the checkout before CodeQL starts, on every event, and named: the queries, models and paths are this repository's |
@@ -482,9 +482,9 @@ pin file, a lockfile, a chart) is named in the summary with a warning.
 | a local action outside `.github/actions` | found through its `uses:`, and checked by every rule |
 | `mise.toml` settings that send downloads elsewhere | refused by `pins_refresh.py` |
 
-#### The skips of a chart library
+### The skips of a chart library
 
-A signed chart library ([docs/README.md](README.md)) holds skip annotations of its own, with their reasons, which its
+A signed chart library ([chart-libraries.md](chart-libraries.md)) holds skip annotations of its own, with their reasons, which its
 own release reviewed. A pull request that takes the library, or a new version of it, does not have them on the base.
 `iac-scan` accepts such a skip and names it in the log when all of this holds (`scripts/library_skips.py`):
 
@@ -522,7 +522,7 @@ What these scans do not see:
 (`workflow:` in `policy/gates.yaml`), which only names them when a job of a workflow file of the project, at that commit,
 calls `reusable-build-sign-attest.yml` of pipelines (`release-caller` in the plan). Without a caller a required one
 fails `CI OK` and an advisory one is a warning.
-`reusable-build-sign-attest.yml` ([README.md](README.md#release-the-images)) runs them, with `dast` for the backend image
+`reusable-build-sign-attest.yml` ([release-images.md](release-images.md#release-the-images)) runs them, with `dast` for the backend image
 and the image checks of `container-hardening`. A check follows its gate's mode in the plan. The SBOM is always made,
 because an image without its SBOM statement does not verify.
 

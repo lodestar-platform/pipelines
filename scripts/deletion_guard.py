@@ -10,7 +10,7 @@ Usage: deletion_guard.py, with its settings in the environment (.github/actions/
   DECOMMISSION        the apps that may be left without objects: exact names, separated by spaces
   FIRST               true for a first render, which has no old set
 Writes verdict, removed and text to GITHUB_OUTPUT and the text to GITHUB_STEP_SUMMARY.
-docs/README.md ("Check what a change deletes") has the rules.
+docs/check-deletions.md ("Check what a change deletes") has the rules.
 
 Names are shown with every other character than A-Za-z0-9 . _ - percent-encoded: they come from a
 pull request. No other value of an object is shown.

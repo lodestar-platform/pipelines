@@ -1,5 +1,5 @@
 # Package, push, sign and verify a project's chart. A project calls it on a push of a v* tag, after its images
-# (docs/README.md, "Release the chart"). The chart goes to ghcr.io/OWNER/REPO/charts/NAME, its version and
+# (docs/release-chart.md, "Release the chart"). The chart goes to ghcr.io/OWNER/REPO/charts/NAME, its version and
 # appVersion the tag's. With `charts-folder`, one of several charts is released on a tag NAME-vX.Y.Z of its own, to
 # ghcr.io/OWNER/REPO/NAME, its version and appVersion as its Chart.yaml has them. The signer is this file at the tag
 # the caller names; scripts/verify-image.sh --chart expects exactly that. A version is pushed once.

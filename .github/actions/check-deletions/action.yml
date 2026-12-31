@@ -2,7 +2,7 @@ name: Check what a change deletes
 description: >-
   Compares two sets of rendered manifests, what runs now and what comes (scripts/deletion_guard.py), and fails when the
   change deletes more than it may without an approval. It reads the two sets only: no cluster, no token. Who may give
-  an approval is the caller's matter (docs/README.md, "Check what a change deletes").
+  an approval is the caller's matter (docs/check-deletions.md, "Check what a change deletes").
 inputs:
   old:
     description: What runs now, a folder of manifests or a file. Empty only with `first`.

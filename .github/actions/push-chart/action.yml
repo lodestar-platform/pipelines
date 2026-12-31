@@ -80,7 +80,7 @@ runs:
         NAME: ${{ inputs.name }}
         VERSION: ${{ inputs.version }}
         REGISTRY: ${{ inputs.registry }}
-        PUSH_CHART_GUIDE: docs/README.md of pipelines, "Release the chart"
+        PUSH_CHART_GUIDE: docs/release-chart.md of pipelines, "Release the chart"
       run: |
         export HELM_REGISTRY_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
         digest="$(bash "$OWN/scripts/release/push-chart.sh" "$RUNNER_TEMP/in/chart/$NAME-$VERSION.tgz" "oci://$REGISTRY")"

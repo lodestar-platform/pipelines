@@ -7,10 +7,10 @@ here reaches every caller at its next update; change them by pull request.
 
 | Task | Read |
 |---|---|
-| any workflow or action | [docs/README.md](docs/README.md#rules-for-workflows-and-actions) |
+| any workflow or action | [docs/workflow-rules.md](docs/workflow-rules.md#rules-for-workflows-and-actions) |
 | a gate, profile, override or scanner | [docs/gates.md](docs/gates.md) |
-| what a project calls and must hold | [docs/README.md](docs/README.md#call-the-shared-ci) |
-| a release | [docs/README.md](docs/README.md#release-this-repository), [docs/runbooks.md](docs/runbooks.md) |
+| what a project calls and must hold | [docs/use-shared-ci.md](docs/use-shared-ci.md#call-the-shared-ci) |
+| a release | [docs/releasing.md](docs/releasing.md#release-this-repository), [docs/runbooks.md](docs/runbooks.md) |
 | a name | [NAMING.md](NAMING.md) |
 
 ## Commands
@@ -47,7 +47,7 @@ scripts/pins-refresh.sh --check   # pinned checksums against the vendors (needs 
 
 ## Never
 
-- Change one of the [eight frozen scripts](docs/README.md#the-eight-are-frozen) in `infra/security/`: projects carry the
+- Change one of the [eight frozen scripts](docs/scanner-scripts.md#the-eight-are-frozen) in `infra/security/`: projects carry the
   same bytes, and a checksum test fails. Change behaviour in `run.sh`.
 - Edit the shared part of `NAMING.md`: line 1 holds its checksum. An exception goes into
   `tools/naming-exceptions.txt`, with its reason.

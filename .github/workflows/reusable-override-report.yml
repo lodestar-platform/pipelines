@@ -1,4 +1,4 @@
-# The weekly list of a project's gate overrides (docs/README.md, "The weekly override report"). It reads the default
+# The weekly list of a project's gate overrides (docs/override-report.md, "The weekly override report"). It reads the default
 # branch's file, writes a summary and an artifact, and opens nothing. No secret; a read-only token.
 name: Override report
 

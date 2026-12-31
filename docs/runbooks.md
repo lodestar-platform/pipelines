@@ -6,7 +6,7 @@ with a red candidate or a faulty release, and relax a gate for a while. How each
 
 | You want to | Go to |
 |---|---|
-| publish a release of this repository | [Release this repository](README.md#release-this-repository) |
+| publish a release of this repository | [Release this repository](releasing.md#release-this-repository) |
 | know why the candidate run is red | [The candidate run is red](#the-candidate-run-is-red) |
 | move a project to another release | [Move a project to a release](#move-a-project-to-a-release) |
 | undo such a move | [Go back to the release before](#go-back-to-the-release-before) |
@@ -92,7 +92,7 @@ signatures hold its name. The repair is always the next patch release.
 
 1. Tell the projects that use it to go back, or to wait with the move.
 2. Repair the fault here by a pull request, with a test that is red without the repair and a changelog entry.
-3. [Release](README.md#release-this-repository) the patch version, with the trial on a project that showed the
+3. [Release](releasing.md#release-this-repository) the patch version, with the trial on a project that showed the
    fault.
 4. Move the projects to it.
 
@@ -112,7 +112,7 @@ For a gate that is red for a known reason and for a limited time. The five floor
    way. Repair the gate, or let the repository's owner decide.
 4. Check the next pull request: the planning job's summary names the override.
 5. Remove the entry before its end date. **An expired entry makes main's runs red**, and pull requests that keep it. The
-   [weekly report](README.md#the-weekly-override-report) lists the ones that ended.
+   [weekly report](override-report.md#the-weekly-override-report) lists the ones that ended.
 
 An override for the context `main` can leave a release without a passed statement for that gate. The admission policy of
 the profile `production` then refuses the images.
@@ -127,7 +127,7 @@ the profile `production` then refuses the images.
 - **Cause:** a reusable workflow called by commit is found only while that commit is on a branch or a tag.
 - **Fix:** name a release tag, `@vX.Y.Z`. For a trial, name a commit that is on `main`.
 
-The same message with no job also comes from a caller that grants fewer permissions than [the example caller](README.md#call-the-shared-ci), such as one
+The same message with no job also comes from a caller that grants fewer permissions than [the example caller](use-shared-ci.md#call-the-shared-ci), such as one
 without `security-events: write`.
 
 ### CodeQL says that every finding counts as new

@@ -1,4 +1,4 @@
-# The basic checks for a repository that is not a service (docs/README.md, "The baseline"). Any repository calls it
+# The basic checks for a repository that is not a service (docs/baseline.md, "The baseline"). Any repository calls it
 # by tag, beside its own checks. No input, no secret, a read-only token; no code of the caller runs. It is no profile:
 # every part is always on, and a failed part makes the run red.
 name: Baseline
