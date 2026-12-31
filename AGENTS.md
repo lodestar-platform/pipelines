@@ -22,6 +22,7 @@ make workflows-check   # actionlint, zizmor offline, scripts/check_workflows.py
 make scripts-check     # shellcheck, shfmt -d, every bats file (minutes)
 make python-check      # ruff check, ruff format --check, pytest (needs the release tags in the clone)
 make secrets-check     # gitleaks over the whole history
+make docs-check        # the Markdown pages, against tools/docs-check.json
 scripts/pins-refresh.sh --check   # pinned checksums against the vendors (needs the network)
 ```
 

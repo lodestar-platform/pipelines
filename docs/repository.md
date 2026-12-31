@@ -41,4 +41,4 @@ make tools   # once: installs the pinned tools into ./.tools
 make check   # everything CI runs
 ```
 
-One area only: `make workflows-check`, `make scripts-check`, `make python-check` or `make secrets-check`.
+One area only: `make workflows-check`, `make scripts-check`, `make python-check`, `make secrets-check` or `make docs-check`.
