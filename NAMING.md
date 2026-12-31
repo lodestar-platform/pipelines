@@ -1,4 +1,4 @@
-<!-- lodestar-naming 2.1.0 sha256=5a15fd179cb83df1c6089f7d6d7c5a7ea237af9477d9948988912dfff9afe62f -->
+<!-- lodestar-naming 2.2.0 sha256=a0c8518a3718b3890c5703985148faa36cc7e1c34fb08c45d7681cddc40ba04c -->
 # NAMING.md
 
 The Lodestar naming convention as pipelines applies it: this repository's own section first, then the shared part (its version and checksum are on line 1).
@@ -6,7 +6,8 @@ The shared part is copied word for word from lodestar-platform/.github; it chang
 
 ## This repository
 
-- **Role:** reusable GitHub Actions workflows for the platform's repositories. It holds only its README so far; workflow files and job ids follow section 8 of the shared part.
+- **Role:** the reusable GitHub Actions workflows, actions and check scripts that the platform's repositories call. Workflow files and job ids follow section 8 of the shared part.
+- **Checked by (N17):** names and this copy by `tests/test_names.py`. Nothing checks the links in the pages yet (as of 2026-12-31): a reviewer looks.
 - **Prefix:** none yet. Settings that land here take the prefix this section then names.
 - **Old names still to move:** none.
 
@@ -178,12 +179,22 @@ Exit codes are the shell standard's table, which this file does not copy.
 
 ## 10. Docs
 
+Two things are meant here: where a page is, and how it is written. Section 17 says what a machine checks.
+
 | # | Rule | Example |
 |---|---|---|
-| N10.1 | Runbooks live under `docs/operations/`, in six categories: `setup`, `deploy`, `operate`, `debug`, `teardown`, `troubleshooting`. These six names are fixed; the glossary's "Not" words do not apply to them.<br>• A category is one file, `<category>.md`, while it stays under about 800 lines.<br>• Past that it is a folder `<category>/` with a `README.md`, the index in reading order, and one `<topic>.md` per subject.<br>• Topic file names are kebab-case (N2.4) and follow the glossary; the index's first heading is the category name (N10.3 is about the repository README) | `docs/operations/operate.md`, `docs/operations/setup/gke-cluster.md` |
+| N10.1 | Runbooks live under `docs/operations/`, in six categories: `setup`, `deploy`, `operate`, `debug`, `teardown`, `troubleshooting`. These six names are fixed; the glossary's "Not" words do not apply to them.<br>• A category is one file, `<category>.md`, or a folder `<category>/` once it has more than one subject. It is a folder at the latest at about 800 lines.<br>• A folder has a `README.md`, the index in reading order with the category as its first heading, and one `<topic>.md` per subject.<br>• A category without a page does not exist yet.<br>• Topic file names are kebab-case (N2.4) and follow the glossary | `docs/operations/operate.md`, `docs/operations/setup/gke-cluster.md` |
 | N10.2 | Headings are sentence case; numbered only in procedures read in order | `## Restore a snapshot` |
-| N10.3 | A README's first heading is the repository's name | `# deploy` |
+| N10.3 | A README's first heading is the repository's name, or the name people know it by | `# deploy`, `# Fullstack template` |
 | N10.4 | `.md`, or `.mdx` when the page imports components | |
+| N10.5 | `docs/operations/README.md` is the main index. It begins with what a person wants to do, one line per task, and links every page | "restore OpenBao from a snapshot" |
+| N10.6 | A page that explains and has no steps (background, drills, a glossary, a list of scripts) is a reference page. It lies beside the categories, and the main index names it | `docs/operations/drills.md` |
+| N10.7 | A procedure begins with four lines: **When**, **Before you start**, **How long** ("not measured" is an answer) and **Who**. A page about a fault begins with what you see | |
+| N10.8 | A page works alone: each variable, function and login that its commands need is set there, or linked under **Before you start** | |
+| N10.9 | A command that changes something says which cluster or account it reaches, and what to expect. A command that nobody ran says "not run" | |
+| N10.10 | One fact has one home. Other pages link to it | |
+| N10.11 | A link to another of our repositories goes to `main`, or to a tag where the page describes that release. Never to a line number | |
+| N10.12 | Wording: plain words; one idea per sentence; what the reader does comes first; a date beside "today" and "not yet". What these rules leave open follows [Google's developer documentation style guide](https://developers.google.com/style), for new text. It is no reason to rewrite a good page | "As of 2026-12-31" |
 
 ## 11. Tests
 
@@ -239,9 +250,9 @@ Exit codes are the shell standard's table, which this file does not copy.
 
 ## 17. How it is enforced
 
-Each repository's `make check` runs a names gate: orrery `scripts/check/names.sh`; infra the gate plus tflint's `terraform_naming_convention`; the template a pytest.
+**Names.** Three repositories with a copy have a names gate in `make check`: orrery, infra (with tflint's `terraform_naming_convention`) and pipelines. In the others a reviewer looks. Each repository's own section says which it is.
 
-**What the gate checks.** Whatever a machine can:
+**What a gate checks.** Whatever a machine can:
 - file-name case by extension, and environment variants;
 - make target forms against the area words;
 - workflow file and job id forms;
@@ -252,11 +263,13 @@ Each repository's `make check` runs a names gate: orrery `scripts/check/names.sh
 - our label prefix;
 - fixture names.
 
-**Exceptions.** Every exception sits in `tools/naming-exceptions.txt` with its reason, and the gate fails on an exception that matches nothing. Three kinds are allowed:
+**Exceptions.** Every exception sits in `tools/naming-exceptions.txt` with its reason, and a gate fails on an exception that matches nothing. Three kinds are allowed:
 - upstream names;
 - live names that move at the next rebuild;
 - a different concept that shares a glossary word, with a reason naming the glossary row.
 
-**The copy.** The gate also fails when this shared part no longer matches the checksum in the `NAMING.md` header. `make naming-sync` copies a new version from `lodestar-platform/.github`. A weekly drift job reports a repository left on an old version.
+**The copy.** Line 1 holds the version and the checksum of the shared part. `tools/naming_copy.py check` compares them; a repository runs that script or a test that does the same. A weekly job in `lodestar-platform/.github` opens an issue for a public copy that is old or was edited. A private repository, or one outside the organization, is looked at by hand when a version comes out.
+
+**Pages.** Each repository says in its own section or its `AGENTS.md` which check reads its pages. The places and the first lines of pages (N10.1, N10.5 to N10.7) are checked where a repository has switched that on. The rest of section 10 is for the reviewer.
 
 <!-- naming:shared:end -->
