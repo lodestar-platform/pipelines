@@ -6,6 +6,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-31
+
 ### Added
 
 - **The tenants' generator** ([docs/tenants.md](docs/tenants.md)): `policy/generate/tenants.py` makes a cluster's tenants, stores,
