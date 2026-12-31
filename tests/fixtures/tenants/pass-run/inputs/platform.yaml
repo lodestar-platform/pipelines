@@ -1,0 +1,5 @@
+repo_url: https://git.example.invalid/example-org/deploy
+signing_keys:
+  - "00000000000000A1"
+approvers:
+  - approver@made-up.invalid

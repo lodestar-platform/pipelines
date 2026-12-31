@@ -1,0 +1,18 @@
+# Made up for tests: a managed project with a database.
+name: shop
+mode: managed
+repository: Shop_App
+profile: lite
+allow_images:
+  - postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+environments:
+  dev:
+    cluster: apps
+    namespaces: [shop-dev, shop-dev-db]
+    image_rules: enforce
+    secret_store: openbao
+  prod:
+    cluster: prod
+    namespaces: [shop-prod, shop-prod-db]
+    image_rules: audit
+    secret_store: openbao

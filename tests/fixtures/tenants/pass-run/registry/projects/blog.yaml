@@ -1,0 +1,10 @@
+# Made up for tests: a watched project, with namespaces of its own names.
+name: blog
+mode: watch
+repository: blog
+profile: production
+accept_own_signer: true
+environments:
+  dev:
+    cluster: apps
+    namespaces: [weblog, weblog-data]

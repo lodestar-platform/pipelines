@@ -8,6 +8,9 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ### Added
 
+- **The tenants' generator** ([docs/tenants.md](docs/tenants.md)): `policy/generate/tenants.py` makes a cluster's tenants, stores,
+  image rules and OpenBao entries from the registry of projects and the private values. No workflow calls it yet; a caller has
+  nothing to do.
 - **Admission: audit mode, fences and a rule without Kyverno** ([docs/admission.md](docs/admission.md)). New options of
   `admission_policy.py`: `--mode audit`, `--unreachable allow`, `--webhook-timeout`, `--only-namespaces`,
   `--namespace-label`, and `--allow-below` / `--allow-image` for a `ValidatingAdmissionPolicy` of the allowed image

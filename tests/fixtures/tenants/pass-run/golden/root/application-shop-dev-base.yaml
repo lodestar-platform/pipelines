@@ -1,0 +1,13 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "Application",
+  "metadata": {
+    "name": "shop-dev-base",
+    "namespace": "argocd"
+  },
+  "spec": {
+    "source": {
+      "repoURL": "https://git.example.invalid/example-org/deploy"
+    }
+  }
+}

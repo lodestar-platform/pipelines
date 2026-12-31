@@ -1,0 +1,11 @@
+{
+  "services": [
+    {
+      "database": true,
+      "environments": [
+        "dev"
+      ],
+      "name": "shop"
+    }
+  ]
+}
