@@ -1,0 +1,11 @@
+{
+  "apiVersion": "v1",
+  "data": {
+    "ca.crt": "-----BEGIN CERTIFICATE-----\nMIIBejCCASGgAwIBAgIUPYwdDxxKQtY+ucYdy1Y5m7dak0IwCgYIKoZIzj0EAwIw\nEjEQMA4GA1UEAwwHbWFkZS11cDAgFw0yNjEyMzEwMDI2MjNaGA8yMTI2MTIwNzAw\nMjYyM1owEjEQMA4GA1UEAwwHbWFkZS11cDBZMBMGByqGSM49AgEGCCqGSM49AwEH\nA0IABD4fFukFj/CJxdNRLdOTBfcWCZbXBcpg7Nv9WBSoc9dub6piLhVqyJoee/4c\nIZEJjMzYhPYp0yRQKC3Jc3nmfmGjUzBRMB0GA1UdDgQWBBRWoX3kxawHZRf9S5TE\nuMhKXzggmTAfBgNVHSMEGDAWgBRWoX3kxawHZRf9S5TEuMhKXzggmTAPBgNVHRMB\nAf8EBTADAQH/MAoGCCqGSM49BAMCA0cAMEQCIF3bg74SoBg5IeQYd26OwJHDfd8G\nrTkpbIph4UCKJGgCAiAnFBnNkMv9SecuIhHssgKzp1Q63DO0yBnY99sN1/9U8g==\n-----END CERTIFICATE-----\n"
+  },
+  "kind": "ConfigMap",
+  "metadata": {
+    "name": "openbao-ca",
+    "namespace": "shop-dev"
+  }
+}

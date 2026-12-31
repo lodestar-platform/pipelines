@@ -1,0 +1,4 @@
+apiVersion: v2
+name: tenant
+version: 1.1.1
+description: A small stand-in for the chart tenant, for the generator's tests.

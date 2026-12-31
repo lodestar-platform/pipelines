@@ -1,0 +1,11 @@
+# Made up for tests: a managed project that waits for its values.
+name: billing
+mode: managed
+repository: billing
+profile: standard
+environments:
+  qa:
+    cluster: apps
+    namespaces: [billing-qa]
+    image_rules: audit
+    secret_store: openbao

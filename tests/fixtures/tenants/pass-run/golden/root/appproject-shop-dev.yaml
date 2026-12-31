@@ -1,0 +1,13 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "AppProject",
+  "metadata": {
+    "name": "shop-dev",
+    "namespace": "argocd"
+  },
+  "spec": {
+    "sourceRepos": [
+      "https://git.example.invalid/example-org/shop"
+    ]
+  }
+}

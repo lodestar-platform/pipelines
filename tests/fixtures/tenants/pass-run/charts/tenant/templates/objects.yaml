@@ -1,0 +1,58 @@
+{{- $app := printf "%s-%s" .Values.release .Values.environment }}
+{{- $spaces := list $app }}
+{{- if .Values.database.inCluster }}{{- $spaces = append $spaces (printf "%s-db" $app) }}{{- end }}
+{{- range $spaces }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bootstrap-deployer
+  namespace: {{ . }}
+subjects:
+  - kind: User
+    name: {{ $.Values.deployer.name | quote }}
+{{- end }}
+{{- if .Values.database.inCluster }}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: bootstrap-quota
+  namespace: {{ $app }}-db
+spec:
+  hard: {{ toJson .Values.dbQuota.hard }}
+{{- end }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ $app }}
+  namespace: argocd
+spec:
+  sourceRepos: [{{ .Values.argocd.app.repoURL | quote }}]
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ $app }}-base
+  namespace: argocd
+spec:
+  source:
+    repoURL: {{ .Values.argocd.platform.repoURL | quote }}
+{{- if .Values.openbaoCA }}
+{{- range $spaces }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-ca
+  namespace: {{ . }}
+data:
+  ca.crt: {{ $.Values.openbaoCA | quote }}
+{{- end }}
+{{- end }}

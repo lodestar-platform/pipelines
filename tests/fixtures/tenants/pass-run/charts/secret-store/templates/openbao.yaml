@@ -1,0 +1,13 @@
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: {{ .Values.kind }}
+spec:
+  role: {{ .Values.openbao.role | quote }}
+{{- if .Values.operator.tokenRole }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: external-secrets-token
+{{- end }}

@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One project of the registry (registry/projects/<name>.yaml)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "mode", "repository", "profile", "environments"],
+  "properties": {
+    "name": {
+      "description": "The project's name, equal to the file's name. Other names are made from it (<name>-<environment>-app), so it is at most 40 characters.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,38}[a-z0-9]$",
+      "not": { "enum": ["argocd", "default", "platform", "root"] }
+    },
+    "mode": {
+      "description": "watch: image rules in audit mode and nothing else. managed: a tenant of the cluster, with everything the platform makes for one.",
+      "enum": ["watch", "managed"]
+    },
+    "repository": {
+      "description": "The repository's name in the organization, as GitHub spells it. Its images are below ghcr.io/<organization>/<this, in lower case>/.",
+      "type": "string",
+      "pattern": "^(?!\\.\\.?$)[A-Za-z0-9._-]{1,100}$"
+    },
+    "profile": {
+      "description": "The gate profile the project releases with (profile in its project.yaml). The image rules ask for that profile's statements.",
+      "enum": ["lite", "standard", "production"]
+    },
+    "accept_own_signer": {
+      "description": "Temporary: also admit images signed by the project's own build workflow, not only by the shared one. For dev and qa only.",
+      "type": "boolean"
+    },
+    "allow_images": {
+      "description": "Databases and helpers from outside the repository: each image exactly as the chart writes it, ending in @sha256: and the digest.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^((docker\\.io|ghcr\\.io|quay\\.io|registry\\.k8s\\.io)/|gcr\\.io/cloud-sql-connectors/)?[a-z0-9_-]+(/[a-z0-9._-]+)*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$"
+      }
+    },
+    "environments": {
+      "description": "The environments the project has in a cluster.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "dev": { "$ref": "#/$defs/environment", "description": "Development." },
+        "qa": { "$ref": "#/$defs/environment", "description": "Quality assurance." },
+        "prod": { "$ref": "#/$defs/environment", "description": "Production." }
+      }
+    }
+  },
+  "$defs": {
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cluster", "namespaces"],
+      "properties": {
+        "cluster": {
+          "description": "The cluster the namespaces are in.",
+          "enum": ["apps", "prod"]
+        },
+        "namespaces": {
+          "description": "Every namespace of this environment, the database's included.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "not": { "pattern": "^(default|argocd|openbao|kyverno|cert-manager|external-secrets|cloudflared|velero|cnpg-system|(kube|gke|gmp)-.*)$" }
+          }
+        },
+        "image_rules": {
+          "description": "managed only: audit reports an image the rules refuse, enforce refuses it. A watch entry is always audit.",
+          "enum": ["audit", "enforce"]
+        },
+        "secret_store": {
+          "description": "managed only: where the environment's secrets are kept.",
+          "const": "openbao"
+        }
+      }
+    }
+  }
+}

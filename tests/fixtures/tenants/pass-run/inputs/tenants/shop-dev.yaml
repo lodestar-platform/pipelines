@@ -1,0 +1,11 @@
+environment: dev
+app:
+  repo_url: https://git.example.invalid/example-org/shop
+  revision: main
+  path: charts/app
+  value_files: [values.dev.yaml]
+  keys: ["00000000000000B2"]
+sync: {base: false, app: false}
+database: true
+deployer: deployer@made-up.invalid
+drift: drift@made-up.invalid
