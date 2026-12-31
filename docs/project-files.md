@@ -3,6 +3,10 @@
 The shared workflows call these by name, so they are a contract: `scripts/tools.sh` (installs the named tools) and
 `mise.toml` with `mise.lock` (their versions), for every job that runs the project's code.
 
+The jobs call `scripts/tools.sh install NAME...` and expect the tools in `.tools/bin`, each checked against a checksum. The
+names they ask for by themselves are `uv` (backend), `pnpm` (frontend), `jq` (backend) and `lychee` (documentation); the others are
+those you list in the settings below. The refresh of the pins also calls `scripts/tools.sh mise lock`.
+
 | Target or file | Gate | Required from | With nothing to check |
 |---|---|---|---|
 | `ruff-format-check`, `ruff-lint`, `mypy-check` | `lint`, with a backend | `lite` | a target that runs `true` |

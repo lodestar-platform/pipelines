@@ -29,8 +29,10 @@
     {"rule": "paths", "path": "docs/release-chart.md", "text": ".github/container-images.yml", "reason": "a file of the calling project, not of this repository"},
     {"rule": "paths", "path": "docs/release-images.md", "text": ".github/container-images.yml", "reason": "a file of the calling project, not of this repository"},
     {"rule": "paths", "path": "docs/release-scripts.md", "text": ".github/container-images.yml", "reason": "a file of the calling project, not of this repository"},
+    {"rule": "paths", "path": "docs/releasing.md", "text": ".github/allowed-actions.txt", "reason": "a file of the calling project, not of this repository"},
+    {"rule": "paths", "path": "docs/runbooks.md", "text": ".github/allowed-actions.txt", "reason": "a file of the calling project, not of this repository"},
+    {"rule": "paths", "path": "docs/runbooks.md", "text": ".github/dependency-review-exceptions.txt", "reason": "a file of the calling project, not of this repository"},
     {"rule": "paths", "path": "docs/runbooks.md", "text": ".github/gate-overrides.yaml", "reason": "a file of the calling project, not of this repository"},
-    {"rule": "paths", "path": "docs/use-shared-ci.md", "text": ".github/allowed-actions.txt", "reason": "a file of the calling project, not of this repository"},
     {"rule": "paths", "path": "docs/use-shared-ci.md", "text": ".github/changes.yml", "reason": "a file of the calling project, not of this repository"},
     {"rule": "paths", "path": "docs/use-shared-ci.md", "text": ".github/container-images.yml", "reason": "a file of the calling project, not of this repository"}
   ]

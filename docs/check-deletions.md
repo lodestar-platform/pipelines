@@ -6,6 +6,11 @@ not a gate of the shared CI: a workflow that renders manifests uses it on its ow
 project with an Actions allow-list adds `lodestar-platform/pipelines/.github/actions/check-deletions@*`.
 
 ```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      allow-deletions: {description: "Why these objects may go, 10 to 200 characters", default: ""}
+      decommission: {description: "The exact names of the apps that are retired, separated by spaces", default: ""}
 jobs:
   deletions:
     runs-on: ubuntu-24.04
@@ -26,7 +31,19 @@ jobs:
             kyverno=kyverno
           default-namespace: argocd
           allow-deletions: ${{ inputs.allow-deletions }}
+          decommission: ${{ inputs.decommission }}
 ```
+
+**A change was stopped, and the deletion is meant.** A pull request's own run has no inputs, so it can't be approved, and running it
+again changes nothing. Start the workflow by hand on the branch, with the reason and, for a retired app, its name:
+
+```bash
+gh workflow run WORKFLOW.yml --ref BRANCH -f allow-deletions="REASON" -f decommission="APP"
+```
+
+Expected: the run waits for the reviewer of the environment, then ends with the verdict `approved`. It is a second run: the red
+check of the pull request stays. So let the step that commits or merges the manifests follow this run, and don't require the
+pull request's check, or nothing that deletes can ever be merged.
 
 **Who may approve is the caller's matter.** The action cannot know who wrote `allow-deletions`. Take it from an input of
 a workflow run, not from a file of the pull request, and put the job that reads it behind an environment with a required
@@ -60,7 +77,7 @@ An object that loses protection counts as removed in both numbers. An approval s
 everything and writes the reason.
 
 **Always refused,** approved or not: the new set is empty, or an app that had objects has none left. The one exception is
-`decommission`, the exact names in `apps` of the apps that are retired, separated by spaces (a project with two
+the input `decommission`, the exact names in `apps` of the apps that are retired, separated by spaces (a project with two
 environments is two apps). Their removals still need the approval. The new set may be empty only when every app that had
 objects is named. A name that is no emptied app is refused, and so is an emptied app that is not named.
 

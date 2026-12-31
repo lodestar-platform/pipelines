@@ -7,8 +7,9 @@ Reusable GitHub Actions workflows for the platform's repositories.
 | You want to | Go to |
 |---|---|
 | use the shared CI in a new repository | [Call the shared CI](use-shared-ci.md), then [the files a project writes](project-files.md) |
-| find out why a gate is red | [Gates](gates.md), and [Troubleshooting](runbooks.md#troubleshooting) for a run that names no cause |
-| make an exception that ends | [Relax a gate with an override](runbooks.md#relax-a-gate-with-an-override) |
+| find out why a gate is red | [A gate is red](runbooks.md#a-gate-is-red) |
+| accept one finding | [Accept one finding](runbooks.md#accept-one-finding): it stays until somebody takes it out |
+| make an exception that ends | [Relax a gate with an override](runbooks.md#relax-a-gate-with-an-override): it holds for the whole gate |
 | take over a new version | [Move a project to a release](runbooks.md#move-a-project-to-a-release) |
 | compare two renders | [Compare two renders](compare-renders.md) |
 | see what a change deletes | [Check what a change deletes](check-deletions.md) |

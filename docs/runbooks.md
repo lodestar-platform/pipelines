@@ -11,6 +11,8 @@ with a red candidate or a faulty release, and relax a gate for a while. How each
 | move a project to another release | [Move a project to a release](#move-a-project-to-a-release) |
 | undo such a move | [Go back to the release before](#go-back-to-the-release-before) |
 | repair a release that is already published | [A published release has a fault](#a-published-release-has-a-fault) |
+| know why a gate is red | [A gate is red](#a-gate-is-red) |
+| accept one finding | [Accept one finding](#accept-one-finding) |
 | relax a gate for a while | [Relax a gate with an override](#relax-a-gate-with-an-override) |
 | understand a failure that names no cause | [Troubleshooting](#troubleshooting) |
 
@@ -50,8 +52,10 @@ Renovate opens this pull request for a project that extends [the preset](renovat
 2. List every reference. All of them move together:
 
    ```bash
-   git grep -n 'lodestar-platform/pipelines/' -- .github
+   git grep -n 'lodestar-platform/pipelines' -- .github 'renovate*'
    ```
+
+   The newest release: `gh release view --repo lodestar-platform/pipelines --json tagName --jq .tagName`.
 
 3. Change each tag `@vX.Y.Z`. A reference by commit needs the new tag's commit, and the tag in its comment:
 
@@ -59,8 +63,10 @@ Renovate opens this pull request for a project that extends [the preset](renovat
    gh api repos/lodestar-platform/pipelines/commits/vX.Y.Z --jq .sha
    ```
 
-4. Open a pull request. Expected: the check ending in ` / CI OK` and the project's own `CI OK` are green.
-5. After the merge, read every run on the main branch, not only CI. The release workflow doesn't run on a pull request,
+4. Compare [`policy/caller-actions.txt`](../policy/caller-actions.txt) at the new tag with the project's `.github/allowed-actions.txt`, and add
+   what is new. The repository's Actions settings need the same lines.
+5. Open a pull request. Expected: the check ending in ` / CI OK` and the project's own `CI OK` are green.
+6. After the merge, read every run on the main branch, not only CI. The release workflow doesn't run on a pull request,
    so the merge is the first time the new version builds and signs this project's images.
 
 Some files count from the main branch on purpose, so that a pull request can't lower its own bar: the profile,
@@ -100,6 +106,30 @@ This happened with 1.0.0: `CI OK` was red on every pull request in the profiles 
 the advisory gate `ai-review` had no job. The trial project used `lite`, which leaves that gate out. 1.0.1 repaired it,
 and a test now checks the plan of every profile against the jobs of `reusable-ci.yml`.
 
+## A gate is red
+
+1. Open the red job. `CI OK` names the gates that failed; the job of a gate has its summary at the end of the run's page.
+2. Find the gate: [what each one runs](gates.md#shared-checks-and-the-projects-code), and [the security scans](gates.md#the-security-scans).
+3. For `chart`, the steps run in this order, and the first red one is the cause: the chart libraries
+   ([reasons](chart-libraries.md#use-a-chart-library)), `ct lint`, every values file, the CRD schemas, the rules, `kubeconform`,
+   `make ci-chart-tests`. A missing or undeclared part
+   is explained in [the chart gate](chart-gate.md#the-chart-gate).
+4. Run the same script on your computer: [the gate scripts](gate-scripts.md#the-gate-scripts). For `chart` these are `chart-values.sh`,
+   `kubeconform.sh` and `rules-test.sh`.
+5. The log names no cause: [Troubleshooting](#troubleshooting).
+
+## Accept one finding
+
+For a finding that is false, or has no fix yet, while the rest of the gate stays strict.
+
+1. Write the finding's ID and the reason into the scanner's list: `exceptions` in `infra/security/config.yaml` for OSV, Checkov and Kubescape
+   ([the form](scanner-scripts.md#what-a-project-may-override-and-what-not)); for a licence, `.github/dependency-review-exceptions.txt`, one package URL a line, such as
+   `pkg:npm/some-package`, with the reason in a comment line that starts with `#`.
+2. Merge that alone. These lists are read from the main branch, so the change counts for the next pull request.
+
+**Such an exception never ends by itself.** Write a date to look at it again beside the reason. Only an override, below, ends by itself, and it
+relaxes the whole gate.
+
 ## Relax a gate with an override
 
 For a gate that is red for a known reason and for a limited time. The five floor gates can't be relaxed.
@@ -108,8 +138,8 @@ For a gate that is red for a known reason and for a limited time. The five floor
 2. Add an entry to `.github/gate-overrides.yaml` ([the format](gates.md#write-an-override)). `expires` is at most
    90 days ahead.
 3. Open a pull request with this change alone and merge it. The gate is still as strict as before on this pull request:
-   a relaxation counts only once it is on the main branch. If the same gate is red here too, it can't be merged this
-   way. Repair the gate, or let the repository's owner decide.
+   a relaxation counts only once it is on the main branch. If the same gate is red here too, only somebody
+   whom the repository's ruleset lets past the checks can merge it. That is the owner's decision, with the reason in the pull request.
 4. Check the next pull request: the planning job's summary names the override.
 5. Remove the entry before its end date. **An expired entry makes main's runs red**, and pull requests that keep it. The
    [weekly report](override-report.md#the-weekly-override-report) lists the ones that ended.

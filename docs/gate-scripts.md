@@ -1,7 +1,8 @@
 # The gate scripts
 
 Each script in `scripts/ci/` checks the project in `PROJECT_ROOT` (default: the current folder) and finds its own
-library and reader beside itself. A `PROJECT_ROOT` that is no folder is exit 2. Run one with `bash <path>`;
+library and reader beside itself. A `PROJECT_ROOT` that is no folder is exit 2. Run one with `bash <path>`, from a checkout of this
+repository at the tag the project calls (`git clone --branch vX.Y.Z https://github.com/lodestar-platform/pipelines`, then `make tools`);
 `--help` prints the usage of those that have one. `make tools` installs the pinned tools (hadolint, squawk, oasdiff, jq,
 yq, helm, kubeconform, promtool, node, chart-testing, helm-unittest, kyverno) and the Kubernetes OpenAPI spec (`tools/pins.tsv`); the scripts put them first
 on `PATH`, so a project's copy never replaces them.

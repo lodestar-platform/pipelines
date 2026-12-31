@@ -122,9 +122,30 @@ Write it in the project's `project.yaml`:
 profile: production
 ```
 
-Without the line, the profile is `standard`. The planner reads only `profile`. It accepts the keys `name`,
-`frontends`, `dockerfiles`, `docs_site`, `manifest_folders`, `chart`, `kind_suites` and `live_suites` and refuses any
-other key.
+Without the line, the profile is `standard`. The planner reads only `profile`, and refuses a key that is not in this
+example of a whole file. A line that is left out means what exists:
+
+```yaml
+profile: production
+# the release's name in Helm: small letters, digits and -, a letter first, at most 41 characters
+name: my-service
+frontends: [frontend-nextjs]
+dockerfiles: [Dockerfile.backend, Dockerfile.frontend]
+docs_site: docs-site
+# folders with a chart, a pyproject.toml or a package.json of their own
+manifest_folders: [tools/report]
+# what the chart has beside its values files
+chart:
+  resource_floor: 27
+  ci_tests: true
+# one job a line, its make targets in order
+kind_suites:
+  - {targets: [kind-smoke], node: newest}
+live_suites:
+  - {targets: [ci-live-nextjs], browser: true}
+```
+
+The keys of `chart` are in [chart-gate.md](chart-gate.md), those of the suites in [cluster-tests.md](cluster-tests.md).
 
 ## What an environment asks
 

@@ -32,7 +32,8 @@ project's normal update to the new version is the trial, with every rule of the 
 1. Check that the tag names the merge commit:
    `gh api repos/lodestar-platform/pipelines/git/ref/tags/vX.Y.Z --jq .object.sha`
 2. In the project, open the update as an ordinary pull request: the callers in `.github/workflows/` name `vX.Y.Z`; one
-   that is pinned to a commit gets that commit, with the comment `# vX.Y.Z`.
+   that is pinned to a commit gets that commit, with the comment `# vX.Y.Z`. If `policy/caller-actions.txt` has new lines,
+   add them to the project's `.github/allowed-actions.txt`, or the trial is red through no fault here.
 3. Expected: `CI OK` is green. Do not merge the pull request yet.
 4. The owner publishes the draft (step 6). Then merge the project's pull request.
 
