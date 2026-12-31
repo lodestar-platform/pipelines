@@ -6,6 +6,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-31
+
 ### Fixed
 
 - `candidate-run.sh`: a signal during the wait is no longer lost now and then. bash 5.2 could drop one that arrived while
