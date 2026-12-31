@@ -1,7 +1,9 @@
 # AGENTS.md
 
-Reusable GitHub Actions workflows, actions and gate scripts that other repositories call by release tag, so a change
-here reaches every caller at its next update; change them by pull request.
+## What this is
+
+Reusable GitHub Actions workflows, actions and gate scripts that other repositories call by release tag. A change here
+reaches every caller at its next update. The repository is public; change it by pull request.
 
 ## Where to read
 
@@ -11,13 +13,15 @@ here reaches every caller at its next update; change them by pull request.
 | a gate, profile, override or scanner | [docs/gates.md](docs/gates.md) |
 | what a project calls and must hold | [docs/use-shared-ci.md](docs/use-shared-ci.md#call-the-shared-ci) |
 | a release | [docs/releasing.md](docs/releasing.md#release-this-repository), [docs/runbooks.md](docs/runbooks.md) |
+| what lies where | [docs/repository.md](docs/repository.md) |
+| any other page | [docs/README.md](docs/README.md) |
 | a name | [NAMING.md](NAMING.md) |
 
 ## Commands
 
 ```bash
 make tools             # once: the pinned tools and Python packages, into ./.tools (needs the network)
-make check             # the five below it
+make check             # the five below it (needs Docker)
 make workflows-check   # actionlint, zizmor offline, scripts/check_workflows.py
 make scripts-check     # shellcheck, shfmt -d, every bats file (minutes)
 make python-check      # ruff check, ruff format --check, pytest (needs the release tags in the clone)
@@ -50,8 +54,8 @@ scripts/locks-check.sh            # nor is this: every Python lock still resolve
 
 ## Never
 
-- Change one of the [eight frozen scripts](docs/scanner-scripts.md#the-eight-are-frozen) in `infra/security/`: projects carry the
-  same bytes, and a checksum test fails. Change behaviour in `run.sh`.
+- Change one of the [eight frozen scripts](docs/scanner-scripts.md#the-eight-are-frozen) in `infra/security/`: projects
+  carry the same bytes, and a checksum test fails. Change behaviour in `run.sh`.
 - Edit the shared part of `NAMING.md`: line 1 holds its checksum. An exception goes into
   `tools/naming-exceptions.txt`, with its reason.
 - Put a secret, a token or a private value into a file, a test or a log: the repository is public.
