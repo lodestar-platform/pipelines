@@ -6,6 +6,8 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-31
+
 ### Added
 
 - **`check-deletions` takes several names in `decommission`** ([docs/README.md](docs/README.md)), separated by spaces, so a change can
