@@ -340,7 +340,9 @@ def three_apps(a, b, c):
     return {"one/all.yaml": a, "two/all.yaml": b, "three/all.yaml": c}
 
 
-@pytest.mark.parametrize("names", ["second third", "third second", " second  third ", "second\nthird"])
+@pytest.mark.parametrize(
+    "names", ["second third", "third second", " second  third ", "second\nthird"]
+)
 def test_decommission_takes_several_names(tmp_path, names):
     old = three_apps(many(9, "a"), many(1, "b"), many(2, "c"))
     new = {"one/all.yaml": many(9, "a")}
@@ -376,9 +378,7 @@ def test_several_names_must_be_exactly_the_emptied_apps(tmp_path, names, why):
 def test_a_name_twice_in_decommission_cannot_be_read(tmp_path):
     old = two_apps(many(9, "a"), many(1, "b"))
     new = {"one/all.yaml": many(9, "a")}
-    run = guard(
-        tmp_path, old, new, apps=APPS, decommission="second second", allow_deletions=REASON
-    )
+    run = guard(tmp_path, old, new, apps=APPS, decommission="second second", allow_deletions=REASON)
     assert run.verdict == "cannot-tell"
     assert "decommission: a name twice" in run.text
 
