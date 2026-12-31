@@ -37,6 +37,14 @@ ORGANIZATION = "[A-Za-z0-9][A-Za-z0-9-]{0,38}"
 LABEL_FILE = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?\.yaml"
 OBJECT_NAME = "[a-z0-9]([a-z0-9.:-]*[a-z0-9])?"
 STORE_SINCE = (1, 1, 0)
+INPUT_FILES = ("platform.yaml", "openbao.yaml", "openbao-ca.crt")
+NOT_INPUTS = (
+    "--inputs holds more than platform.yaml, openbao.yaml, openbao-ca.crt and tenants/"
+    " with <namespace>.yaml files"
+)
+CERTIFICATES = (
+    r"(-----BEGIN CERTIFICATE-----\n([A-Za-z0-9+/=]+\n)+-----END CERTIFICATE-----(\n|\Z))+"
+)
 # Every kind the two charts may make. A Secret or a cluster-wide kind is none of them.
 ARGO_KINDS = {("argoproj.io/v1alpha1", "AppProject"), ("argoproj.io/v1alpha1", "Application")}
 TENANT_KINDS = ARGO_KINDS | {
@@ -78,9 +86,33 @@ SCHEMA_WORDS = set(
 )
 
 
-def validate(value: object, schema: dict, root: dict, where: str) -> None:
+def check_schema(schema: object, root: dict) -> None:
+    """Refuse, at any depth, what validate cannot judge: it would let an entry pass."""
+    need(isinstance(schema, dict), "the schema holds a schema that is not an object")
     unknown = sorted(set(schema) - SCHEMA_WORDS)
     need(not unknown, f"the schema uses {', '.join(unknown)}, which this check does not know")
+    need(
+        schema.get("additionalProperties", False) is False,
+        "the schema has additionalProperties that is not false",
+    )
+    if "type" in schema:
+        need(
+            isinstance(schema["type"], str) and schema["type"] in TYPES,
+            "the schema has a type that this check does not know",
+        )
+    if "$ref" in schema:
+        need(
+            schema["$ref"] in [f"#/$defs/{name}" for name in root.get("$defs", {})],
+            "the schema has a $ref that it does not hold",
+        )
+    below = [*schema.get("properties", {}).values(), *schema.get("$defs", {}).values()]
+    below += [schema[word] for word in ("not", "items") if word in schema]
+    for one in below:
+        check_schema(one, root)
+
+
+def validate(value: object, schema: dict, root: dict, where: str) -> None:
+    """Refuse a value that the schema, which check_schema took, does not allow."""
     if "$ref" in schema:
         name = schema["$ref"].removeprefix("#/$defs/")
         validate(value, root["$defs"][name], root, where)
@@ -136,6 +168,7 @@ def load_registry(folder: Path) -> list[dict]:
         schema = json.loads((folder / "project.schema.json").read_text(encoding="utf-8"))
     except ValueError as error:
         raise PlanError("project.schema.json is not JSON") from error
+    check_schema(schema, schema)
     projects = folder / "projects"
     need(projects.is_dir(), "--registry has no folder projects")
     entries = []
@@ -151,6 +184,16 @@ def load_registry(folder: Path) -> list[dict]:
     repositories = [entry["repository"].lower() for entry in entries]
     # The names of the image rules are made from the repository: two entries would share them.
     need(len(set(repositories)) == len(repositories), "two projects name the same repository")
+    taken = set()
+    for entry in entries:
+        for found in entry["environments"].values():
+            for namespace in found["namespaces"]:
+                place = (found["cluster"], namespace)
+                need(
+                    place not in taken,
+                    f"the namespace {namespace} is named twice in the cluster {found['cluster']}",
+                )
+                taken.add(place)
     return entries
 
 
@@ -164,10 +207,43 @@ def private_yaml(path: Path, what: str) -> dict:
     return data
 
 
-def load_inputs(folder: Path) -> tuple[dict, dict[str, Path]]:
-    """platform.yaml, and the file of each tenant by its namespace."""
-    no_links(folder, "--inputs")
-    need((folder / "platform.yaml").is_file(), "--inputs has no platform.yaml")
+def input_files(folder: Path) -> dict[str, Path]:
+    """The files of --inputs by their path in it. Nothing else may be there; no name is said."""
+    need(folder.is_dir() and not folder.is_symlink(), "--inputs is not a folder")
+    found = {}
+
+    def take(path: Path, name: str, allowed: bool) -> None:
+        need(not path.is_symlink(), "--inputs holds a link")
+        need(allowed and path.is_file(), NOT_INPUTS)
+        found[name] = path
+
+    for path in sorted(folder.iterdir()):
+        if path.name == "tenants" and path.is_dir() and not path.is_symlink():
+            for one in sorted(path.iterdir()):
+                take(one, f"tenants/{one.name}", bool(re.fullmatch(LABEL_FILE, one.name)))
+        else:
+            take(path, path.name, path.name in INPUT_FILES)
+    return found
+
+
+def read_ca(path: Path) -> str:
+    """Certificates in PEM form and nothing else. The text is never said."""
+    try:
+        text = path.read_bytes().decode("ascii")
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    need(
+        re.fullmatch(CERTIFICATES, text),
+        "openbao-ca.crt is not only certificates in PEM form",
+    )
+    return text
+
+
+def load_inputs(folder: Path) -> tuple[dict, str | None, dict[str, Path]]:
+    """platform.yaml, OpenBao's CA when it is there, and each tenant's file by its namespace."""
+    files = input_files(folder)
+    need("platform.yaml" in files, "--inputs has no platform.yaml")
+    ca = read_ca(files["openbao-ca.crt"]) if "openbao-ca.crt" in files else None
     platform = private_yaml(folder / "platform.yaml", "platform.yaml")
     need(
         isinstance(platform.get("repo_url"), str) and platform["repo_url"],
@@ -178,14 +254,8 @@ def load_inputs(folder: Path) -> tuple[dict, dict[str, Path]]:
         isinstance(keys, list) and keys and all(isinstance(key, str) for key in keys),
         "platform.yaml: signing_keys is not a list of key IDs",
     )
-    tenants = {}
-    for path in sorted((folder / "tenants").glob("*")):
-        need(
-            path.is_file() and re.fullmatch(LABEL_FILE, path.name),
-            "--inputs/tenants holds something that is not <namespace>.yaml",
-        )
-        tenants[path.stem] = path
-    return platform, tenants
+    tenants = {path.stem: path for name, path in files.items() if name.startswith("tenants/")}
+    return platform, ca, tenants
 
 
 def tenant_values(path: Path, name: str, environment: str, platform: dict) -> dict:
@@ -323,7 +393,7 @@ def image_rules(entry: dict, environment: str, organization: str) -> dict[str, s
 def generate(args: argparse.Namespace, helm: Helm) -> tuple[dict[str, str], list[str]]:
     """Every file (path to text) and what to say."""
     entries = load_registry(args.registry)
-    platform, given = load_inputs(args.inputs)
+    platform, ca, given = load_inputs(args.inputs)
     helm.chart(args.tenant_chart, "tenant")
     need(
         helm.chart(args.store_chart, "secret-store") >= STORE_SINCE,
@@ -369,7 +439,11 @@ def generate(args: argparse.Namespace, helm: Helm) -> tuple[dict[str, str], list
                 " entry do not agree",
             )
             what = f"the tenant {tenant}"
-            made = helm.template(what, name, args.tenant_chart, "argocd", {**DB_DEFAULTS, **values})
+            need(
+                ca is not None, "--inputs has no openbao-ca.crt, which the store of a tenant needs"
+            )
+            values = {**DB_DEFAULTS, **values, "openbaoCA": ca}
+            made = helm.template(what, name, args.tenant_chart, "argocd", values)
             for document in made:
                 file = checked(what, document, TENANT_KINDS, own, tenant)
                 folder = "root" if document["apiVersion"].startswith("argoproj") else None
@@ -391,7 +465,8 @@ def generate(args: argparse.Namespace, helm: Helm) -> tuple[dict[str, str], list
                     put(files, f"tenants/{tenant}/{file}", document)
             services.setdefault((name, database), []).append(environment)
             tenants += 1
-    need(not given, f"a values file without a managed entry: {', '.join(sorted(given))}")
+    # Their names come from --inputs, so only their number is said.
+    need(not given, f"values files without a managed entry of this cluster: {len(given)}")
     put(
         files,
         "openbao/projects.yaml",

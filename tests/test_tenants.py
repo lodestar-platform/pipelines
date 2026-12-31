@@ -5,7 +5,9 @@ output; write it again with: python -c 'import test_tenants as t; t.write_golden
 Whether deploy accepts the output of the real charts cannot be judged here.
 """
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -77,7 +79,7 @@ class Case:
     def refused(self, message: str) -> None:
         done = self.run()
         assert (done.returncode, done.stdout) == (2, ""), done.stderr
-        assert message in done.stderr
+        assert message and message in done.stderr, done.stderr
         assert len(done.stderr.splitlines()) == 1, done.stderr
         assert list(self.out.parent.iterdir()) == [], "something was left behind"
 
@@ -197,7 +199,7 @@ def test_the_openbao_entries_are_the_managed_tenants(made):
 @pytest.mark.parametrize("name", ["shop-qa.yaml", "weblog.yaml", "blog-dev.yaml"])
 def test_a_values_file_without_a_managed_entry(case, name):
     shutil.copy(case.folder / "inputs/tenants/shop-dev.yaml", case.folder / "inputs/tenants" / name)
-    case.refused("a values file without a managed entry")
+    case.refused("values files without a managed entry of this cluster: 1")
 
 
 @pytest.mark.parametrize(
@@ -227,67 +229,247 @@ def test_a_managed_environment_needs_both_fields(case, line):
     case.refused("needs image_rules and secret_store")
 
 
+TWICE = "a key that the schema does not know"
+FORM = "not in the form of the schema"
+ENUM = "not one of the allowed values"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("mode: watch", "mode: watched", f"blog.yaml.mode: {ENUM}"),
+        ("name: blog", "name: ../blog", f"blog.yaml.name: {FORM}"),
+        ("name: blog", 'name: "blog\\n"', f"blog.yaml.name: {FORM}"),
+        ("name: blog", "name: argocd", "blog.yaml.name: a value that the schema refuses"),
+        ("name: blog", "name: other", "name is not the file's name"),
+        ("repository: blog", "repository: ..", f"blog.yaml.repository: {FORM}"),
+        ("repository: blog", "repository: a/b", f"blog.yaml.repository: {FORM}"),
+        ("repository: blog", "repository: shop_app", "name the same repository"),
+        ("profile: production", "profile: 1", f"blog.yaml.profile: {ENUM}"),
+        ("profile: production", "owner: someone", "blog.yaml: profile is missing"),
+        ("mode: watch", "mode: watch\nowner: someone", f"blog.yaml: {TWICE}"),
+        ("cluster: apps", "cluster: test", f"dev.cluster: {ENUM}"),
+        (
+            "[weblog, weblog-data]",
+            "[weblog, kube-system]",
+            "namespaces[1]: a value that the schema refuses",
+        ),
+        ("[weblog, weblog-data]", "[weblog, weblog]", "namespaces: an item is there twice"),
+        ("[weblog, weblog-data]", "[]", "namespaces: too few items"),
+        ("[weblog, weblog-data]", '["web/log"]', f"namespaces[0]: {FORM}"),
+        ("  dev:\n", "  test:\n", f"blog.yaml.environments: {TWICE}"),
+        ("accept_own_signer: true", "allow_images: [postgres]", f"allow_images[0]: {FORM}"),
+    ],
+)
+def test_one_bad_entry_stops_the_whole_run(case, old, new, message):
+    case.edit("registry/projects/blog.yaml", old, new)
+    case.refused(message)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ('"minItems": 1', '"maxItems": 9', "maxItems, which this check does not know"),
+        ('"not": { "enum"', '"not": { "enumm"', "enumm, which this check does not know"),
+        ('"additionalProperties": false', '"additionalProperties": true', "additionalProperties"),
+    ],
+)
+def test_the_schema_is_checked_before_any_entry(case, old, new, message):
+    case.edit("registry/project.schema.json", old, new)
+    case.write("registry/projects/blog.yaml", "not: read\n")
+    case.refused(message)
+
+
+SCHEMA = json.loads((FIXTURES / "registry" / "project.schema.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("schema", "message"),
+    [
+        ({"maxLength": 1}, "maxLength, which"),
+        ({"not": {"format": "x"}}, "format, which"),
+        ({"properties": {"a": {"oneOf": []}}}, "oneOf, which"),
+        ({"$defs": {"a": {"items": {"anyOf": []}}}}, "anyOf, which"),
+        ({"items": [{}]}, "not an object"),
+        ({"additionalProperties": {}}, "additionalProperties that is not false"),
+        ({"properties": {"a": {"additionalProperties": True}}}, "that is not false"),
+        ({"type": "integer"}, "a type that this check does not know"),
+        ({"type": ["string"]}, "a type that this check does not know"),
+        ({"$ref": "#/$defs/none"}, "a $ref that it does not hold"),
+    ],
+)
+def test_a_schema_that_this_check_cannot_judge(schema, message):
+    with pytest.raises(tenants.PlanError, match=re.escape(message)):
+        tenants.check_schema(schema, schema)
+
+
+def test_the_registrys_own_schema_is_one_the_check_can_judge():
+    tenants.check_schema(SCHEMA, SCHEMA)
+
+
+NAME = SCHEMA["properties"]["name"]
+
+
+@pytest.mark.parametrize(
+    ("value", "schema", "message"),
+    [
+        ("blog\n", NAME, FORM),
+        ("Blog", NAME, FORM),
+        ("argocd", NAME, "a value that the schema refuses"),
+        ("default", NAME, "a value that the schema refuses"),
+        ("platform", NAME, "a value that the schema refuses"),
+        ("root", NAME, "a value that the schema refuses"),
+        (1, NAME, "not of the type string"),
+        ("true", {"type": "boolean"}, "not of the type boolean"),
+        (1, {"type": "boolean"}, "not of the type boolean"),
+        ({}, {"type": "array"}, "not of the type array"),
+        ([], {"type": "object"}, "not of the type object"),
+        ("x", {"const": "openbao"}, "not openbao"),
+        ({}, {"minProperties": 1}, "too few keys"),
+    ],
+)
+def test_what_validate_refuses(value, schema, message):
+    with pytest.raises(tenants.PlanError, match=re.escape(message)):
+        tenants.validate(value, schema, SCHEMA, "here")
+
+
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ("mode: watch", "mode: watched"),
-        ("name: blog", "name: ../blog"),
-        ("name: blog", 'name: "blog\\n"'),
-        ("name: blog", "name: argocd"),
-        ("name: blog", "name: other"),
-        ("repository: blog", "repository: .."),
-        ("repository: blog", "repository: a/b"),
-        ("repository: blog", "repository: shop_app"),
-        ("profile: production", "profile: 1"),
-        ("profile: production", "owner: someone"),
-        ("cluster: apps", "cluster: test"),
-        ("[weblog, weblog-data]", "[weblog, kube-system]"),
-        ("[weblog, weblog-data]", "[weblog, weblog]"),
-        ("[weblog, weblog-data]", "[]"),
-        ("[weblog, weblog-data]", '["web/log"]'),
-        ("  dev:\n", "  test:\n"),
-        ("accept_own_signer: true", "allow_images: [postgres]"),
+        ("[weblog, weblog-data]", "[weblog, billing-qa]"),
+        ("[weblog, weblog-data]", "[shop-dev-db]"),
+        (
+            "environments:\n",
+            "environments:\n  qa:\n    cluster: apps\n    namespaces: [weblog]\n",
+        ),
     ],
 )
-def test_one_bad_entry_stops_the_whole_run(case, old, new):
+def test_a_namespace_named_twice_in_one_cluster(case, old, new):
     case.edit("registry/projects/blog.yaml", old, new)
-    case.refused("")
+    case.refused("is named twice in the cluster apps")
 
 
-def test_a_rule_of_the_schema_that_is_not_known_is_refused(case):
-    case.edit("registry/project.schema.json", '"minItems": 1', '"maxItems": 9')
-    case.refused("maxItems")
+def test_the_same_namespace_in_two_clusters(case):
+    case.edit(
+        "registry/projects/blog.yaml",
+        "environments:\n",
+        "environments:\n  prod:\n    cluster: prod\n    namespaces: [weblog]\n",
+    )
+    done = case.run()
+    assert done.returncode == 0, done.stderr
 
 
-@pytest.mark.parametrize("path", ["registry/projects/note.txt", "inputs/tenants/..yaml"])
-def test_another_file_is_refused(case, path):
-    case.write(path, "a: 1\n")
-    case.refused("")
+NOT_INPUTS = "--inputs holds more than platform.yaml, openbao.yaml, openbao-ca.crt and tenants/"
 
 
 @pytest.mark.parametrize(
-    "path",
-    ["registry/projects/blog.yaml", "registry/projects", "inputs/platform.yaml", "registry"],
+    ("path", "message"),
+    [
+        ("registry/projects/note.txt", "projects/'note.txt': not a file <name>.yaml"),
+        ("inputs/tenants/..yaml", NOT_INPUTS),
+        ("inputs/tenants/notes.txt", NOT_INPUTS),
+        ("inputs/tenants/more/shop-qa.yaml", NOT_INPUTS),
+        ("inputs/notes.txt", NOT_INPUTS),
+        ("inputs/more/a.yaml", NOT_INPUTS),
+        ("inputs/openbao.yaml/a", NOT_INPUTS),
+    ],
 )
-def test_a_link_is_refused(case, path):
+def test_another_file_is_refused(case, path, message):
+    case.write(path, "a: 1\n")
+    case.refused(message)
+
+
+def test_the_file_of_openbao_may_be_there(case):
+    case.write("inputs/openbao.yaml", "not read: [\n")
+    done = case.run()
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        ("registry/projects/blog.yaml", "--registry holds a link"),
+        ("registry/projects", "--registry holds a link"),
+        ("registry", "--registry is not a folder"),
+        ("inputs/platform.yaml", "--inputs holds a link"),
+        ("inputs/tenants/shop-dev.yaml", "--inputs holds a link"),
+        ("inputs/openbao-ca.crt", "--inputs holds a link"),
+        ("inputs/tenants", "--inputs holds a link"),
+        ("inputs", "--inputs is not a folder"),
+    ],
+)
+def test_a_link_is_refused(case, path, message):
     moved = case.folder / "moved"
     (case.folder / path).rename(moved)
     (case.folder / path).symlink_to(moved)
-    case.refused("--")
+    case.refused(message)
+
+
+CA = (FIXTURES / "inputs" / "openbao-ca.crt").read_text()
+NOT_CA = "openbao-ca.crt is not only certificates in PEM form"
+
+
+def test_every_namespace_of_a_tenant_gets_the_ca(case):
+    case.write("inputs/openbao-ca.crt", CA + CA)
+    done = case.run()
+    assert done.returncode == 0, done.stderr
+    found = {
+        yaml.safe_load(text)["metadata"]["namespace"]: yaml.safe_load(text)["data"]["ca.crt"]
+        for path, text in case.files().items()
+        if "/configmap-openbao-ca" in path
+    }
+    assert found == {"shop-dev": CA + CA, "shop-dev-db": CA + CA}
+    assert "CERTIFICATE" not in done.stdout
+
+
+def test_a_tenant_needs_the_ca(case):
+    (case.folder / "inputs" / "openbao-ca.crt").unlink()
+    case.refused("--inputs has no openbao-ca.crt, which the store of a tenant needs")
+
+
+def test_without_a_tenant_no_ca_is_needed(case):
+    (case.folder / "inputs" / "openbao-ca.crt").unlink()
+    (case.folder / "inputs" / "tenants" / "shop-dev.yaml").unlink()
+    done = case.run()
+    assert done.returncode == 0, done.stderr
+
+
+KEY = "-----BEGIN PRIVATE KEY-----\nTUFSS0NB\n-----END PRIVATE KEY-----\n"
 
 
 @pytest.mark.parametrize(
-    ("option", "value"),
+    "text",
     [
-        ("registry_commit", "main"),
-        ("pipelines_commit", "A" * 40),
-        ("cluster", "test"),
-        ("organization", "a/b"),
+        "",
+        KEY,
+        CA + KEY,
+        KEY + CA,
+        "MARKCA\n" + CA,
+        CA + "MARKCA\n",
+        CA + "\n",
+        CA.replace("\n", "\r\n"),
+        CA.replace("TWFk", "TW k"),
+        CA.replace("CERTIFICATE", "TRUSTED CERTIFICATE"),
+        "\u00e9" + CA,
     ],
 )
-def test_an_option_of_another_form(case, option, value):
+def test_a_ca_file_that_is_not_only_certificates(case, text):
+    (case.folder / "inputs" / "openbao-ca.crt").write_bytes(text.encode())
+    case.refused(NOT_CA)
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "message"),
+    [
+        ("registry_commit", "main", "--registry-commit is a commit"),
+        ("pipelines_commit", "A" * 40, "--pipelines-commit is a commit"),
+        ("cluster", "test", "--cluster is one of apps, prod"),
+        ("organization", "a/b", "--organization is a GitHub organization's name"),
+    ],
+)
+def test_an_option_of_another_form(case, option, value, message):
     done = case.run(**{option: value})
-    assert done.returncode == 2 and option.replace("_", "-") in done.stderr
+    assert done.returncode == 2 and message in done.stderr, done.stderr
     assert not case.out.exists()
 
 
@@ -357,35 +539,88 @@ MARKERS = (
     "MARKDEPLOYER",
     "MARKDRIFT",
     "MARKEXTRA",
+    "MARKCA",
+    "MARKFILE",
+    "markfile",
 )
 FAILS = "{{ fail (toJson .Values) }}\n"
 NOT_YAML = "a: {{ toJson .Values }}: [\n"
+CA_FILE = "inputs/openbao-ca.crt"
+BAD = "charts/tenant/templates/bad.yaml"
+AT_PLATFORM = "platform.yaml cannot be read as one YAML document"
+AT_VALUES = "tenants/shop-dev.yaml cannot be read as one YAML document"
+REFUSED = "helm refused the tenant shop-dev"
+# stage: (file, text to replace or None for a new file, new text, the message)
 LEAKS = {
-    "platform.yaml is no YAML": ("inputs/platform.yaml", "approvers:", "approvers: ["),
-    "platform.yaml form": ("inputs/platform.yaml", "signing_keys:", "signing_keys: {}\nx:"),
-    "a repeated key": ("inputs/platform.yaml", "approvers:", "MARKEXTRA: 1\nMARKEXTRA:"),
-    "values are no YAML": ("inputs/tenants/shop-dev.yaml", "sync: {", "sync: {["),
-    "a key that is not known": ("inputs/tenants/shop-dev.yaml", "sync:", "MARKEXTRA:"),
-    "values form": ("inputs/tenants/shop-dev.yaml", "database: true", "database: MARKEXTRA"),
-    "environment": ("inputs/tenants/shop-dev.yaml", "environment: dev", "environment: MARKEXTRA"),
-    "the tenant chart fails": ("charts/tenant/templates/bad.yaml", None, FAILS),
-    "the chart makes what helm cannot read": ("charts/tenant/templates/bad.yaml", None, NOT_YAML),
+    "platform.yaml is no YAML": ("inputs/platform.yaml", "approvers:", "approvers: [", AT_PLATFORM),
+    "platform.yaml form": (
+        "inputs/platform.yaml",
+        "signing_keys:",
+        "signing_keys: {}\nx:",
+        "signing_keys is not a list of key IDs",
+    ),
+    "a repeated key": (
+        "inputs/platform.yaml",
+        "approvers:",
+        "MARKEXTRA: 1\nMARKEXTRA:",
+        AT_PLATFORM,
+    ),
+    "values are no YAML": ("inputs/tenants/shop-dev.yaml", "sync: {", "sync: {[", AT_VALUES),
+    "a key that is not known": (
+        "inputs/tenants/shop-dev.yaml",
+        "sync:",
+        "MARKEXTRA:",
+        "a key that platform/tenant.example.yaml does not have",
+    ),
+    "values form": (
+        "inputs/tenants/shop-dev.yaml",
+        "database: true",
+        "database: MARKEXTRA",
+        "database is not true or false",
+    ),
+    "environment": (
+        "inputs/tenants/shop-dev.yaml",
+        "environment: dev",
+        "environment: MARKEXTRA",
+        "environment is not dev",
+    ),
+    "the CA is not one": (CA_FILE, None, "MARKCA\n", NOT_CA),
+    "a values file without an entry": (
+        "inputs/tenants/markfile.yaml",
+        None,
+        "a: MARKFILE\n",
+        "without a managed entry of this cluster: 1",
+    ),
+    "another file of tenants": ("inputs/tenants/MARKFILE.yaml", None, "a: 1\n", NOT_INPUTS),
+    "a folder in tenants": ("inputs/tenants/MARKFILE/a.yaml", None, "a: 1\n", NOT_INPUTS),
+    "another file": ("inputs/MARKFILE", None, "a: 1\n", NOT_INPUTS),
+    "another folder": ("inputs/MARKFILE/MARKFILE", None, "a: 1\n", NOT_INPUTS),
+    "the tenant chart fails": (BAD, None, FAILS, REFUSED),
+    "the chart makes what helm cannot read": (BAD, None, NOT_YAML, REFUSED),
     "a Secret with the values": (
-        "charts/tenant/templates/bad.yaml",
+        BAD,
         None,
         "apiVersion: v1\nkind: Secret\nmetadata: {name: x}\nstringData: {{ toJson .Values }}\n",
+        "made a Secret",
     ),
     "a value as a name": (
-        "charts/tenant/templates/bad.yaml",
+        BAD,
         None,
         thing("ConfigMap", name="{{ .Values.deployer.name | quote }}"),
+        "no file can have",
     ),
     "a value as a kind": (
-        "charts/tenant/templates/bad.yaml",
+        BAD,
         None,
         thing("{{ .Values.drift.name | quote }}"),
+        "a kind that a tenant may not have",
     ),
-    "the store chart fails": ("charts/secret-store/templates/bad.yaml", None, FAILS),
+    "the store chart fails": (
+        "charts/secret-store/templates/bad.yaml",
+        None,
+        FAILS,
+        "helm refused the store of shop-dev",
+    ),
 }
 
 
@@ -401,9 +636,10 @@ def test_no_private_value_is_said(case, stage):
         ("inputs/tenants/shop-dev.yaml", "00000000000000B2", "MARKAKEY"),
         ("inputs/tenants/shop-dev.yaml", "deployer@", "MARKDEPLOYER@"),
         ("inputs/tenants/shop-dev.yaml", "drift@", "MARKDRIFT@"),
+        ("inputs/openbao-ca.crt", "TWFk", "MARKCA"),
     ]:
         case.edit(path, old, new)
-    path, old, new = LEAKS[stage]
+    path, old, new, message = LEAKS[stage]
     if old is None:
         case.write(path, new)
     else:
@@ -412,8 +648,7 @@ def test_no_private_value_is_said(case, stage):
     assert done.returncode == 2 and not case.out.exists()
     said = done.stdout + done.stderr
     assert not [marker for marker in MARKERS if marker in said], said
-    if "YAML" in stage or stage == "a repeated key":
-        assert "YAML" in said, said  # the file or the chart is named, not only an error's type
+    assert message in said, said
 
 
 def test_an_error_of_the_program_is_named_by_its_type_only(case, monkeypatch, capsys):

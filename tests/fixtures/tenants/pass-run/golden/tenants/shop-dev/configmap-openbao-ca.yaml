@@ -1,0 +1,11 @@
+{
+  "apiVersion": "v1",
+  "data": {
+    "ca.crt": "-----BEGIN CERTIFICATE-----\nTWFkZSB1cCBmb3IgdGhlIHRlc3RzOiBubyBjZXJ0aWZpY2F0ZS4=\n-----END CERTIFICATE-----\n"
+  },
+  "kind": "ConfigMap",
+  "metadata": {
+    "name": "openbao-ca",
+    "namespace": "shop-dev"
+  }
+}

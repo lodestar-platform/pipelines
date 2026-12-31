@@ -15,12 +15,26 @@ Nothing calls it in a workflow yet.
 | `--registry-commit`, `--pipelines-commit` | the commits of `infra` and of this repository, written into `made-from` |
 | `--cluster` | only the environments of this cluster |
 | `--organization` | the GitHub organization: the images of a project are below `ghcr.io/<organization>/<repository>/`, in lower case |
-| `--inputs` | the private values: `platform.yaml` (`repo_url`, `signing_keys`) and `tenants/<namespace>.yaml`, in the form of `platform/tenant.example.yaml` of `deploy` |
+| `--inputs` | the private values, see [The inputs](#the-inputs) |
 | `--tenant-chart`, `--store-chart` | the archives of the charts `tenant` and `secret-store` (1.1.0 or newer). The generator fetches nothing; check them against their pins first |
 | `--out` | a folder that must not exist. A run that fails leaves none |
 
 Exit codes: 0 written, 2 refused, with one line on stderr. The output of a run is the same bytes for the same input. It names projects,
 namespaces and counts; no message holds a value of `--inputs`. When helm refuses a chart, its own text is left out for that reason.
+
+## The inputs
+
+Nothing else may be in the folder of `--inputs`.
+
+| File | What |
+|---|---|
+| `platform.yaml` | `repo_url` and `signing_keys` |
+| `tenants/<namespace>.yaml` | one tenant's values, in the form of `platform/tenant.example.yaml` of `deploy` |
+| `openbao-ca.crt` | the CA of OpenBao's certificate: one or more certificates in PEM form, and nothing else. It becomes the ConfigMap `openbao-ca` of each namespace of a tenant, which the store reads. Needed as soon as a tenant is made |
+| `openbao.yaml` | may be there, as in `deploy`'s folder; the generator does not read it |
+
+`signing_keys` go into each tenant's project `<namespace>-base`, because the chart needs a list. `deploy`'s render writes its own
+list there, so a replaced platform key needs no new run of the generator.
 
 ## What it writes
 
@@ -51,12 +65,12 @@ The namespaces of a managed environment are `<name>-<environment>`, and with `da
 
 ## What is refused
 
-One entry that does not match the schema stops the whole run; so do two projects with one repository. Links in `--registry` and
-`--inputs` are refused. So is a chart that makes a Secret, a hook, a kind a tenant may not have (every cluster-wide one but its own
+One entry that does not match the schema stops the whole run; so do two projects with one repository, and a namespace named
+twice in one cluster. A word of the schema that the generator cannot judge is refused too. Links in `--registry` and `--inputs` are
+refused. So is a chart that makes a Secret, a hook, a kind a tenant may not have (every cluster-wide one but its own
 Namespaces), or an object outside the tenant's namespaces (the projects and Applications in `argocd` excepted).
 
 ## Not done yet
 
-- The store reads OpenBao's CA from the ConfigMap `openbao-ca` of its namespace. The inputs hold no CA, so the generator does not
-  make that ConfigMap.
-- `deploy` does not take `image-rules/`, `openbao/` or the stores yet.
+`deploy` does not take `image-rules/`, `openbao/` or the stores yet, and its render refuses `openbao-ca.crt` in its own folder of
+inputs.

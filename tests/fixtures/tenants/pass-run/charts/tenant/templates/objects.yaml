@@ -44,3 +44,15 @@ metadata:
 spec:
   source:
     repoURL: {{ .Values.argocd.platform.repoURL | quote }}
+{{- if .Values.openbaoCA }}
+{{- range $spaces }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-ca
+  namespace: {{ . }}
+data:
+  ca.crt: {{ $.Values.openbaoCA | quote }}
+{{- end }}
+{{- end }}
