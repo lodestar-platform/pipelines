@@ -30,7 +30,7 @@ Nothing else may be in the folder of `--inputs`.
 |---|---|
 | `platform.yaml` | `repo_url` and `signing_keys` |
 | `tenants/<namespace>.yaml` | one tenant's values, in the form of `platform/tenant.example.yaml` of `deploy` |
-| `openbao-ca.crt` | the CA of OpenBao's certificate: one or more certificates in PEM form, and nothing else. It becomes the ConfigMap `openbao-ca` of each namespace of a tenant, which the store reads. Needed as soon as a tenant is made |
+| `openbao-ca.crt` | the CA of OpenBao's certificate: one or more certificates of a CA in PEM form, 64 KiB at most, and nothing else. It becomes the ConfigMap `openbao-ca` of each namespace of a tenant, which the store reads. Needed as soon as a tenant is made |
 | `openbao.yaml` | may be there, as in `deploy`'s folder; the generator does not read it |
 
 `signing_keys` go into each tenant's project `<namespace>-base`, because the chart needs a list. `deploy`'s render writes its own

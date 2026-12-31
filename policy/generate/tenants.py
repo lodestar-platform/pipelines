@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,7 @@ NOT_INPUTS = (
 CERTIFICATES = (
     r"(-----BEGIN CERTIFICATE-----\n([A-Za-z0-9+/=]+\n)+-----END CERTIFICATE-----(\n|\Z))+"
 )
+CA_MOST = 65536
 # Every kind the two charts may make. A Secret or a cluster-wide kind is none of them.
 ARGO_KINDS = {("argoproj.io/v1alpha1", "AppProject"), ("argoproj.io/v1alpha1", "Application")}
 TENANT_KINDS = ARGO_KINDS | {
@@ -233,10 +235,22 @@ def read_ca(path: Path) -> str:
     except (OSError, UnicodeDecodeError):
         text = ""
     need(
-        re.fullmatch(CERTIFICATES, text),
-        "openbao-ca.crt is not only certificates in PEM form",
+        len(text) <= CA_MOST and re.fullmatch(CERTIFICATES, text) and certifies(text),
+        "openbao-ca.crt is not only certificates of a CA in PEM form, of 64 KiB together",
     )
     return text
+
+
+def certifies(text: str) -> bool:
+    """Whether every block is a certificate, and a CA's."""
+    store = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    try:
+        for block in text.split("-----END CERTIFICATE-----")[:-1]:
+            store.load_verify_locations(cadata=f"{block}-----END CERTIFICATE-----\n")
+    except (ssl.SSLError, ValueError):
+        return False
+    held = store.cert_store_stats()
+    return held["x509"] > 0 and held["x509"] == held["x509_ca"]
 
 
 def load_inputs(folder: Path) -> tuple[dict, str | None, dict[str, Path]]:

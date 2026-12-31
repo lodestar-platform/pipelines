@@ -406,7 +406,44 @@ def test_a_link_is_refused(case, path, message):
 
 
 CA = (FIXTURES / "inputs" / "openbao-ca.crt").read_text()
-NOT_CA = "openbao-ca.crt is not only certificates in PEM form"
+NOT_CA = "openbao-ca.crt is not only certificates of a CA in PEM form, of 64 KiB together"
+# A certificate that is no CA's, made with openssl for this test; its key is gone.
+LEAF = """\
+-----BEGIN CERTIFICATE-----
+MIIBeTCCAR6gAwIBAgIURTWMLBfr3tgYL2xY9MDAL1c8MqAwCgYIKoZIzj0EAwIw
+EjEQMA4GA1UEAwwHbWFkZS11cDAgFw0yNjEyMzEwMDI2MjNaGA8yMTI2MTIwNzAw
+MjYyM1owEjEQMA4GA1UEAwwHbWFkZS11cDBZMBMGByqGSM49AgEGCCqGSM49AwEH
+A0IABCbbtwPWfvgeRfDuX9/44M3eUFHhgtjgvylLmFuvmrz/CCP5dtU7KsBygxxv
+H8Ejk6KcRd0c1BKsoLtSUTaR9N6jUDBOMB0GA1UdDgQWBBSJ88vDo2XYPHPgEQCg
+ov60qaLL1TAfBgNVHSMEGDAWgBSJ88vDo2XYPHPgEQCgov60qaLL1TAMBgNVHRMB
+Af8EAjAAMAoGCCqGSM49BAMCA0kAMEYCIQDYang+cQ97vVakV/eb+6kKh2DnD7MA
+phEL70JwAPCyNAIhANzIBcewa7D5sv0qmFOcNALyS+Uu8R9xbzYK3leSC9ro
+-----END CERTIFICATE-----
+"""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        CA.replace(CA.split("\n")[1], "aHVudGVyMg=="),
+        "-----BEGIN CERTIFICATE-----\naHVudGVyMg==\n-----END CERTIFICATE-----\n",
+        CA + "-----BEGIN CERTIFICATE-----\naHVudGVyMg==\n-----END CERTIFICATE-----\n",
+        LEAF,
+        CA + LEAF,
+        CA * 200,
+    ],
+    ids=[
+        "a broken one",
+        "no certificate",
+        "a second that is none",
+        "no CA",
+        "a second no CA",
+        "too large",
+    ],
+)
+def test_the_ca_is_real(case, text):
+    case.write("inputs/openbao-ca.crt", text)
+    case.refused(NOT_CA)
 
 
 def test_every_namespace_of_a_tenant_gets_the_ca(case):
@@ -448,7 +485,7 @@ KEY = "-----BEGIN PRIVATE KEY-----\nTUFSS0NB\n-----END PRIVATE KEY-----\n"
         CA + "MARKCA\n",
         CA + "\n",
         CA.replace("\n", "\r\n"),
-        CA.replace("TWFk", "TW k"),
+        CA.replace("MII", "MI I", 1),
         CA.replace("CERTIFICATE", "TRUSTED CERTIFICATE"),
         "\u00e9" + CA,
     ],
@@ -636,7 +673,6 @@ def test_no_private_value_is_said(case, stage):
         ("inputs/tenants/shop-dev.yaml", "00000000000000B2", "MARKAKEY"),
         ("inputs/tenants/shop-dev.yaml", "deployer@", "MARKDEPLOYER@"),
         ("inputs/tenants/shop-dev.yaml", "drift@", "MARKDRIFT@"),
-        ("inputs/openbao-ca.crt", "TWFk", "MARKCA"),
     ]:
         case.edit(path, old, new)
     path, old, new, message = LEAKS[stage]
@@ -647,7 +683,7 @@ def test_no_private_value_is_said(case, stage):
     done = case.run()
     assert done.returncode == 2 and not case.out.exists()
     said = done.stdout + done.stderr
-    assert not [marker for marker in MARKERS if marker in said], said
+    assert not [marker for marker in [*MARKERS, CA.split("\n")[1][:16]] if marker in said], said
     assert message in said, said
 
 
