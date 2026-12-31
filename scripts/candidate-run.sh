@@ -241,10 +241,11 @@ url="$(call_gh pr create --repo "${project}" --head "${branch}" --base "${base}"
 }
 say "draft: ${url}"
 
-# One look at the runs of the commit: sets `seen` to open (also: no answer), green, red or missing.
+# One look at the runs of the commit: prints open (also: no answer), green, red or missing, and on a second line why.
 look() {
   local answer found
-  seen=open why=""
+  seen=open why="" # not local: the trap prints them after the function ended
+  trap 'printf "%s\n%s\n" "${seen}" "${why}"' EXIT
   answer="$(call_gh api "repos/${project}/actions/runs?head_sha=${commit}&per_page=100")" || return 0
   # An answer that is not whole is no answer.
   jq -e '(.workflow_runs | length) > 0 and .total_count == (.workflow_runs | length)
@@ -270,7 +271,10 @@ reason="no result after ${minutes} minutes"
 round=0 held=0 last=""
 while :; do
   round=$((round + 1))
-  look
+  # In a child, and no $( ) in this loop: a signal that arrives while bash 5.2 reads a $( ) is lost ("trap: unexpected EOF").
+  (look) >"${work}/look" &
+  wait "$!" || true
+  { read -r seen && read -r why; } <"${work}/look" || seen=open why=""
   [[ "${seen}" == "${last}" ]] || held=0
   last="${seen}" held=$((held + 1))
   if [[ "${seen}" == green || "${seen}" == red ]] && ((held >= 2)); then break; fi
