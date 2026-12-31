@@ -6,6 +6,12 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- **`check-deletions` takes several names in `decommission`** ([docs/README.md](docs/README.md)), separated by spaces, so a change can
+  retire a project with two environments or the last project. Each name must still be an app that the change empties, and the
+  removals still need the approval. One name works as before; a caller has nothing to do.
+
 ## [1.7.0] - 2026-12-31
 
 ### Added
