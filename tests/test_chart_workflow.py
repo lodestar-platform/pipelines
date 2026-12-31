@@ -190,7 +190,7 @@ def test_the_order_of_the_push_and_of_the_signature():
 
 
 def test_the_example_caller_calls_the_chart_after_the_images():
-    blocks = re.findall(r"```yaml\n(.*?)```", (ROOT / "docs/README.md").read_text(), re.S)
+    blocks = re.findall(r"```yaml\n(.*?)```", (ROOT / "docs/release-chart.md").read_text(), re.S)
     found = [yaml.safe_load(b) for b in blocks if NAME + "@v" in b]
     one, several = (c["jobs"]["chart"] for c in found)
     assert one["needs"] == "images"

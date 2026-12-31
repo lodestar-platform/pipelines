@@ -31,7 +31,7 @@ esac
 # need_scanner NAME: exit 127 when it is not on PATH.
 need_scanner() {
   command -v "$1" >/dev/null 2>&1 || {
-    error "$1 is not installed (docs/README.md, The scanner scripts): nothing was scanned"
+    error "$1 is not installed (docs/scanner-scripts.md, The scanner scripts): nothing was scanned"
     exit 127
   }
 }

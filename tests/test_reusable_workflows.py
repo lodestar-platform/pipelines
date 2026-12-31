@@ -331,7 +331,7 @@ def grants(workflow: str) -> dict[str, str]:
 
 
 def example() -> dict:
-    text = (ROOT / "docs/README.md").read_text()
+    text = (ROOT / "docs/use-shared-ci.md").read_text()
     blocks = re.findall(r"```yaml\n(.*?)```", text, re.S)
     callers = [b for b in blocks if "reusable-ci.yml@" in b]
     # The second is that of a repository of charts: the same caller, plus the folder of its charts.
@@ -342,7 +342,7 @@ def example() -> dict:
 
 
 def test_the_caller_of_a_repository_of_charts_is_the_example_plus_its_folder():
-    text = (ROOT / "docs/README.md").read_text()
+    text = (ROOT / "docs/chart-gate.md").read_text()
     blocks = re.findall(r"```yaml\n(.*?)```", text, re.S)
     (block,) = [b for b in blocks if "reusable-ci.yml@" in b and "charts-folder" in b]
     charts = yaml.safe_load(block)
@@ -1924,7 +1924,7 @@ def test_the_override_report_step(tmp_path, kind, code, words):
 
 
 def test_the_example_caller_of_the_override_report_is_weekly_and_grants_what_it_needs():
-    text = (ROOT / "docs/README.md").read_text()
+    text = (ROOT / "docs/override-report.md").read_text()
     blocks = re.findall(r"```yaml\n(.*?)```", text, re.S)
     (block,) = [b for b in blocks if f"{REPORT}@" in b]
     data = yaml.safe_load(block)

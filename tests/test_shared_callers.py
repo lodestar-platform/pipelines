@@ -1,5 +1,5 @@
-"""Our own checks take a project that calls the shared CI: the callers of docs/README.md as they are
-printed there, and the one remote reference by tag, with all that stays refused."""
+"""Our own checks take a project that calls the shared CI: the callers that docs/ prints,
+and the one remote reference by tag, with all that stays refused."""
 
 import os
 import re
@@ -23,11 +23,21 @@ BUILD = OURS + "reusable-build-sign-attest.yml"
 CHART = OURS + "reusable-chart-release.yml"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 TAG = "v1.2.3"
+# In this order: of two callers of the same workflows the later one counts.
+PAGES = (
+    "use-shared-ci",
+    "chart-gate",
+    "release-images",
+    "release-chart",
+    "override-report",
+    "baseline",
+    "labels-and-run-names",
+)
 
 
 def documented() -> dict[str, str]:
-    """Each caller that docs/README.md prints, by the shared workflows it calls."""
-    text = (ROOT / "docs/README.md").read_text(encoding="utf-8")
+    """Each caller that the pages of docs/ print, by the shared workflows it calls."""
+    text = "".join((ROOT / "docs" / f"{n}.md").read_text(encoding="utf-8") for n in PAGES)
     found = {}
     for block in re.findall(r"^```yaml\n(.*?)^```$", text, re.MULTILINE | re.DOTALL):
         if names := re.findall(rf"uses: {re.escape(OURS)}reusable-(\S+)\.yml@vX\.Y\.Z", block):

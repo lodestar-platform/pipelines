@@ -144,7 +144,7 @@ check_env_file() {
         *) [[ "${value}" =~ ^(${ref})?$ ]] && continue ;;
       esac
     fi
-    bad "$(q "${file}"): line ${n} is not a comment, a blank or an image line (see docs/README.md)"
+    bad "$(q "${file}"): line ${n} is not a comment, a blank or an image line (see docs/scanner-scripts.md)"
   done <"${file}"
 }
 
@@ -248,7 +248,7 @@ check_version() {
   have="${have%%$'\n'*}"
   [[ -n "${have}" && "${have#v}" == "${want#v}" ]] && return 0
   err "${tool} on PATH reports version $(q "${have:-none}"), the pinned one is $(q "${want#v}");" \
-    "install it as docs/README.md says"
+    "install it as docs/scanner-scripts.md says"
   exit 127
 }
 

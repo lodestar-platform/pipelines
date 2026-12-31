@@ -108,7 +108,7 @@
       "description": "Say that Checkov and GuardDog need their lock files by hand",
       "matchFileNames": ["infra/security/config.yaml"],
       "matchDepNames": ["checkov", "guarddog"],
-      "prBodyNotes": ["Compile `tools/requirements/checkov.txt` or `guarddog.txt` again (docs/README.md, The scanner scripts); the tests fail until then."]
+      "prBodyNotes": ["Compile `tools/requirements/checkov.txt` or `guarddog.txt` again (docs/scanner-scripts.md, The scanner scripts); the tests fail until then."]
     },
     {
       "description": "Every update's pull request title is fix(deps)",

@@ -429,7 +429,7 @@ def test_each_mark_alone_makes_a_backend(project, tmp_path, mark):
 
 
 def caller(**settings: str) -> str:
-    """The project's ci workflow, as docs/README.md has it."""
+    """The project's ci workflow, as docs/use-shared-ci.md has it."""
     text = "on: push\njobs:\n  ci:\n    uses: o/pipelines/.github/workflows/reusable-ci.yml@abc\n"
     if settings:
         text += "    with:\n" + "".join(f"      {k}: {v}\n" for k, v in settings.items())

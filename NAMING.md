@@ -7,7 +7,7 @@ The shared part is copied word for word from lodestar-platform/.github; it chang
 ## This repository
 
 - **Role:** the reusable GitHub Actions workflows, actions and check scripts that the platform's repositories call. Workflow files and job ids follow section 8 of the shared part.
-- **Checked by (N17):** names and this copy by `tests/test_names.py`. Nothing checks the links in the pages yet (as of 2026-12-31): a reviewer looks.
+- **Checked by (N17):** names and this copy by `tests/test_names.py`; the pages by `make docs-check` (`tools/docs-check.json`).
 - **Prefix:** none yet. Settings that land here take the prefix this section then names.
 - **Old names still to move:** none.
 

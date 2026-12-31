@@ -6,6 +6,11 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Changed
+
+- The messages of the scanner scripts and of the chart push name the new pages of `docs/`, which replace the one long
+  `docs/README.md`.
+
 ## [1.8.1] - 2026-12-31
 
 ### Fixed
@@ -39,7 +44,7 @@ All notable changes to this project, following [Keep a Changelog](https://keepac
 
 - **`AGENTS.md`**: what a coding agent needs in this repository, linked from the README. No change for a caller.
 - **The action `check-deletions`** says what a change of rendered manifests deletes, and fails when that needs an
-  approval or is never allowed ([docs/README.md](docs/README.md#check-what-a-change-deletes)). It is not part of the
+  approval or is never allowed ([docs/check-deletions.md](docs/check-deletions.md#check-what-a-change-deletes)). It is not part of the
   shared CI: a workflow uses it on its own, and one with an Actions allow-list adds
   `lodestar-platform/pipelines/.github/actions/check-deletions@*`.
 

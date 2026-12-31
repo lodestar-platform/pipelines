@@ -68,6 +68,7 @@ jobs:
           persist-credentials: false
       - run: make tools
       - run: make python-check
+      - run: make docs-check
 
   pins:
     name: Pins against the vendors

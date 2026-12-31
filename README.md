@@ -7,6 +7,5 @@ Reusable GitHub Actions workflows for the platform's repositories.
 
 ## Checks
 
-`make tools` installs the pinned tools, `make check` runs what CI runs. [docs/README.md](docs/README.md) has the
-workflow rules. Changes are in [CHANGELOG.md](CHANGELOG.md); report a vulnerability as in [SECURITY.md](SECURITY.md).
+`make tools` installs the pinned tools, `make check` runs what CI runs. [docs/README.md](docs/README.md) is the index of the pages. Changes are in [CHANGELOG.md](CHANGELOG.md); report a vulnerability as in [SECURITY.md](SECURITY.md).
 Coding agents read [AGENTS.md](AGENTS.md).

@@ -5,7 +5,7 @@ SHELL := /bin/bash
 export PATH := $(CURDIR)/.tools/bin:$(PATH)
 PYTHON ?= $(CURDIR)/.tools/venv/bin/python
 
-.PHONY: help tools check workflows-check scripts-check python-check secrets-check candidate-run
+.PHONY: help tools check workflows-check scripts-check python-check secrets-check docs-check candidate-run
 
 help: ## List these commands
 	@awk -F':.*## ' '/^[a-z-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -13,7 +13,7 @@ help: ## List these commands
 tools: ## Install the pinned tools and Python packages into ./.tools
 	@scripts/tools.sh install
 
-check: workflows-check scripts-check python-check secrets-check ## Run all the checks of CI
+check: workflows-check scripts-check python-check secrets-check docs-check ## Run all the checks of CI
 
 workflows-check: ## actionlint, zizmor (offline) and scripts/check_workflows.py
 	@actionlint
@@ -32,6 +32,12 @@ python-check: ## ruff and pytest
 
 secrets-check: ## gitleaks over the whole history
 	@gitleaks git --redact --no-banner .
+
+# tools/docs_check.py and tools/naming_copy.py are sealed copies from the organization's .github repository.
+docs-check: ## Check the Markdown pages (tools/docs-check.json) and that the copied checker is unedited
+	@python3 -I tools/naming_copy.py check tools/docs_check.py
+	@python3 -I tools/naming_copy.py check tools/naming_copy.py
+	@python3 -I tools/docs_check.py
 
 candidate-run: ## scripts/candidate-run.sh: try the release PR on a project before the release (PR=N, PROJECT=OWNER/REPO)
 	@scripts/candidate-run.sh $(if $(PROJECT),--project "$(PROJECT)") $(PR)

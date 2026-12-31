@@ -1,4 +1,4 @@
-# What a project's `ci` calls (docs/README.md, "Call the shared CI"): it plans the gates, calls the workflows of
+# What a project's `ci` calls (docs/use-shared-ci.md, "Call the shared CI"): it plans the gates, calls the workflows of
 # each part and ends with `CI OK`. The inputs are the project's settings; none chooses a script, a ref, the policy
 # or a gate's mode.
 name: CI

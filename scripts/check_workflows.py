@@ -8,7 +8,7 @@ another repository's workflow at a full commit with its version comment, and the
 ci_hardening_lint.SHARED_WORKFLOWS at a final tag vX.Y.Z; rules c and d, which are about this
 repository, are off.
 
-Rules (docs/README.md says them in plain words):
+Rules (docs/workflow-rules.md says them in plain words):
   a  a step's `uses:` is a full commit with a `# vX.Y.Z` comment, or `$/.github/actions/<name>`
      for an action that is in this repository
   b  a job's `uses:` is `./.github/workflows/<file>`, and the file exists
