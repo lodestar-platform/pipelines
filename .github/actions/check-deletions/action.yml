@@ -23,7 +23,7 @@ inputs:
     description: The reason of an approval, 10 to 200 printable characters on one line. Empty approves nothing.
     default: ""
   decommission:
-    description: The exact name, of `apps`, of the one app that may be left without objects.
+    description: The exact names, of `apps`, of the apps that may be left without objects. Several are separated by spaces.
     default: ""
   first:
     description: true for a first render, which has no old set.

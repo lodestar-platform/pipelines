@@ -468,8 +468,9 @@ An object that loses protection counts as removed in both numbers. An approval s
 everything and writes the reason.
 
 **Always refused,** approved or not: the new set is empty, or an app that had objects has none left. The one exception is
-`decommission`, the exact name in `apps` of the one app that is retired; its removals still need the approval. A name
-that is no emptied app is refused.
+`decommission`, the exact names in `apps` of the apps that are retired, separated by spaces (a project with two
+environments is two apps). Their removals still need the approval. The new set may be empty only when every app that had
+objects is named. A name that is no emptied app is refused, and so is an emptied app that is not named.
 
 **Can't tell is no:** a file that is not YAML, a key twice, a document without `apiVersion`, `kind` or `metadata.name`,
 `generateName`, a symlink in a set or on its way, a missing old or new set, an old set without objects, or a wrong

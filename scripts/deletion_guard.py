@@ -7,7 +7,7 @@ Usage: deletion_guard.py, with its settings in the environment (.github/actions/
   DEFAULT_NAMESPACE   for an object that states none
   PROTECTED_LABEL     default lodestar-platform.github.io/protected
   ALLOW_DELETIONS     the reason of an approval
-  DECOMMISSION        the one app that may be left without objects
+  DECOMMISSION        the apps that may be left without objects: exact names, separated by spaces
   FIRST               true for a first render, which has no old set
 Writes verdict, removed and text to GITHUB_OUTPUT and the text to GITHUB_STEP_SUMMARY.
 docs/README.md ("Check what a change deletes") has the rules.
@@ -204,7 +204,7 @@ def lost(before: Object, after: Object, label: str) -> list[str]:
     return found
 
 
-def judge(old: dict, new: dict, apps: list, label: str, decommission: str):
+def judge(old: dict, new: dict, apps: list, label: str, decommission: list[str]):
     """(why it is refused, why it needs an approval, the removed objects)."""
     removed = []  # (rank, key, app, what happened)
     protected = 0
@@ -236,12 +236,13 @@ def judge(old: dict, new: dict, apps: list, label: str, decommission: str):
             of = f"the app {name}" if name else "the app (the whole set)"
             approvals.append(f"more than 25% of {of}: {gone} of {total} objects")
     for name in emptied:
-        if name and name != decommission:
+        if name and name not in decommission:
             refusals.append(f"the app {name} has no object left")
-    if not new and not (decommission and emptied == [decommission]):
+    if not new and not (decommission and set(emptied) == set(decommission)):
         refusals.insert(0, "the new set is empty")
-    if decommission and decommission not in emptied:
-        refusals.append(f"decommission names {safe(decommission)}, which is no emptied app")
+    for name in decommission:
+        if name not in emptied:
+            refusals.append(f"decommission names {safe(name)}, which is no emptied app")
     if len(removed) > MOST:
         approvals.insert(0, f"more than 10 objects: {len(removed)}")
     if unprotected := sum(rank == 1 for rank, *_ in removed):
@@ -272,7 +273,9 @@ def check(env: dict) -> tuple[str, int | None, list[str]]:
     if default and not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", default):
         raise Unreadable("default-namespace: not the name of a namespace")
     apps = mapping(env.get("APPS", ""))
-    decommission = env.get("DECOMMISSION", "")
+    decommission = env.get("DECOMMISSION", "").split()
+    if len(set(decommission)) != len(decommission):
+        raise Unreadable("decommission: a name twice")
     old_set, new_set = env.get("OLD_SET", ""), env.get("NEW_SET", "")
     if not new_set:
         raise Unreadable("new: not given")
@@ -299,7 +302,7 @@ def check(env: dict) -> tuple[str, int | None, list[str]]:
 
     head = [f"deletion guard: {verdict}", f"removed: {len(removed)} of {len(old)} objects"]
     if decommission:
-        head.append(f"decommission: {safe(decommission)}")
+        head.append("decommission: " + " ".join(safe(name) for name in decommission))
     if reason:
         # The approver's own words; `##[` is read as a command anywhere in a line of the log.
         head.append("reason: " + reason.replace("`", "'").replace("##[", "# #["))
