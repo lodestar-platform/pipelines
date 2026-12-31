@@ -9,8 +9,9 @@
   is the caller's file.
 - **b.** A job that calls a workflow other than `./.github/workflows/<file>`, or a file that is not there.
 - **c.** A `uses:`, `repository:` or shell text that names this repository.
-- **d.** `continue-on-error` other than `${{ !inputs.required }}`. A workflow that has it may run only on
-  `workflow_call` and `workflow_dispatch`, and each of them declares the input `required`: a boolean that states
+- **d.** `continue-on-error` other than `${{ !inputs.required }}`, or `${{ !inputs.required-<gate id> }}` in a workflow with
+  more than one gate. A workflow that has it may run only on
+  `workflow_call` and `workflow_dispatch`, and each of them declares that input: a boolean that states
   `default: true` or `required: true`; a default, when present, is true. Under any other event the input is empty and
   the job would be advisory. A composite action may not set `continue-on-error` at all.
 - **e.** A workflow without `permissions: {}` at the top, or a job without its own `permissions` and

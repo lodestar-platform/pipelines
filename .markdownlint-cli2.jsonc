@@ -1,0 +1,26 @@
+// markdownlint for the pages, run by `make docs-style-check` from the image pinned in the Makefile.
+{
+  "config": {
+    // line length: a sentence or a command stays on its line
+    "MD013": false,
+    // the same heading under two different parents is fine
+    "MD024": { "siblings_only": true },
+    // numbers of an ordered list: a list goes on across code blocks and their text
+    "MD029": false,
+    // a tab in a code block: a Makefile recipe needs it
+    "MD010": { "code_blocks": false },
+    // inline HTML: centred logos, anchors, tables that Markdown cannot say
+    "MD033": false,
+    // a code block without a language: our plain blocks are outputs
+    "MD040": false,
+    // a space inside a code span: some of ours show exactly that space
+    "MD038": false,
+    // the first line need not be a heading: a README may begin with an image
+    "MD041": false,
+    // spaces beside the pipes of a table
+    "MD060": false
+  },
+  "gitignore": true,
+  // a sealed copy: its text changes only at the source, lodestar-platform/.github
+  "ignores": ["NAMING.md"]
+}

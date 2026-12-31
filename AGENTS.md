@@ -17,13 +17,15 @@ here reaches every caller at its next update; change them by pull request.
 
 ```bash
 make tools             # once: the pinned tools and Python packages, into ./.tools (needs the network)
-make check             # everything below
+make check             # the five below it
 make workflows-check   # actionlint, zizmor offline, scripts/check_workflows.py
 make scripts-check     # shellcheck, shfmt -d, every bats file (minutes)
 make python-check      # ruff check, ruff format --check, pytest (needs the release tags in the clone)
 make secrets-check     # gitleaks over the whole history
-make docs-check        # the Markdown pages, against tools/docs-check.json
-scripts/pins-refresh.sh --check   # pinned checksums against the vendors (needs the network)
+make docs-check        # the Markdown pages, against tools/docs-check.json; their style with markdownlint (needs Docker)
+
+scripts/pins-refresh.sh --check   # not in `make check`: pinned checksums against the vendors (needs the network)
+scripts/locks-check.sh            # nor is this: every Python lock still resolves (needs the network)
 ```
 
 ## Always
