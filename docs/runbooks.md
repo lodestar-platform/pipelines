@@ -12,6 +12,7 @@ with a red candidate or a faulty release, and relax a gate for a while. How each
 | undo such a move | [Go back to the release before](#go-back-to-the-release-before) |
 | repair a release that is already published | [A published release has a fault](#a-published-release-has-a-fault) |
 | relax a gate for a while | [Relax a gate with an override](#relax-a-gate-with-an-override) |
+| understand a failure that names no cause | [Troubleshooting](#troubleshooting) |
 
 Release of this repository: `tests/test_caller_actions.py` fails when a new line of `policy/caller-actions.txt` is not
 named in `CHANGELOG.md`.
@@ -115,3 +116,32 @@ For a gate that is red for a known reason and for a limited time. The five floor
 
 An override for the context `main` can leave a release without a passed statement for that gate. The admission policy of
 the profile `production` then refuses the images.
+
+## Troubleshooting
+
+### A run ends with "workflow file issue" and no job
+
+- **Symptom:** the project's run fails at once, GitHub says "workflow file issue", and there is no job and no log.
+- **Evidence:** seen on 2026-12-24. The call named a commit; it worked while the commit's branch existed and ended this
+  way after the branch was deleted.
+- **Cause:** a reusable workflow called by commit is found only while that commit is on a branch or a tag.
+- **Fix:** name a release tag, `@vX.Y.Z`. For a trial, name a commit that is on `main`.
+
+The same message with no job also comes from a caller that grants fewer permissions than [the example caller](README.md#call-the-shared-ci), such as one
+without `security-events: write`.
+
+### CodeQL says that every finding counts as new
+
+- **Symptom:** `sast` is red with findings that nobody added, and the summary has "every finding counts as new".
+- **Cause:** the default branch has no CodeQL analysis of that language for another commit (404, or "no earlier
+  analysis"), or the API refused or failed. The summary holds the reason.
+- **Fix:** let the default branch's run finish and upload, even red, then run the pull request again.
+
+### An update of a Python lock is green, but the tool cannot be installed
+
+- **Symptom:** a dependency update passes every check; later `scripts/tools.sh checkov` cannot install a set that fits.
+- **Evidence:** Dependabot's asteval 1.0.9 (pull request 12, closed) was green, although checkov 3.4.15 needs
+  asteval 1.0.6.
+- **Cause:** no job installed or resolved `tools/requirements/*.txt`, and `tools.sh` installs a lock with `--no-deps`.
+- **Fix:** the job "Pins against the vendors" now resolves every lock (`scripts/locks-check.sh`). When it is red, do
+  not take the single row: compile the lock again, so that the tool's own requirements decide the version.
