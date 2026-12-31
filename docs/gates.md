@@ -265,7 +265,7 @@ the plan; `parts.site` says the same of the docs site's folder). The table of wh
 - `absent`: neither the pull request nor its base has it.
 - `unchanged`: only on a pull request to the default branch, when the base's filter file answers false for the part's
   name (`frontend_astro` for `frontend-astro`) **and** git shows no change there: the part's folder; for the backend its
-  four marks, `alembic` and `tests`; for `docs` the site's folder, every documentation file, `lychee.toml` and `Makefile`; for
+  four marks, `alembic`, `tests` and the committed OpenAPI file; for `docs` the site's folder, every documentation file, `lychee.toml` and `Makefile`; for
   `chart` the folder, the paths that its `chart` block declares (the base's too), `project.yaml`, `Makefile`, `scripts`, `deploy`, `infra`, `.github`, `tools` and the mise files; for
   `images` the Dockerfiles, the manifest and its contexts, both frontends' folders, the backend's paths, `.github`,
   `scripts`, `tools`, the mise files, `.dockerignore`, `.hadolint.yaml`, `.hadolint.yml`, `README.md`, `LICENSE` and
@@ -649,6 +649,6 @@ cannot note it, and counts as a success: this holds for every advisory gate, eac
 `off` means that the gate's jobs do not run. A workflow with more than one gate is called when any of them is on, so it
 also has a boolean input `run-<gate id>` (default `true`) for each gate that may be off, and `reusable-ci.yml` passes
 `false` for one that is. A floor gate has none. A job that another job needs runs when any job that needs it runs: the
-frontends' build for the unit tests, the accessibility and Lighthouse, and the cluster job of `kind` for `dast`. So with
+cluster job of `kind` for `dast`. So with
 `kind` off and `dast` on, the cluster job still deploys and runs the suites before ZAP. A skipped job reports
 `skipped`, which the final check takes only from a gate that is off (or whose parts do not run).

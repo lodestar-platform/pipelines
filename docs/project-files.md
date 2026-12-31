@@ -18,7 +18,8 @@ those you list in the settings below. The refresh of the pins also calls `script
 | `docs-links`, `docs-shell-lint` | `docs` | `standard` | a target that runs `true`; no documentation: not called |
 | `ci-docs-guards` | `docs`, with a docs site | `standard` | a target that runs `true` |
 | `ci-chart-tests` | `chart` | `standard` (PR: advisory) | leave `ci_tests` out |
-| `ci-kind-deploy`, `ci-kind-dast`, the targets of `kind_suites` | `kind`, `dast` | `standard` (PR: advisory) | no chart: not called |
+| `ci-kind-deploy`, the targets of `kind_suites` | `kind` | `standard` (PR: advisory) | no chart: not called |
+| `ci-kind-dast` | `dast` | `production` on main | no chart: not called |
 | the targets of `live_suites` | `live-suite` | `production` on main | no image: not called |
 
 The image checks run on a pull request only: each image of the manifest is built for linux/amd64, without a push,

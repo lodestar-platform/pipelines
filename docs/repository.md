@@ -38,7 +38,10 @@ What to do when a release, a candidate or a gate goes wrong is in [runbooks.md](
 
 ```bash
 make tools   # once: installs the pinned tools into ./.tools
-make check   # everything CI runs
+make check   # CI's checks, but the two below; needs Docker
 ```
+
+Only CI runs the job `Pins against the vendors` (`scripts/locks-check.sh` and `scripts/pins-refresh.sh --check`: both need the
+network, and you can run them) and the baseline.
 
 One area only: `make workflows-check`, `make scripts-check`, `make python-check`, `make secrets-check` or `make docs-check`.

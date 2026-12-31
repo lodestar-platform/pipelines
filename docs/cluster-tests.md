@@ -27,7 +27,7 @@ live_suites:
   Playwright, and the entry's targets in order. The first failure stops the job.
 - A `live_suites` target starts the stack it needs, tests it, stops it and prints its logs when it fails. Reports in the
   frontends' `test-results` and `playwright-report` folders are kept for 7 days when the job fails.
-- Time limits: 40 minutes for the deploy, 25 for each cluster target and 60 for its job; 30 for each live target and 40
+- Time limits: 40 minutes for the deploy, 25 for each cluster target and 60 for its job (95 for the job that runs ZAP); 30 for each live target and 40
   for its job.
 - The ZAP baseline is the gate `dast`. Do not list it: the first entry of the newest node runs `make ci-kind-dast` after
   its targets, for at most 15 minutes. The target makes the deployed app reachable on the runner, sets `DAST_TARGET_URL`
