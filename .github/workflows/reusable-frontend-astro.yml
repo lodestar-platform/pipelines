@@ -60,7 +60,7 @@ permissions: {}
 jobs:
   settings:
     name: Settings
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -83,7 +83,7 @@ jobs:
     name: Lint and types
     needs: [settings]
     if: inputs.run-lint
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-lint }}
     outputs:
@@ -117,7 +117,7 @@ jobs:
     name: Unit tests and build
     needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.run-unit-tests }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-unit-tests }}
     outputs:
@@ -147,7 +147,7 @@ jobs:
     name: Browser tests (Playwright and axe)
     needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.run-accessibility }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
     continue-on-error: ${{ !inputs.required-accessibility }}
     outputs:
@@ -196,7 +196,7 @@ jobs:
     name: Lighthouse CI
     needs: [settings]
     if: ${{ !cancelled() && !failure() && inputs.run-lighthouse }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
     continue-on-error: ${{ !inputs.required-lighthouse }}
     outputs:
@@ -275,7 +275,7 @@ jobs:
     name: Gate report
     needs: [settings, lint, unit, e2e, lighthouse]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     outputs:

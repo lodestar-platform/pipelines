@@ -22,7 +22,7 @@ jobs:
   notice:
     name: Release please status
     if: vars.RELEASE_APP_ID == ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 2
     permissions: {}
     steps:
@@ -35,7 +35,7 @@ jobs:
   release-please:
     name: Release please
     if: vars.RELEASE_APP_ID != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     # The App's private key is a secret of this environment; its branch policy allows main only.
     environment: release
