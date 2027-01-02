@@ -42,6 +42,7 @@ Reusable GitHub Actions workflows for the platform's repositories.
 | [admission.md](admission.md) | what a cluster admits |
 | [tenants.md](tenants.md) | the tenants of a cluster, from the registry of projects |
 | [renovate.md](renovate.md) | the Renovate preset |
+| [the scripts](../scripts/README.md) | one line for each script, and the page that explains it |
 | [gate-scripts.md](gate-scripts.md) | the scripts of the gates, of the changed paths and of the pins |
 | [release-scripts.md](release-scripts.md) | the scripts of images and releases, and the image manifest |
 | [scanner-scripts.md](scanner-scripts.md) | the scanner scripts, their exceptions and the frozen eight |
