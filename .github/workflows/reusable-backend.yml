@@ -264,7 +264,7 @@ jobs:
     # throwaway literal for this short-lived container, which listens on the runner only: it is not a secret.
     services:
       postgres:
-        image: postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
         env:
           POSTGRES_PASSWORD: ci-throwaway-not-a-secret
         ports:
@@ -324,7 +324,7 @@ jobs:
     # throwaway literal for this short-lived container, which listens on the runner only: it is not a secret.
     services:
       postgres:
-        image: postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
         env:
           POSTGRES_PASSWORD: ci-throwaway-not-a-secret
         ports:
