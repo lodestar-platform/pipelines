@@ -84,7 +84,7 @@ permissions: {}
 jobs:
   settings:
     name: Settings
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     outputs:
@@ -112,7 +112,7 @@ jobs:
     name: Lint and types
     needs: [settings]
     if: inputs.run-lint
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-lint }}
     outputs:
@@ -170,7 +170,7 @@ jobs:
     name: Migration lint
     needs: [settings]
     if: inputs.run-migration-lint
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-migration-lint }}
     outputs:
@@ -195,7 +195,7 @@ jobs:
     name: Unit (Python ${{ matrix.python-version }})
     needs: [settings]
     if: inputs.run-unit-tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     continue-on-error: ${{ !inputs.required-unit-tests }}
     outputs:
@@ -228,7 +228,7 @@ jobs:
     name: Unit (Python ${{ matrix.python-version }})
     needs: [settings]
     if: inputs.run-unit-tests && needs.settings.outputs.advisory-python-versions != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -253,7 +253,7 @@ jobs:
     name: Integration
     needs: [settings]
     if: inputs.run-integration-tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     continue-on-error: ${{ !inputs.required-integration-tests }}
     outputs:
@@ -313,7 +313,7 @@ jobs:
     name: End to end
     needs: [settings]
     if: inputs.run-integration-tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     continue-on-error: ${{ !inputs.required-integration-tests }}
     outputs:
@@ -370,7 +370,7 @@ jobs:
     name: API compatibility (oasdiff)
     needs: [settings]
     if: inputs.run-api-compatibility
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required-api-compatibility }}
     outputs:
@@ -398,7 +398,7 @@ jobs:
     name: Gate report
     needs: [settings, lint, migration-lint, unit, integration, e2e, api-compatibility]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     outputs:

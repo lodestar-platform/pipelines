@@ -54,7 +54,7 @@ permissions: {}
 jobs:
   settings:
     name: Settings
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -81,7 +81,7 @@ jobs:
   suites:
     name: Suites
     if: inputs.run-kind || inputs.run-dast
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     continue-on-error: ${{ !inputs.required-kind }}
     outputs:
@@ -108,7 +108,7 @@ jobs:
     name: Kind (${{ matrix.name }})
     needs: [settings, suites]
     if: (inputs.run-kind || inputs.run-dast) && needs.suites.outputs.matrix != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Deploy 40, suites 25; the job that runs ZAP has 15 more for it, and time for the cluster itself.
     timeout-minutes: ${{ matrix.dast && inputs.run-dast && 95 || 60 }}
     continue-on-error: ${{ !inputs.required-kind }}
@@ -207,7 +207,7 @@ jobs:
     name: ZAP verdict
     needs: [kind]
     if: ${{ !cancelled() && inputs.run-dast }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     continue-on-error: ${{ !inputs.required-dast }}
     outputs:
@@ -225,7 +225,7 @@ jobs:
     name: Gate report
     needs: [settings, suites, kind, dast]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     outputs:

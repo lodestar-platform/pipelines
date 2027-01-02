@@ -61,7 +61,7 @@ permissions: {}
 jobs:
   plan:
     name: Release plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -162,7 +162,7 @@ jobs:
     needs: [plan, build]
     if: >-
       github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       packages: write # the index and the tag of this run
@@ -190,7 +190,7 @@ jobs:
   sbom:
     name: SBOM (${{ matrix.id }}, ${{ matrix.platform }})
     needs: [plan, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       packages: read
@@ -230,7 +230,7 @@ jobs:
     name: Vulnerabilities (${{ matrix.id }}, ${{ matrix.platform }})
     needs: [plan, sbom]
     if: needs.plan.outputs.vulnerability != 'off'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -309,7 +309,7 @@ jobs:
     name: Licences (${{ matrix.id }})
     needs: [plan, sbom]
     if: needs.plan.outputs.licences != 'off'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -340,7 +340,7 @@ jobs:
     name: DAST (backend)
     needs: [plan, index]
     if: needs.plan.outputs.dast != 'off'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -364,7 +364,7 @@ jobs:
   tests:
     name: Tests' result
     needs: [plan]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 75
     permissions:
       actions: read # the runs and jobs of the commit
@@ -392,7 +392,7 @@ jobs:
       (needs.image-checks.result == 'success' || (needs.image-checks.result == 'skipped' && needs.plan.outputs.container-hardening == 'off')) &&
       (needs.licences.result == 'success' || (needs.licences.result == 'skipped' && needs.plan.outputs.licences == 'off')) &&
       (needs.dast.result == 'success' || (needs.dast.result == 'skipped' && needs.plan.outputs.dast == 'off'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions: {}
     outputs:
@@ -436,7 +436,7 @@ jobs:
       (needs.licences.result == 'success' || (needs.licences.result == 'skipped' && needs.plan.outputs.licences == 'off')) &&
       (needs.dast.result == 'success' || (needs.dast.result == 'skipped' && needs.plan.outputs.dast == 'off')) &&
       needs.evidence.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       packages: write # the signature and the statements beside the image
@@ -535,7 +535,7 @@ jobs:
       needs.plan.result == 'success' &&
       needs.index.result == 'success' &&
       needs.sign.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       packages: read
@@ -567,7 +567,7 @@ jobs:
       needs.index.result == 'success' &&
       needs.verify.result == 'success' &&
       needs.plan.outputs.candidate == 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read # the repository's tags
@@ -591,7 +591,7 @@ jobs:
     name: Gate report
     needs: [plan, build, index, sbom, scan, image-checks, licences, dast, tests, evidence, sign, verify, publish]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     outputs:

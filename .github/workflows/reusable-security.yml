@@ -69,7 +69,7 @@ permissions: {}
 jobs:
   secret-scan:
     name: Secret scan (gitleaks)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required-secret-scan }}
     outputs:
@@ -89,7 +89,7 @@ jobs:
 
   workflow-hardening:
     name: Workflow hardening
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required-workflow-hardening }}
     outputs:
@@ -110,7 +110,7 @@ jobs:
   dependency-review:
     name: Dependency review
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required-dependency-review }}
     outputs:
@@ -131,7 +131,7 @@ jobs:
   # A floor gate with no switch: no input makes it advisory or skips it, also for a direct caller.
   chart-libraries:
     name: Chart libraries (signatures)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -145,7 +145,7 @@ jobs:
   pins:
     name: Pins against the vendors
     if: inputs.run-pins
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-pins }}
     outputs:
@@ -166,7 +166,7 @@ jobs:
   iac-scan:
     name: Infrastructure code (Checkov)
     if: inputs.run-iac-scan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     continue-on-error: ${{ !inputs.required-iac-scan }}
     outputs:
@@ -191,7 +191,7 @@ jobs:
   pip-audit:
     name: pip-audit
     if: inputs.run-advisory-scanners
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-advisory-scanners }}
     outputs:
@@ -214,7 +214,7 @@ jobs:
   osv-scanner:
     name: OSV-Scanner
     if: inputs.run-advisory-scanners
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     continue-on-error: ${{ !inputs.required-advisory-scanners }}
     outputs:
@@ -237,7 +237,7 @@ jobs:
   guarddog:
     name: GuardDog
     if: inputs.run-advisory-scanners
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     continue-on-error: ${{ !inputs.required-advisory-scanners }}
     outputs:
@@ -260,7 +260,7 @@ jobs:
   kubescape:
     name: Kubescape
     if: inputs.run-kubernetes-scan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     continue-on-error: ${{ !inputs.required-kubernetes-scan }}
     outputs:
@@ -287,7 +287,7 @@ jobs:
     name: Checkov upload
     needs: [iac-scan]
     if: ${{ !cancelled() && inputs.run-iac-scan }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-iac-scan }}
     outputs:
@@ -314,7 +314,7 @@ jobs:
     name: kubescape upload
     needs: [kubescape]
     if: ${{ !cancelled() && inputs.run-kubernetes-scan }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-kubernetes-scan }}
     outputs:
@@ -341,7 +341,7 @@ jobs:
     name: ${{ matrix.scanner }} upload
     needs: [pip-audit, osv-scanner]
     if: ${{ !cancelled() && inputs.run-advisory-scanners }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-advisory-scanners }}
     outputs:
@@ -371,7 +371,7 @@ jobs:
   codeql-languages:
     name: Languages for CodeQL
     if: inputs.run-sast
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     continue-on-error: ${{ !inputs.required-sast }}
     outputs:
@@ -395,7 +395,7 @@ jobs:
     name: CodeQL (${{ matrix.language }})
     needs: [codeql-languages]
     if: inputs.run-sast && needs.codeql-languages.outputs.languages != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     continue-on-error: ${{ !inputs.required-sast }}
     outputs:
@@ -442,7 +442,7 @@ jobs:
     name: CodeQL upload (${{ matrix.language }})
     needs: [codeql-languages, codeql]
     if: ${{ !cancelled() && inputs.run-sast && needs.codeql-languages.outputs.languages != '' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-sast }}
     outputs:
@@ -471,7 +471,7 @@ jobs:
   scorecard:
     name: OpenSSF Scorecard
     if: inputs.run-scorecard
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: ${{ !inputs.required-scorecard }}
     outputs:
@@ -495,7 +495,7 @@ jobs:
     name: Gate report
     needs: [secret-scan, workflow-hardening, dependency-review, chart-libraries, pins, iac-scan, iac-upload, kubescape, kubernetes-upload, pip-audit, osv-scanner, guarddog, advisory-upload, codeql-languages, codeql, codeql-upload, scorecard]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     outputs:

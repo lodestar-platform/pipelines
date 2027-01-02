@@ -32,7 +32,7 @@ permissions: {}
 jobs:
   settings:
     name: Settings
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -54,7 +54,7 @@ jobs:
   checks:
     name: Doc links and shell lint
     needs: [settings]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required }}
     outputs:
@@ -80,7 +80,7 @@ jobs:
     name: Docs site (build and axe)
     needs: [settings]
     if: inputs.site
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
     continue-on-error: ${{ !inputs.required }}
     outputs:
@@ -137,7 +137,7 @@ jobs:
     name: Docs site (configuration guards)
     needs: [settings]
     if: inputs.site
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: ${{ !inputs.required }}
     outputs:
@@ -163,7 +163,7 @@ jobs:
     name: Gate report
     needs: [settings, checks, build, guards]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     outputs:

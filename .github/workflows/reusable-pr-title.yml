@@ -19,7 +19,7 @@ permissions: {}
 jobs:
   title:
     name: PR title (Conventional Commits)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 2
     continue-on-error: ${{ !inputs.required }}
     outputs:
@@ -37,7 +37,7 @@ jobs:
     name: Gate report
     needs: [title]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     outputs:
